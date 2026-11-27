@@ -241,6 +241,13 @@ public partial struct Leg
 }
 
 [Component]
+public partial struct Kit
+{
+    public string Name;
+    public BufferHandle<ushort> Items;
+}
+
+[Component]
 public partial struct Sent<T>
     where T : struct
 {
@@ -303,6 +310,12 @@ public partial struct Tally
 public partial struct Owes
 {
     public int Amount;
+}
+
+[Relation(Traits = RelationTraits.Symmetric)]
+public partial struct Pact
+{
+    public int Weight;
 }
 
 [Relation]

@@ -2,12 +2,15 @@ using System.Text;
 
 namespace Tralys.Ecs.Tests;
 
-public sealed class DifferentialModelTests
+public sealed partial class DifferentialModelTests
 {
     const int Sequences = 1000;
     const int Seeded = 6;
     const int Length = 14;
+
+    // The relations and rows the first draws pick from; later cases draw from their own stream, so older sequences stay as they were.
     const int Relations = 6;
+    const int TallyRows = 1;
 
     enum Op
     {
@@ -44,6 +47,10 @@ public sealed class DifferentialModelTests
         ReplaceHealth,
         EditBadge,
         ReplaceBadge,
+        EditKit,
+        EditRowKey,
+        SetOtherRow,
+        RemoveOtherRow,
     }
 
     enum EdgeOp
@@ -78,10 +85,14 @@ public sealed class DifferentialModelTests
         void Reattach(Entity entity);
         void SetParent(Entity child, Entity parent);
         void ClearParent(Entity child);
-        bool? Edge<R>(EdgeOp op, Entity source, Entity target, Entity newTarget)
+        bool? Edge<R>(EdgeOp op, Entity source, Entity target, Entity newTarget, in R payload)
             where R : struct, IRelation;
-        void SetRow(Entity entity, int slot, int count);
-        void RemoveRow(Entity entity, int slot);
+        void SetRow<TRow>(Entity entity, in TRow row)
+            where TRow : struct, IRow<int>;
+        bool? RemoveRow<TRow>(Entity entity, int key)
+            where TRow : struct, IRow<int>;
+        void EditKit(Entity entity);
+        void EditRowKey(Entity entity, int slot);
     }
 
     sealed class WorldWriter(World world) : IWriter
@@ -123,13 +134,19 @@ public sealed class DifferentialModelTests
 
         public void ClearParent(Entity child) => world.ClearParent(child);
 
-        public bool? Edge<R>(EdgeOp op, Entity source, Entity target, Entity newTarget)
+        public bool? Edge<R>(
+            EdgeOp op,
+            Entity source,
+            Entity target,
+            Entity newTarget,
+            in R payload
+        )
             where R : struct, IRelation
         {
             switch (op)
             {
                 case EdgeOp.Relate:
-                    world.Relate<R>(source, target);
+                    world.Relate(source, target, payload);
                     break;
                 case EdgeOp.Unrelate:
                     return world.Unrelate<R>(source, target);
@@ -146,10 +163,23 @@ public sealed class DifferentialModelTests
             return null;
         }
 
-        public void SetRow(Entity entity, int slot, int count) =>
-            world.TallyRows(entity).Set(new Tally { Slot = slot, Count = count });
+        public void SetRow<TRow>(Entity entity, in TRow row)
+            where TRow : struct, IRow<int> => world.Rows<int, TRow>(entity).Set(row);
 
-        public void RemoveRow(Entity entity, int slot) => world.TallyRows(entity).Remove(slot);
+        public bool? RemoveRow<TRow>(Entity entity, int key)
+            where TRow : struct, IRow<int> => world.Rows<int, TRow>(entity).Remove(key);
+
+        public void EditKit(Entity entity)
+        {
+            using var edit = world.Edit<Kit>(entity);
+            edit.Value.Items = world.Buffers<ushort>().Allocate(1);
+        }
+
+        public void EditRowKey(Entity entity, int slot)
+        {
+            using var edit = world.TallyRows(entity).Edit(slot);
+            edit.Value.Slot = slot ^ 1;
+        }
     }
 
     sealed class CommandWriter(CommandBuffer buffer) : IWriter
@@ -202,13 +232,19 @@ public sealed class DifferentialModelTests
 
         public void ClearParent(Entity child) => buffer.Commands.ClearParent(child);
 
-        public bool? Edge<R>(EdgeOp op, Entity source, Entity target, Entity newTarget)
+        public bool? Edge<R>(
+            EdgeOp op,
+            Entity source,
+            Entity target,
+            Entity newTarget,
+            in R payload
+        )
             where R : struct, IRelation
         {
             switch (op)
             {
                 case EdgeOp.Relate:
-                    buffer.Commands.Relate<R>(source, target);
+                    buffer.Commands.Relate(source, target, payload);
                     break;
                 case EdgeOp.Unrelate:
                     buffer.Commands.Unrelate<R>(source, target);
@@ -226,23 +262,148 @@ public sealed class DifferentialModelTests
             return null;
         }
 
-        public void SetRow(Entity entity, int slot, int count) =>
-            buffer.Commands.Rows<int, Tally>(entity).Set(new Tally { Slot = slot, Count = count });
+        public void SetRow<TRow>(Entity entity, in TRow row)
+            where TRow : struct, IRow<int> => buffer.Commands.Rows<int, TRow>(entity).Set(row);
 
-        public void RemoveRow(Entity entity, int slot) =>
-            buffer.Commands.Rows<int, Tally>(entity).Remove(slot);
+        public bool? RemoveRow<TRow>(Entity entity, int key)
+            where TRow : struct, IRow<int>
+        {
+            buffer.Commands.Rows<int, TRow>(entity).Remove(key);
+            return null;
+        }
+
+        public void EditKit(Entity entity)
+        {
+            if (entity.IsPlaceholder || !buffer.world.Reader.TryGet<Kit>(entity, out var kit))
+                throw new InvalidOperationException($"{entity} has no Kit.");
+            buffer.Commands.Set(
+                entity,
+                kit with
+                {
+                    Items = buffer.world.Buffers<ushort>().Allocate(1),
+                }
+            );
+        }
+
+        // Commands write whole rows, so a key edit has no recorded form; it is refused at the call as the world refuses it.
+        public void EditRowKey(Entity entity, int slot) =>
+            throw new InvalidOperationException("An edit cannot change its row's key.");
     }
 
-    static bool? Edge(IWriter writer, int relation, EdgeOp op, Entity a, Entity b, Entity c) =>
-        relation switch
+    interface IRelationCase
+    {
+        int Type { get; }
+        bool? Edge(IWriter writer, EdgeOp op, Entity a, Entity b, Entity c, int value);
+        List<Entity> Targets(World world, Entity source);
+        string Payload(World world, Entity source, Entity target);
+    }
+
+    sealed class RelationCase<R>(Func<int, R>? payload = null) : IRelationCase
+        where R : struct, IRelation
+    {
+        public int Type => TestWorlds.Registry.Get<R>().Index;
+
+        public bool? Edge(IWriter writer, EdgeOp op, Entity a, Entity b, Entity c, int value) =>
+            writer.Edge(op, a, b, c, payload is null ? default : payload(value));
+
+        public List<Entity> Targets(World world, Entity source) => Collect<R>(world, source);
+
+        public string Payload(World world, Entity source, Entity target) =>
+            payload is not null && world.TryGetRelation<R>(source, target, out var value)
+                ? "=" + value
+                : "";
+    }
+
+    interface IRowCase
+    {
+        int Type { get; }
+        void Set(IWriter writer, Entity entity, int key, int value);
+        bool? Remove(IWriter writer, Entity entity, int key);
+        IEnumerable<string> Rows(World world, Entity entity);
+        IEnumerable<string> Owners(World world, Func<Entity, string> id);
+    }
+
+    sealed class RowCase<TRow>(
+        Func<int, int, TRow> make,
+        Func<TRow, string> show,
+        bool indexed = false
+    ) : IRowCase
+        where TRow : struct, IRow<int>
+    {
+        public int Type => TestWorlds.Registry.Get<TRow>().Index;
+
+        public void Set(IWriter writer, Entity entity, int key, int value) =>
+            writer.SetRow(entity, make(key, value));
+
+        public bool? Remove(IWriter writer, Entity entity, int key) =>
+            writer.RemoveRow<TRow>(entity, key);
+
+        public IEnumerable<string> Rows(World world, Entity entity)
         {
-            0 => writer.Edge<Follows>(op, a, b, c),
-            1 => writer.Edge<Escorts>(op, a, b, c),
-            2 => writer.Edge<CrewOf>(op, a, b, c),
-            3 => writer.Edge<AlliedWith>(op, a, b, c),
-            4 => writer.Edge<Bonded>(op, a, b, c),
-            _ => writer.Edge<Sworn>(op, a, b, c),
-        };
+            var rows = new List<string>();
+            foreach (var row in world.Rows<int, TRow>(entity))
+                rows.Add($" {typeof(TRow).Name}{show(row)}");
+            return rows;
+        }
+
+        public IEnumerable<string> Owners(World world, Func<Entity, string> id)
+        {
+            if (!indexed)
+                yield break;
+            for (var key = 0; key < 2; key++)
+            {
+                var owners = new List<string>();
+                foreach (var owner in world.RowOwners<int, TRow>(key))
+                    owners.Add(id(owner));
+                owners.Sort(StringComparer.Ordinal);
+                yield return $" {typeof(TRow).Name}{key}<{string.Join(",", owners)}";
+            }
+        }
+    }
+
+    static readonly IRelationCase[] RelationCases =
+    [
+        new RelationCase<Follows>(),
+        new RelationCase<Escorts>(),
+        new RelationCase<CrewOf>(),
+        new RelationCase<AlliedWith>(),
+        new RelationCase<Bonded>(),
+        new RelationCase<Sworn>(),
+        new RelationCase<OwnedBy>(),
+        new RelationCase<Owes>(v => new Owes { Amount = v }),
+        new RelationCase<Pact>(v => new Pact { Weight = v }),
+        new RelationCase<Guides>(),
+    ];
+
+    static readonly IRowCase[] RowCases =
+    [
+        new RowCase<Tally>((k, v) => new Tally { Slot = k, Count = v }, r => $"{r.Slot}={r.Count}"),
+        new RowCase<Seat>((k, _) => new Seat { Slot = k }, r => $"{r.Slot}"),
+        new RowCase<Membership>(
+            (k, _) => new Membership { Guild = k },
+            r => $"{r.Guild}",
+            indexed: true
+        ),
+        new RowCase<Effect>(
+            (k, v) => new Effect { Kind = k, Stacks = v },
+            r => $"{r.Kind}={r.Stacks}"
+        ),
+        new RowCase<Leg>((k, _) => new Leg { Slot = k }, r => $"{r.Slot}"),
+    ];
+
+    static bool? Edge(
+        IWriter writer,
+        int relation,
+        EdgeOp op,
+        Entity a,
+        Entity b,
+        Entity c,
+        int value = 1
+    ) => RelationCases[relation].Edge(writer, op, a, b, c, value);
+
+    // A presence-mask key out of range is refused at the call by every path.
+    static int RowKey(IRowCase rows, in Step step) =>
+        rows is RowCase<Seat> && step.C == 0 ? 64 : step.Value & 1;
 
     static bool? Apply(IWriter writer, in Step step, List<Entity> handles)
     {
@@ -284,7 +445,15 @@ public sealed class DifferentialModelTests
                 writer.ClearParent(a);
                 return null;
             case Op.Relate:
-                return Edge(writer, step.Relation, EdgeOp.Relate, a, handles[step.B], default);
+                return Edge(
+                    writer,
+                    step.Relation,
+                    EdgeOp.Relate,
+                    a,
+                    handles[step.B],
+                    default,
+                    step.Value
+                );
             case Op.Unrelate:
                 return Edge(writer, step.Relation, EdgeOp.Unrelate, a, handles[step.B], default);
             case Op.Retarget:
@@ -301,11 +470,20 @@ public sealed class DifferentialModelTests
             case Op.ClearSources:
                 return Edge(writer, step.Relation, EdgeOp.ClearSources, a, default, default);
             case Op.SetRow:
-                writer.SetRow(a, step.Value & 1, step.Value);
+                RowCases[0].Set(writer, a, step.Value & 1, step.Value);
                 return null;
             case Op.RemoveRow:
-                writer.RemoveRow(a, step.Value & 1);
+                RowCases[0].Remove(writer, a, step.Value & 1);
                 return null;
+            case Op.SetOtherRow:
+            {
+                var rows = RowCases[TallyRows + step.Relation % (RowCases.Length - TallyRows)];
+                rows.Set(writer, a, RowKey(rows, step), step.Value);
+                return null;
+            }
+            case Op.RemoveOtherRow:
+                return RowCases[TallyRows + step.Relation % (RowCases.Length - TallyRows)]
+                    .Remove(writer, a, step.Value & 1);
             case Op.SetDialog:
                 writer.Set(a, new Dialog { Page = step.Value });
                 return null;
@@ -343,6 +521,12 @@ public sealed class DifferentialModelTests
                 return null;
             case Op.ReplaceBadge:
                 writer.Replace(a, new Badge { Number = step.Value });
+                return null;
+            case Op.EditKit:
+                writer.EditKit(a);
+                return null;
+            case Op.EditRowKey:
+                writer.EditRowKey(a, step.Value & 1);
                 return null;
         }
         return null;
@@ -449,6 +633,35 @@ public sealed class DifferentialModelTests
         }
         if (random.Next(2) == 0)
             world.Set(handles[random.Next(Seeded)], new Clock { Tick = 1 });
+        var cases = new Random(seed * 29);
+        for (var k = 0; k < 3; k++)
+        {
+            var a = cases.Next(Seeded);
+            var b = (a + 1 + cases.Next(Seeded - 1)) % Seeded;
+            var relation = Relations + cases.Next(RelationCases.Length - Relations);
+            Attempt(() =>
+                Edge(
+                    writer,
+                    relation,
+                    EdgeOp.Relate,
+                    handles[a],
+                    handles[b],
+                    default,
+                    cases.Next(1, 4)
+                )
+            );
+            var rows = RowCases[TallyRows + cases.Next(RowCases.Length - TallyRows)];
+            Attempt(() => rows.Set(writer, handles[a], cases.Next(2), 1));
+        }
+        var kits = new Random(seed * 17);
+        foreach (var entity in handles)
+        {
+            if (kits.Next(2) == 0)
+                world.Set(
+                    entity,
+                    new Kit { Name = "kit", Items = world.Buffers<ushort>().Allocate(1) }
+                );
+        }
         for (var k = 0; k < 5; k++)
         {
             var a = random.Next(Seeded);
@@ -465,14 +678,33 @@ public sealed class DifferentialModelTests
         return (handles, world.Create());
     }
 
-    static Step Next(Random random, World world, List<Entity> handles)
+    // Later ops and pair reuse draw from their own stream, so the sequences the older ops make stay as they were.
+    static Step Next(
+        Random random,
+        Random later,
+        World world,
+        List<Entity> handles,
+        Step? previous = null
+    )
     {
         var count = handles.Count;
-        var op = (Op)random.Next(Enum.GetValues<Op>().Length);
+        var op = (Op)random.Next((int)Op.EditKit);
+        if (later.Next(6) == 0)
+            op = later.Next(4) switch
+            {
+                0 => Op.EditKit,
+                1 => Op.EditRowKey,
+                2 => Op.SetOtherRow,
+                _ => Op.RemoveOtherRow,
+            };
         var a = random.Next(count);
         var b = (a + 1 + random.Next(count - 1)) % count;
         var c = random.Next(count);
         var relation = random.Next(Relations);
+        if (later.Next(4) == 0)
+            relation = Relations + later.Next(RelationCases.Length - Relations);
+        if (previous is { } last && later.Next(3) == 0 && last.A != last.B)
+            (a, b, relation) = (last.B, last.A, last.Relation);
         if (op == Op.Retarget && random.Next(4) != 0)
         {
             var targets = TargetsOf(world, relation, handles[a]);
@@ -485,15 +717,7 @@ public sealed class DifferentialModelTests
     }
 
     static List<Entity> TargetsOf(World world, int relation, Entity source) =>
-        relation switch
-        {
-            0 => Collect<Follows>(world, source),
-            1 => Collect<Escorts>(world, source),
-            2 => Collect<CrewOf>(world, source),
-            3 => Collect<AlliedWith>(world, source),
-            4 => Collect<Bonded>(world, source),
-            _ => Collect<Sworn>(world, source),
-        };
+        RelationCases[relation].Targets(world, source);
 
     static List<Entity> Collect<R>(World world, Entity source)
         where R : struct, IRelation
@@ -567,7 +791,8 @@ public sealed class DifferentialModelTests
         string? Replay,
         bool Policed,
         bool Leftover,
-        Exception? First
+        Exception? First,
+        string? Broken
     )
     {
         public bool Lost { get; init; }
@@ -663,8 +888,58 @@ public sealed class DifferentialModelTests
             replay,
             policed() || (first is not null && Policed(first)),
             leftover,
-            first
+            first,
+            IndexDisagrees(world) ?? BuffersLeak(world)
         );
+    }
+
+    static string? IndexDisagrees(World world)
+    {
+        var stored = new Dictionary<int, List<Entity>>();
+        foreach (var chunk in world.Query(QueryDesc.Builder().Read<Badge>().Build()))
+        {
+            var badges = chunk.Read<Badge>();
+            foreach (var row in chunk.Rows)
+            {
+                var entity = chunk.Entities[row];
+                if (world.StateOf(entity) != LifecycleState.Alive || world.IsDetached(entity))
+                    continue;
+                if (!stored.TryGetValue(badges[row].Number, out var holders))
+                    stored[badges[row].Number] = holders = [];
+                holders.Add(entity);
+            }
+        }
+        foreach (var (number, holders) in stored)
+        {
+            if (!world.BadgeByNumber().TryGet(number, out var indexed))
+                return $"badge {number} is stored by {string.Join(",", holders)} but not indexed";
+            if (!holders.Contains(indexed))
+                return $"badge {number} is indexed to {indexed}, which stores another";
+        }
+        for (var number = 1; number < 4; number++)
+        {
+            if (!stored.ContainsKey(number) && world.BadgeByNumber().TryGet(number, out var stale))
+                return $"badge {number} is indexed to {stale}, which no longer stores it";
+        }
+        return null;
+    }
+
+    static string? BuffersLeak(World world)
+    {
+        var held = new HashSet<BufferHandle<ushort>>();
+        foreach (
+            var chunk in world.Query(
+                QueryDesc.Builder().Read<Kit>().IncludePendingDestroy().IncludeDetached().Build()
+            )
+        )
+        {
+            var kits = chunk.Read<Kit>();
+            foreach (var row in chunk.Rows)
+                if (!kits[row].Items.IsNull)
+                    held.Add(kits[row].Items);
+        }
+        var live = world.Buffers<ushort>().LiveCount;
+        return live == held.Count ? null : $"{live} kit buffers are live, {held.Count} are held";
     }
 
     static string Stamps(World world, CursorId cursor, Dictionary<Entity, int> ids)
@@ -735,20 +1010,24 @@ public sealed class DifferentialModelTests
                 foreach (var child in world.Children(entity))
                     children.Add(" child " + Id(child));
                 text.AppendJoin("", Ordered(children));
-                for (var relation = 0; relation < Relations; relation++)
+                for (var relation = 0; relation < RelationCases.Length; relation++)
                     text.AppendJoin(
                         "",
                         Ordered(
-                            TargetsOf(world, relation, entity).Select(t => $" r{relation}>{Id(t)}")
+                            TargetsOf(world, relation, entity)
+                                .Select(t =>
+                                    $" r{relation}>{Id(t)}{RelationCases[relation].Payload(world, entity, t)}"
+                                )
                         )
                     );
-                var rows = new List<string>();
-                foreach (var row in world.TallyRows(entity))
-                    rows.Add($" row{row.Slot}={row.Count}");
-                text.AppendJoin("", Ordered(rows));
+                foreach (var rows in RowCases)
+                    text.AppendJoin("", Ordered(rows.Rows(world, entity)));
             }
             text.AppendLine();
         }
+        foreach (var rows in RowCases)
+            text.AppendJoin("", rows.Owners(world, Id));
+        text.AppendLine();
         text.Append("badges");
         for (var number = 1; number < 4; number++)
             text.Append(' ')
@@ -766,9 +1045,10 @@ public sealed class DifferentialModelTests
         var writer = new WorldWriter(world);
         var script = new List<Step>();
         var policed = false;
+        var later = new Random(seed * 19);
         for (var i = 0; i < Length; i++)
         {
-            var step = Next(random, world, handles);
+            var step = Next(random, later, world, handles, script.Count > 0 ? script[^1] : null);
             script.Add(step);
             policed |= Attempt(writer, step, handles);
         }
@@ -909,6 +1189,94 @@ public sealed class DifferentialModelTests
         return outcome with { Lost = !Carries(thrown) };
     }
 
+    sealed class Thrower(
+        Step[] steps,
+        int count,
+        List<Entity> handles,
+        WorldWriter writer,
+        Flag policed
+    )
+    {
+        public void Run()
+        {
+            for (var i = 0; i < count; i++)
+                policed.Set |= Attempt(writer, steps[i], handles);
+        }
+    }
+
+    [Query]
+    static void Rebadge(ref Badge badge, in Scratchpad pad, [Arg] Thrower thrower)
+    {
+        thrower.Run();
+        badge.Number = badge.Number % 3 + 1;
+        throw new Injected();
+    }
+
+    [Query(Parallel = true)]
+    static void Renumber(Entity entity, ref Badge badge, [Arg] Entity boom)
+    {
+        badge.Number = badge.Number % 3 + 1;
+        if (entity == boom)
+            throw new Injected();
+    }
+
+    static Outcome QueryThrowing(int seed, Step[] steps, int count)
+    {
+        using var world = TestWorlds.Logged();
+        var (handles, trigger) = Setup(world, seed);
+        world.Set(trigger, new Scratchpad());
+        world.Set(trigger, new Badge { Number = 1 });
+        var watch = new Watch(world, handles, new LogTail(world));
+        bool[] start = [.. handles.Select(world.IsDetached)];
+        var policed = new Flag();
+        var writer = new WorldWriter(world);
+        Exception? thrown = null;
+        try
+        {
+            RunRebadge(world, new Thrower(steps, count, handles, writer, policed));
+        }
+        catch (Exception error)
+        {
+            thrown = error;
+        }
+        var outcome = Finish(
+            world,
+            handles,
+            watch,
+            start,
+            writer,
+            () => policed.Set || (thrown is not null && Policed(thrown))
+        );
+        return outcome with { Lost = !Carries(thrown) };
+    }
+
+    static Outcome ParallelThrowing(int seed, Step[] steps, int count)
+    {
+        using var world = TestWorlds.Logged();
+        var (handles, trigger) = Setup(world, seed);
+        world.Set(trigger, new Badge { Number = 1 });
+        var watch = new Watch(world, handles, new LogTail(world));
+        bool[] start = [.. handles.Select(world.IsDetached)];
+        var writer = new WorldWriter(world);
+        var policed = false;
+        for (var i = 0; i < count; i++)
+            policed |= Attempt(writer, steps[i], handles);
+        Exception? thrown = null;
+        try
+        {
+            RunRenumber(world, trigger);
+        }
+        catch (Exception error)
+        {
+            thrown = error;
+        }
+        var outcome = Finish(world, handles, watch, start, writer, () => policed);
+        return outcome with
+        {
+            Lost = world.Has<Badge>(trigger) && world.IsLive(trigger) && !Carries(thrown),
+        };
+    }
+
     static Outcome Observed(int seed, Step[] steps, int count, bool throws)
     {
         using var world = TestWorlds.Logged();
@@ -942,7 +1310,15 @@ public sealed class DifferentialModelTests
     [
         .. Enum.GetValues<Op>()
             .Where(op =>
-                op is not (Op.Create or Op.SetParent or Op.ClearParent or Op.CancelDestroy)
+                op
+                    is not (
+                        Op.Create
+                        or Op.SetParent
+                        or Op.ClearParent
+                        or Op.CancelDestroy
+                        or Op.EditKit
+                        or Op.EditRowKey
+                    )
             ),
     ];
 
@@ -956,9 +1332,10 @@ public sealed class DifferentialModelTests
         var buffer = world.RentBuffer(world.runSequence, 0);
         var commands = new CommandWriter(buffer);
         var random = new Random(seed * 13);
+        var later = new Random(seed * 23);
         for (var i = 0; i < 4; i++)
         {
-            var step = Next(random, world, handles) with
+            var step = Next(random, later, world, handles) with
             {
                 Op = PrefixOps[random.Next(PrefixOps.Length)],
             };
@@ -1019,6 +1396,8 @@ public sealed class DifferentialModelTests
             return $"{path}: the body's own exception did not surface";
         if (actual.Leftover)
             return $"{path}: a finalising playback left work owed";
+        if (actual.Broken is { } broken)
+            return $"{path}: {broken}";
         if (actual.Replay is { } replay)
             return $"{path}: a second finalising playback threw {replay}";
         if (!equal || expected.Policed || actual.Policed)
@@ -1129,6 +1508,29 @@ public sealed class DifferentialModelTests
     }
 
     [Test]
+    public async Task The_tables_cover_every_relation_and_rows_type_the_registry_declares()
+    {
+        var covered = RelationCases
+            .Select(c => c.Type)
+            .Concat(RowCases.Select(c => c.Type))
+            .ToHashSet();
+        var missing = TestWorlds
+            .Registry.Descriptors.ToArray()
+            .Where(d =>
+                d.Kind is DescriptorKind.Relation or DescriptorKind.Rows
+                && d.Name.StartsWith(
+                    typeof(DifferentialModelTests).Namespace + ".",
+                    StringComparison.Ordinal
+                )
+                && !covered.Contains(d.Index)
+            )
+            .Select(d => d.Name)
+            .ToList();
+
+        await Assert.That(missing).IsEmpty();
+    }
+
+    [Test]
     public async Task Every_write_path_ends_where_the_immediate_writes_do()
     {
         var kinds = new HashSet<CommandKind>();
@@ -1144,6 +1546,8 @@ public sealed class DifferentialModelTests
                     mismatches.Add($"run {run}: a second immediate playback threw {replay}");
                 if (expected.Leftover)
                     mismatches.Add($"run {run}: the immediate writes' playback left work owed");
+                if (expected.Broken is { } broken)
+                    mismatches.Add($"run {run}: the immediate writes leave {broken}");
                 var cut = new Random(seed * 11).Next(steps.Length + 1);
                 var netted = !steps.Any(Reparents);
                 var nettedCut = !steps.Take(cut).Any(Reparents);
@@ -1216,6 +1620,22 @@ public sealed class DifferentialModelTests
                             nettedCut,
                             () => Replayed(seed, steps, cut, settled: true),
                             () => Finalised(seed, steps, cut, throws: true)
+                        ),
+                        (
+                            "Query that throws after a ref write",
+                            false,
+                            false,
+                            false,
+                            () => replayed,
+                            () => QueryThrowing(seed, steps, cut)
+                        ),
+                        (
+                            "Parallel query that throws after ref writes",
+                            false,
+                            false,
+                            false,
+                            () => replayed,
+                            () => ParallelThrowing(seed, steps, cut)
                         ),
                     }
                 )
