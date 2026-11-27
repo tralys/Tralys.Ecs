@@ -9,7 +9,7 @@ public sealed class PlaybackOrderTests
     }
 
     [Test]
-    public async Task Stage_commands_from_two_runs_straddle_a_parallel_buffer_recorded_between_them()
+    public async Task Stage_commands_from_two_runs_play_before_a_parallel_buffer_recorded_between_them()
     {
         using var world = TestWorlds.Create();
         var entity = world.Create();
@@ -27,7 +27,7 @@ public sealed class PlaybackOrderTests
             world.Set(entity, new Velocity { X = 3 });
         world.Playback();
 
-        await Assert.That(world.Get<Velocity>(entity).X).IsEqualTo(3);
+        await Assert.That(world.Get<Velocity>(entity).X).IsEqualTo(2);
     }
 
     [Test]

@@ -22,6 +22,7 @@ public sealed class ParallelValidationTests
         var first = world.Create();
         var second = world.Create();
         var buffer = world.RentBuffer(1, 0);
+        buffer.Commands.Set(second, new Velocity());
         buffer.Commands.Set(first, default(Leader));
         buffer.Commands.Set(second, default(Leader));
         world.Submit(buffer);

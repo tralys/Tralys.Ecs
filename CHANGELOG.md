@@ -5,6 +5,17 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A playback applied waiting serial records and parallel commands in the order of the systems that recorded them, while
+  every other rule counts a serial record at its call and a parallel command at playback. A `CancelDestroy` recorded in a
+  batch after an earlier system's parallel `Destroy` of its parent returned false yet spared the child, and a unique key
+  and the value it came from could settle in different orders. Waiting serial records now apply first.
+- Two parallel claims of one singleton in a playback were judged in the order their entities first appeared in it, not
+  the order of the claims, so an earlier claim could be rejected for a later one.
+
 ## [0.2.0] - 2026-11-27
 
 ### Changed

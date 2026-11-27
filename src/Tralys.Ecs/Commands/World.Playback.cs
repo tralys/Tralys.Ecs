@@ -57,6 +57,7 @@ public sealed partial class World
     int[] emissionRecords = [];
     int[] destroyRecords = [];
     Entity[] batchClaims = [];
+    Claim[] claims = new Claim[4];
     readonly List<string> rejections = [];
     readonly List<Exception> commandFailures = [];
     readonly List<Exception> observerFailures = [];
@@ -123,6 +124,7 @@ public sealed partial class World
 
         // Present through a Set after being absent at some point in the batch; with Before, the component was re-added.
         public bool Added;
+        public int AddedBy;
         public int Emission;
         public int Old;
         public bool Replaced;
@@ -542,21 +544,23 @@ public sealed partial class World
         ThrowCollected(closing, null, conflict, null, null);
     }
 
-    // Records within one buffer are already in sequence order, so ordering whole runs orders every record.
+    // A serial record counts at its call and a parallel command at playback, so the stage plays first, whatever run recorded it.
     Span<CommandRecord> Ordered(int total)
     {
+        if (submitted.Count == 0)
+            return stage.records.AsSpan(0, stage.count);
         var blockCount = 0;
-        AddBlocks(stage, ref blockCount);
         foreach (var buffer in submitted)
             AddBlocks(buffer, ref blockCount);
-        if (blockCount == 1)
+        if (stage.count == 0 && blockCount == 1)
             return blocks[0].Records.AsSpan(blocks[0].Start, blocks[0].Count);
         blocks
             .AsSpan(0, blockCount)
             .Sort(static (a, b) => PlaybackOrder(a.Records[a.Start], b.Records[b.Start]));
         if (merged.Length < total)
             merged = new CommandRecord[Math.Max(total, merged.Length * 2)];
-        var at = 0;
+        Array.Copy(stage.records, merged, stage.count);
+        var at = stage.count;
         foreach (ref readonly var block in blocks.AsSpan(0, blockCount))
         {
             Array.Copy(block.Records, block.Start, merged, at, block.Count);
@@ -745,6 +749,7 @@ public sealed partial class World
                     {
                         state.Present = true;
                         state.Added = true;
+                        state.AddedBy = r;
                         state.Unchecked = buffersById[record.Buffer].parallel;
                         state.AddTracked = tracked;
                     }
@@ -981,37 +986,59 @@ public sealed partial class World
     // Requirements settle first: a claim by an add that is then rejected would turn away a rival that keeps its add.
     bool RejectRivalClaims()
     {
+        var count = 0;
+        for (var f = 0; f < foldCount; f++)
+        {
+            if (folds[f].Cancelled)
+                continue;
+            for (var s = folds[f].FirstState; s >= 0; s = states[s].Next)
+            {
+                if (layout.SingletonSlot[states[s].Type] < 0 || !IsUnchecked(states[s]))
+                    continue;
+                if (count == claims.Length)
+                    Array.Resize(ref claims, count * 2);
+                claims[count++] = new Claim
+                {
+                    Record = states[s].AddedBy,
+                    Fold = f,
+                    State = s,
+                };
+            }
+        }
+        if (count == 0)
+            return false;
+        claims.AsSpan(0, count).Sort(static (a, b) => a.Record.CompareTo(b.Record));
         if (batchClaims.Length < layout.SingletonCount)
             batchClaims = new Entity[layout.SingletonCount];
         else
             Array.Clear(batchClaims);
         var rejected = false;
-        for (var f = 0; f < foldCount; f++)
+        foreach (ref readonly var claim in claims.AsSpan(0, count))
         {
-            if (folds[f].Cancelled)
-                continue;
-            var entity = folds[f].Entity;
-            for (var s = folds[f].FirstState; s >= 0; s = states[s].Next)
+            ref var state = ref states[claim.State];
+            var entity = folds[claim.Fold].Entity;
+            var singleton = layout.SingletonSlot[state.Type];
+            var holder = SingletonRival(entity, singleton);
+            if (!holder.IsDefault && ReleasedInBatch(holder, state.Type))
+                holder = default;
+            if (holder.IsDefault)
+                holder = batchClaims[singleton];
+            if (holder.IsDefault || holder == entity)
+                batchClaims[singleton] = entity;
+            else
             {
-                ref var state = ref states[s];
-                var singleton = layout.SingletonSlot[state.Type];
-                if (singleton < 0 || !IsUnchecked(state))
-                    continue;
-                var holder = SingletonRival(entity, singleton);
-                if (!holder.IsDefault && ReleasedInBatch(holder, state.Type))
-                    holder = default;
-                if (holder.IsDefault)
-                    holder = batchClaims[singleton];
-                if (holder.IsDefault || holder == entity)
-                    batchClaims[singleton] = entity;
-                else
-                {
-                    Reject(ref state, SingletonConflict(state.Type, holder, entity.ToString()));
-                    rejected = true;
-                }
+                Reject(ref state, SingletonConflict(state.Type, holder, entity.ToString()));
+                rejected = true;
             }
         }
         return rejected;
+    }
+
+    struct Claim
+    {
+        public int Record;
+        public int Fold;
+        public int State;
     }
 
     void RejectUnmetRequirements()
