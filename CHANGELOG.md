@@ -64,6 +64,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kind, as immediate writes do.
 - Edge links, unlinks and payload changes inside `Untracked()` raised `RelatedVersionOf`; they now leave it, as every other
   write there leaves its stamp.
+- `Rows.Remove` and `Rows.Clear` through a handle to a destroyed entity whose index a live one reuses could record a
+  removal against the live entity and mark it pending; they now do nothing.
 
 ### Changed
 

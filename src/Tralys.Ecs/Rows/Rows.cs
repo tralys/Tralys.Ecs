@@ -165,6 +165,8 @@ public readonly ref struct Rows<TKey, TRow>
             return false;
         world.At(file, line);
         world.CheckWritable();
+        if (!world.allocator.IsCurrent(entity))
+            return false;
         var type = world.registry.IndexOf<TRow>();
         if (world.RecordsRow<TKey, TRow>(entity, type, key, adds: false))
         {
@@ -192,6 +194,8 @@ public readonly ref struct Rows<TKey, TRow>
             return;
         world.At(file, line);
         world.CheckWritable();
+        if (!world.allocator.IsCurrent(entity))
+            return;
         var type = world.registry.IndexOf<TRow>();
         if (world.RecordsRow(entity, type, reshapes: Count > 0))
         {
