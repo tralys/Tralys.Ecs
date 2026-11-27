@@ -480,48 +480,6 @@ public sealed partial class World
         return finalised;
     }
 
-    // The sources a cascade destroys next are read now, before a release clears the edges that name them.
-    void PlanRelease(int rootCount)
-    {
-        finalising.Clear();
-        cascadeRoots.Clear();
-        BeginDoomed();
-        for (var i = 0; i < rootCount; i++)
-        {
-            var root = pendingDestroys[i];
-            ref var slot = ref allocator.Current(root);
-            if (Unsafe.IsNullRef(ref slot) || !OwnsDestroy(slot) || doomedWaves[root.Index] != 0)
-                continue;
-            var start = doomed.Count;
-            DoomSubtree(root, 1);
-            // Children first, so a subtree is released bottom-up and each parent is still whole while its children go.
-            for (var d = doomed.Count - 1; d >= start; d--)
-            {
-                var member = doomed[d];
-                finalising.Add(member);
-                if (!OwnsDestroy(allocator.Slots[member.Index]))
-                    attributed?.InheritDestroy(member.Index, root.Index);
-            }
-        }
-        foreach (var member in finalising)
-        {
-            foreach (var store in relations)
-            {
-                if (store is not { Policy: TargetPolicy.DestroySource })
-                    continue;
-                foreach (var source in store.SourcesOf(member))
-                {
-                    if (doomedWaves[source.Index] != 0)
-                        continue;
-                    Doom(source, 2);
-                    cascadeRoots.Add(source);
-                    attributed?.InheritDestroy(source.Index, member.Index);
-                }
-            }
-        }
-        EndDoomed();
-    }
-
     LifecycleReason ReleaseReason(Entity entity)
     {
         ref readonly var slot = ref allocator.Slots[entity.Index];

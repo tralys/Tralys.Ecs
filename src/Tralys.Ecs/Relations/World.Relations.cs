@@ -11,8 +11,6 @@ public sealed partial class World
 {
     internal readonly RelationStore?[] relations;
     readonly bool guardsTargets;
-    readonly List<Entity> doomed = [];
-    int[] doomedWaves = [];
 
     RelationStore<R>? FindRelations<R>()
         where R : struct, IRelation =>
@@ -320,122 +318,6 @@ public sealed partial class World
     {
         if (SurvivorOf(root) is { } error)
             throw error;
-    }
-
-    TargetPolicyException? SurvivorOf(Entity root)
-    {
-        BeginDoomed();
-        DoomSubtree(root, 1);
-        DoomCascades();
-        return FindSurvivor();
-    }
-
-    void Doom(Entity entity, int wave)
-    {
-        doomedWaves[entity.Index] = wave;
-        doomed.Add(entity);
-    }
-
-    void BeginDoomed()
-    {
-        if (doomedWaves.Length < allocator.Capacity)
-            Array.Resize(ref doomedWaves, Math.Max(allocator.Capacity, doomedWaves.Length * 2));
-    }
-
-    // With keepDying, a descendant pending destroy itself keeps its own fate, and so does its subtree.
-    void DoomSubtree(Entity root, int wave, bool keepDying = false)
-    {
-        var count = 0;
-        Push(ref count, root);
-        while (count > 0)
-        {
-            var entity = walk[--count];
-            if (
-                doomedWaves[entity.Index] != 0
-                || (keepDying && entity != root && OwnsDestroy(allocator.Slots[entity.Index]))
-            )
-                continue;
-            Doom(entity, wave);
-            foreach (var child in hierarchy.ChildrenOf(entity))
-                Push(ref count, child);
-        }
-    }
-
-    void DoomCascades()
-    {
-        for (var i = 0; i < doomed.Count; i++)
-        {
-            var next = doomedWaves[doomed[i].Index] + 1;
-            foreach (var store in relations)
-            {
-                if (store is not { Policy: TargetPolicy.DestroySource })
-                    continue;
-                foreach (var source in store.SourcesOf(doomed[i]))
-                    DoomSubtree(source, next);
-            }
-        }
-    }
-
-    // A cascade releases a wave later and may yet be spared, so only a source of the same or an earlier wave goes first.
-    TargetPolicyException? FindSurvivor()
-    {
-        foreach (var store in relations)
-        {
-            if (store is not { Policy: TargetPolicy.Throw })
-                continue;
-            foreach (var target in doomed)
-            {
-                foreach (var source in store.SourcesOf(target))
-                {
-                    var wave = doomedWaves[source.Index];
-                    if ((wave != 0 && wave <= doomedWaves[target.Index]) || !IsLive(source))
-                        continue;
-                    EndDoomed();
-                    var name = registry[store.Type].Name;
-                    return new TargetPolicyException(
-                        $"{target} is the target of {name} from {source}, which outlives it; {name} forbids destroying a target with surviving sources."
-                    );
-                }
-            }
-        }
-        EndDoomed();
-        return null;
-    }
-
-    void EndDoomed()
-    {
-        foreach (var entity in doomed)
-            doomedWaves[entity.Index] = 0;
-        doomed.Clear();
-    }
-
-    TargetPolicyException? RevivalFault(Entity root)
-    {
-        if (!guardsTargets || !AnyThrowEdge())
-            return null;
-        BeginDoomed();
-        DoomSubtree(root, 1, keepDying: true);
-        foreach (var store in relations)
-        {
-            if (store is not { Policy: TargetPolicy.Throw })
-                continue;
-            foreach (var member in doomed)
-            {
-                for (var edge = store.EdgeCount(member) - 1; edge >= 0; edge--)
-                {
-                    var target = store.EdgeTarget(member, edge);
-                    if (doomedWaves[target.Index] != 0 || MayLive(target))
-                        continue;
-                    EndDoomed();
-                    var name = registry[store.Type].Name;
-                    return new TargetPolicyException(
-                        $"{member} cannot leave pending destroy while its {name} edge points at dying {target}; {name} forbids destroying a target with surviving sources."
-                    );
-                }
-            }
-        }
-        EndDoomed();
-        return null;
     }
 
     internal void Propagate(Entity entity, int type, ulong at)
