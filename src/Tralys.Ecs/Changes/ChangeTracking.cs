@@ -171,7 +171,8 @@ public sealed class ChangeTracking
     }
 
     /// <summary>The newest version written to or removed from a <see cref="PropagateChangesAttribute"/> component on any target of
-    /// <paramref name="source"/>, over every relation, or at which its <typeparamref name="R"/> edges last changed.</summary>
+    /// <paramref name="source"/>, over every relation, or at which its <typeparamref name="R"/> edges last changed outside
+    /// <see cref="World.Untracked"/>.</summary>
     [Effect(Effects.None)]
     public ulong RelatedVersionOf<R>(Entity source)
         where R : struct, IRelation => world.RelatedVersionOf<R>(source);

@@ -92,6 +92,21 @@ public sealed partial class PropagationTests
     }
 
     [Test]
+    public async Task Relating_inside_untracked_leaves_the_related_version()
+    {
+        using var world = TestWorlds.Create();
+        var source = world.Create();
+        var target = world.Create();
+        var before = world.Changes.RelatedVersionOf<Follows>(source);
+
+        world.AdvanceVersion();
+        using (world.Untracked())
+            world.Relate(source, target, new Follows());
+
+        await Assert.That(world.Changes.RelatedVersionOf<Follows>(source)).IsEqualTo(before);
+    }
+
+    [Test]
     public async Task Removing_a_propagating_component_below_a_root_raises_its_descendant_version()
     {
         using var world = TestWorlds.Create();

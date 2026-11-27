@@ -62,6 +62,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A playback, walk or batch stamped a component whose tracked writes left its value as it was when its only enable flip was
   written under `Untracked()`; a value write and an enable flip now each stamp only under a tracked record of their own
   kind, as immediate writes do.
+- Edge links, unlinks and payload changes inside `Untracked()` raised `RelatedVersionOf`; they now leave it, as every other
+  write there leaves its stamp.
 
 ### Changed
 

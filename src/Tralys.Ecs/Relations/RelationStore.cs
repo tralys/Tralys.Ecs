@@ -98,7 +98,7 @@ internal sealed class RelationStore<R> : RelationStore
                 world.ReleaseBuffers(type, in before, in payload, parallel: false);
         }
 
-        void IReleaseSlot<R>.Stamp(int row) => Versions.Max(ref node.RelatedVersion, world.version);
+        void IReleaseSlot<R>.Stamp(int row) => Raise(world, ref node);
 
         void IReleaseSlot<R>.Notify(int row, in R before)
         {
@@ -306,7 +306,7 @@ internal sealed class RelationStore<R> : RelationStore
             edges,
             source
         );
-        Versions.Max(ref from.RelatedVersion, world.version);
+        Raise(world, ref from);
         edges.Add(from.List, new Edge { Target = target, Payload = payload });
         ref var to = ref Ensure(
             ref targets,
@@ -335,7 +335,7 @@ internal sealed class RelationStore<R> : RelationStore
         if (at < 0)
             return false;
         ref var from = ref Find(sources, sourceMap, source);
-        Versions.Max(ref from.RelatedVersion, world.version);
+        Raise(world, ref from);
         var payload = edges.At(from.List, at).Payload;
         edges.RemoveAt(from.List, at);
         ref var to = ref Find(targets, targetMap, target);
@@ -393,6 +393,12 @@ internal sealed class RelationStore<R> : RelationStore
         freeTargets.Clear();
         edges.Clear();
         reverse.Clear();
+    }
+
+    static void Raise(World world, ref Node node)
+    {
+        if (world.Tracking)
+            Versions.Max(ref node.RelatedVersion, world.version);
     }
 
     static ref Node Find(Node[] nodes, in EntityMap map, Entity entity)
