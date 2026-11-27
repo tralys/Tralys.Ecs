@@ -283,36 +283,8 @@ public sealed partial class World : IDisposable, IMoveCount
         var source = slot.Placed;
         if (source == target)
             return;
-        var map = source.MapTo(target);
         var fromRow = slot.Row;
-        var row = target.AllocateRow(entity);
-
-        var columns = map.Columns;
-        var ops = target.ColumnOps;
-        var sizes = target.ColumnSizes;
-        var from = source.Columns;
-        var to = target.Columns;
-        for (var i = 0; i < columns.Length; i += 2)
-        {
-            var d = columns[i + 1];
-            if (ops[d].Managed)
-                ops[d].CopyManaged(from[columns[i]], fromRow, to[d], row);
-            else
-                RowBytes.Copy(from[columns[i]], fromRow, to[d], row, sizes[d]);
-        }
-        var enables = map.Enables;
-        for (var i = 0; i < enables.Length; i += 2)
-            target.SetEnabled(enables[i + 1], row, source.IsEnabled(enables[i], fromRow));
-        var tracked = map.Tracked;
-        for (var i = 0; i < tracked.Length; i += 2)
-            target.CopyStamps(tracked[i + 1], row, source, tracked[i], fromRow);
-        foreach (var t in map.FreshTracked)
-            target.ClearStamps(t, row);
-        target.SetPendingDestroy(row, source.IsPendingDestroy(fromRow));
-        target.SetPending(row, source.IsPending(fromRow));
-        if (hierarchy.EverUsed)
-            target.CopyAncestors(row, source, fromRow);
-
+        var row = target.MoveFrom(entity, source, fromRow);
         Vacate(source, fromRow);
         slot.Archetype = target;
         slot.Row = row;

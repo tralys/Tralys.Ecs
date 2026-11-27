@@ -61,7 +61,7 @@ internal sealed class QueryShape
                     throw new InvalidOperationException(
                         $"{descriptor.Name} carries no change stamps, so Changed can never match it."
                     );
-                case TermKind.Changed when Inherited[t] > 0:
+                case TermKind.Changed when Archetype.IsInheritedTag(Inherited[t]):
                     throw new InvalidOperationException(
                         $"{descriptor.Name} is an inherited tag, which a row can match through an ancestor that carries the stamp, so Changed cannot follow it."
                     );
@@ -130,7 +130,8 @@ internal sealed class QueryShape
             {
                 case TermKind.Required
                 or TermKind.With
-                or TermKind.Changed when !signature.Has(Types[t]) && Inherited[t] <= 0:
+                or TermKind.Changed
+                    when !signature.Has(Types[t]) && !Archetype.IsInheritedTag(Inherited[t]):
                     return false;
                 case TermKind.Without when signature.Has(Types[t]) && !Enableable[t]:
                     return false;
@@ -142,7 +143,7 @@ internal sealed class QueryShape
                 continue;
             var any = false;
             foreach (var member in group.Members)
-                any |= signature.Has(Types[member]) || Inherited[member] > 0;
+                any |= signature.Has(Types[member]) || Archetype.IsInheritedTag(Inherited[member]);
             if (!any)
                 return false;
         }

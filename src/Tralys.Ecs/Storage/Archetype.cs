@@ -207,6 +207,12 @@ internal sealed class Archetype
         word = pending ? word | (1UL << row) : word & ~(1UL << row);
     }
 
+    public const int DyingKind = 0;
+
+    public bool HasDyingAncestor(int row) => HasAncestor(DyingKind, row);
+
+    public static bool IsInheritedTag(int kind) => kind > DyingKind;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool HasAncestor(int kind, int row) =>
         (AncestorWords[(kind * Words) + (row >> 6)] & (1UL << row)) != 0;
@@ -415,13 +421,45 @@ internal sealed class Archetype
         }
         for (var e = 0; e < enableCount; e++)
             SetEnabled(e, to, IsEnabled(e, from));
-        SetPendingDestroy(to, IsPendingDestroy(from));
-        SetPending(to, IsPending(from));
-        if (hierarchy.EverUsed)
-            CopyAncestors(to, this, from);
+        CopyRowBits(to, this, from);
         for (var t = 0; t < trackedCount; t++)
             CopyStamps(t, to, this, t, from);
         ClearMeta(from);
+    }
+
+    // Copies entity's row from source wherever this archetype keeps the type; source still holds the row until it is vacated.
+    public int MoveFrom(Entity entity, Archetype source, int fromRow)
+    {
+        var map = source.MapTo(this);
+        var row = AllocateRow(entity);
+        var columns = map.Columns;
+        var from = source.Columns;
+        for (var i = 0; i < columns.Length; i += 2)
+        {
+            var d = columns[i + 1];
+            if (ColumnOps[d].Managed)
+                ColumnOps[d].CopyManaged(from[columns[i]], fromRow, Columns[d], row);
+            else
+                RowBytes.Copy(from[columns[i]], fromRow, Columns[d], row, ColumnSizes[d]);
+        }
+        var enables = map.Enables;
+        for (var i = 0; i < enables.Length; i += 2)
+            SetEnabled(enables[i + 1], row, source.IsEnabled(enables[i], fromRow));
+        var tracked = map.Tracked;
+        for (var i = 0; i < tracked.Length; i += 2)
+            CopyStamps(tracked[i + 1], row, source, tracked[i], fromRow);
+        foreach (var t in map.FreshTracked)
+            ClearStamps(t, row);
+        CopyRowBits(row, source, fromRow);
+        return row;
+    }
+
+    void CopyRowBits(int to, Archetype source, int from)
+    {
+        SetPendingDestroy(to, source.IsPendingDestroy(from));
+        SetPending(to, source.IsPending(from));
+        if (hierarchy.EverUsed)
+            CopyAncestors(to, source, from);
     }
 
     void ClearRow(int row)

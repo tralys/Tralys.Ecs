@@ -171,9 +171,7 @@ public sealed partial class World
     bool HasRow<TKey, TRow>(Entity owner, in TKey key)
         where TKey : notnull
         where TRow : struct, IRow<TKey> =>
-        FindRows<TKey, TRow>() is { } store
-        && store.BlockOf(owner) is { } block
-        && store.Find(block, key) >= 0;
+        FindRows<TKey, TRow>() is { } store && store.TryLocate(owner, key, out _, out _);
 
     // The latest waiting write whose steps reach the edge decides; without one, storage does.
     bool RelatedAsRecorded<R>(Entity source, Entity target, int type)

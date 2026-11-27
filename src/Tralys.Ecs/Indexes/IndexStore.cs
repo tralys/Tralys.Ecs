@@ -237,7 +237,7 @@ internal sealed class KeyReader<TComponent, TKey, TKeyer>(bool perParent) : KeyR
 internal sealed class IndexEntries<T>
     where T : struct
 {
-    readonly EntityMap map = new();
+    EntityMap map = new();
     public T[] Items = new T[16];
     public Entity[] Owners = new Entity[16];
     int count;

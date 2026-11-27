@@ -52,9 +52,9 @@ public sealed partial class World
                 !parent.IsDefault
                 && (
                     above.State == LifecycleState.PendingDestroy
-                    || (above.Archetype?.HasAncestor(0, above.Row) ?? false)
+                    || (above.Archetype?.HasDyingAncestor(above.Row) ?? false)
                 );
-            if (archetype.HasAncestor(0, slot.Row) != inherited)
+            if (archetype.HasDyingAncestor(slot.Row) != inherited)
                 return Broken(
                     $"{entity}'s inherited pending-destroy bit disagrees with its parent {parent}."
                 );

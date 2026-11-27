@@ -21,7 +21,7 @@ public sealed partial class World
         var slot = layout.RelationSlot[type];
         if (slot < 0)
             throw new InvalidOperationException($"{registry[type].Name} is not a relation.");
-        return relations[slot] ??= registry[type].Ops.CreateRelation(type, registry[type]);
+        return relations[slot] ??= registry[type].Ops.CreateRelation(this, type, registry[type]);
     }
 
     RelationStore<R> RelationsOf<R>()
@@ -60,7 +60,7 @@ public sealed partial class World
             return;
         }
         CheckRelatable(type, source, target);
-        store.Apply(this, in steps, payload, default);
+        store.Apply(in steps, payload, default);
         VerifyInvariants();
     }
 
@@ -145,7 +145,7 @@ public sealed partial class World
             RecordEdge(in steps, type, CommandKind.Unrelate, source, target);
             return related;
         }
-        return FindRelations<R>()?.Apply(this, in steps, default(R), default) == true;
+        return FindRelations<R>()?.Apply(in steps, default(R), default) == true;
     }
 
     /// <summary>Moves the edge to <paramref name="newTarget"/>, keeping its payload; inside a query walk the move waits until the walk
@@ -186,7 +186,7 @@ public sealed partial class World
             return;
         }
         CheckRelatable(type, source, newTarget);
-        store.Retarget(this, in steps, source, oldTarget);
+        store.Retarget(in steps, source, oldTarget);
         VerifyInvariants();
     }
 
@@ -258,7 +258,7 @@ public sealed partial class World
             RecordEdge(in steps, type, CommandKind.ClearTargets, source, default);
             return;
         }
-        FindRelations<R>()?.Apply(this, in steps, default(R), default);
+        FindRelations<R>()?.Apply(in steps, default(R), default);
     }
 
     /// <summary>Removes every <typeparamref name="R"/> edge to <paramref name="target"/>; inside a query walk, once the walk closes.</summary>
@@ -281,7 +281,7 @@ public sealed partial class World
             RecordEdge(in steps, type, CommandKind.ClearSources, target, default);
             return;
         }
-        FindRelations<R>()?.Apply(this, in steps, default(R), default);
+        FindRelations<R>()?.Apply(in steps, default(R), default);
     }
 
     internal ulong RelatedVersionOf<R>(Entity source)

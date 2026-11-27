@@ -367,7 +367,6 @@ internal sealed class Restorer
             Patch(record.Type, ref RowBytes.At(payload, 0, ops.Size), source, edge);
             world.CheckRelatable(record.Type, source, target);
             store.Apply(
-                world,
                 world
                     .layout.Edges[record.Type]
                     .Normalize(EdgeWrite.Relate, source, target, default),
@@ -389,7 +388,7 @@ internal sealed class Restorer
             var owner = Created[record.Owners[k]];
             Stage(ops, values, k, row);
             if (Patch(record.Type, ref RowBytes.At(row, 0, ops.Size), owner, position))
-                store.ApplyUpsert(world, owner, ref RowBytes.At(row, 0, ops.Size), Reason);
+                store.ApplyUpsert(owner, ref RowBytes.At(row, 0, ops.Size), Reason);
         }
     }
 

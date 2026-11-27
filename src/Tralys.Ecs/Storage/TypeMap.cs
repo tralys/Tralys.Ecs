@@ -52,7 +52,4 @@ internal readonly struct TypeMap
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref readonly TypeSlot SlotAt(int index) =>
         ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), index);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int ColumnOf(int type) => IndexOf(type) is var i and >= 0 ? SlotAt(i).Column : -1;
 }

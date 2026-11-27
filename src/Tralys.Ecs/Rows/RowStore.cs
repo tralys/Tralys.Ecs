@@ -7,16 +7,11 @@ internal abstract class RowStore(int type)
 {
     public readonly int Type = type;
 
-    public abstract void ApplyUpsert(
-        World world,
-        Entity entity,
-        ref byte row,
-        LifecycleReason reason
-    );
+    public abstract void ApplyUpsert(Entity entity, ref byte row, LifecycleReason reason);
 
-    public abstract void ApplyRemove(World world, Entity entity, ref byte row);
+    public abstract void ApplyRemove(Entity entity, ref byte row);
 
-    public abstract void ReleaseEntity(World world, Entity entity, LifecycleReason reason);
+    public abstract void ReleaseEntity(Entity entity, LifecycleReason reason);
 
     public abstract void Clear();
 
@@ -78,6 +73,15 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Moves++;
         }
 
+        public void Release()
+        {
+            Invalidate();
+            Owner = default;
+            Presence = 0;
+            Index = null;
+            MaxChanged = 0;
+        }
+
         // The row, dead and, when stamped, stamp arrays grow together, so they keep one length.
         public void CopyFrom(Block source)
         {
@@ -118,7 +122,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
     readonly bool tracked;
     readonly bool presence;
     readonly bool ownsBuffers;
-    readonly EntityMap map = new();
+    EntityMap map = new();
     Block[] blocks = new Block[8];
     int blockCount;
     readonly Stack<int> freeBlocks = new();
@@ -238,6 +242,18 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         block.Owner = entity;
         map.Set(entity.Index, slot);
         return block;
+    }
+
+    public bool TryLocate(
+        Entity owner,
+        in TKey key,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Block? block,
+        out int at
+    )
+    {
+        block = BlockOf(owner);
+        at = block is null ? -1 : Find(block, key);
+        return at >= 0;
     }
 
     public int Find(Block block, in TKey key)
@@ -568,12 +584,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         return owners.TryGetValue(key, out var list) ? new EntityList(ownerLists, list) : default;
     }
 
-    public override void ApplyUpsert(
-        World world,
-        Entity entity,
-        ref byte row,
-        LifecycleReason reason
-    )
+    public override void ApplyUpsert(Entity entity, ref byte row, LifecycleReason reason)
     {
         ref var incoming = ref Unsafe.As<byte, TRow>(ref row);
         var at = Upsert(entity, incoming.RowKey, out var block, out var added, reason);
@@ -635,14 +646,13 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         void IReleaseSlot<TRow>.Reindex(int row, in TRow before) { }
     }
 
-    public override void ApplyRemove(World world, Entity entity, ref byte row)
+    public override void ApplyRemove(Entity entity, ref byte row)
     {
-        var key = Unsafe.As<byte, TRow>(ref row).RowKey;
-        if (BlockOf(entity) is { } block && Find(block, key) is var at and >= 0)
+        if (TryLocate(entity, Unsafe.As<byte, TRow>(ref row).RowKey, out var block, out var at))
             Remove(block, at, default);
     }
 
-    public override void ReleaseEntity(World world, Entity entity, LifecycleReason reason)
+    public override void ReleaseEntity(Entity entity, LifecycleReason reason)
     {
         var slot = map.Get(entity.Index);
         if (slot < 0 || blocks[slot].Owner != entity)
@@ -651,13 +661,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         block.Editing = 0;
         RemoveAll(block, reason);
         Unlink(block);
-        block.MaxChanged = 0;
-        block.Owner = default;
-        block.Presence = 0;
-        block.Index = null;
-        block.Iterating = 0;
-        block.Generation++;
-        block.Moves++;
+        block.Release();
         map.Remove(entity.Index);
         freeBlocks.Push(slot);
     }
@@ -669,15 +673,10 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         {
             var block = blocks[i];
             Array.Clear(block.Rows, 0, block.Count);
-            block.Count = block.Live = block.Iterating = block.Editing = 0;
-            block.Generation++;
-            block.Moves++;
-            block.Owner = default;
-            block.Presence = 0;
-            block.Index = null;
-            block.MaxChanged = 0;
+            block.Count = block.Live = 0;
             block.Newer = block.Older = -1;
             block.Raised = false;
+            block.Release();
         }
         newest = -1;
         raisedCount = 0;

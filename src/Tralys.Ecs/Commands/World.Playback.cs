@@ -1469,7 +1469,11 @@ public sealed partial class World
             && typeSlot.Tracked >= 0
         )
             StampColumn(StampsAdded(in state), archetype, typeSlot.Tracked, row);
-        if (flips && layout.InheritedSlot[type] > 0 && hierarchy.HasChildren(entity))
+        if (
+            flips
+            && Archetype.IsInheritedTag(layout.InheritedSlot[type])
+            && hierarchy.HasChildren(entity)
+        )
             RefreshChildren(entity);
         return ref cell;
     }
@@ -1633,7 +1637,6 @@ public sealed partial class World
 
     void Unlink(RelationStore store, in CommandRecord record) =>
         store.Apply(
-            this,
             layout
                 .Edges[record.Type]
                 .Normalize(EdgeWrite.Unrelate, record.Entity, record.OldTarget, default),
@@ -1717,7 +1720,6 @@ public sealed partial class World
                 CheckRelatable(record.Type, record.Entity, record.Other);
                 RelationsOf(record.Type)
                     .Apply(
-                        this,
                         StepsOf(in record),
                         ref buffersById[record.Buffer].Payload(record.Type).RowRef(record.Payload),
                         default
@@ -1727,7 +1729,7 @@ public sealed partial class World
             case CommandKind.ClearTargets:
             case CommandKind.ClearSources:
                 RelationsOf(record.Type)
-                    .Apply(this, StepsOf(in record), ref Unsafe.NullRef<byte>(), default);
+                    .Apply(StepsOf(in record), ref Unsafe.NullRef<byte>(), default);
                 break;
             case CommandKind.SetParent:
                 Reparent(record.Entity, record.Other, record.Payload, default);
@@ -1741,12 +1743,11 @@ public sealed partial class World
             case CommandKind.Retarget:
                 CheckRelatable(record.Type, record.Entity, record.Other);
                 RelationsOf(record.Type)
-                    .Retarget(this, StepsOf(in record), record.Entity, record.OldTarget);
+                    .Retarget(StepsOf(in record), record.Entity, record.OldTarget);
                 break;
             case CommandKind.UpsertRow:
                 RowsOf(record.Type)
                     .ApplyUpsert(
-                        this,
                         record.Entity,
                         ref buffersById[record.Buffer].Payload(record.Type).RowRef(record.Payload),
                         default
@@ -1755,7 +1756,6 @@ public sealed partial class World
             case CommandKind.RemoveRow:
                 RowsOf(record.Type)
                     .ApplyRemove(
-                        this,
                         record.Entity,
                         ref buffersById[record.Buffer].Payload(record.Type).RowRef(record.Payload)
                     );

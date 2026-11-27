@@ -13,7 +13,7 @@ internal sealed class HierarchyStore
         public ulong DescendantVersion;
     }
 
-    readonly EntityMap map = new();
+    EntityMap map = new();
     Node[] nodes = new Node[16];
     int count;
     int live;

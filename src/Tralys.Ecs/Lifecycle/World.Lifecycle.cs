@@ -548,9 +548,9 @@ public sealed partial class World
     void Release(Entity entity, LifecycleReason reason, LogKind kind)
     {
         foreach (var store in relations)
-            store?.ReleaseEntity(this, entity, reason);
+            store?.ReleaseEntity(entity, reason);
         foreach (var store in rowStores)
-            store?.ReleaseEntity(this, entity, reason);
+            store?.ReleaseEntity(entity, reason);
         if (!hierarchy.IsEmpty)
             ReleaseHierarchy(entity, reason);
         ref var slot = ref allocator.Slots[entity.Index];

@@ -161,12 +161,18 @@ public sealed class BufferArena<T> : IBufferArena
         ref var entry = ref Live(handle);
         if (Unsafe.IsNullRef(ref entry) || entry.Array is not { } array)
             return false;
+        Release(ref entry, array, handle.Slot);
+        return true;
+    }
+
+    // A freed slot's next handle takes a new generation, never 0, so every handle to the old buffer reads stale.
+    void Release(ref Entry entry, T[] array, int slot)
+    {
         Return(array);
         entry.Array = null;
         entry.Length = 0;
         entry.Generation = entry.Generation == uint.MaxValue ? 1 : entry.Generation + 1;
-        free.Push(handle.Slot);
-        return true;
+        free.Push(slot);
     }
 
     void IBufferArena.Clear()
@@ -175,13 +181,7 @@ public sealed class BufferArena<T> : IBufferArena
         {
             ref var entry = ref entries[slot];
             if (entry.Array is { } array)
-            {
-                Return(array);
-                entry.Array = null;
-                entry.Length = 0;
-                entry.Generation = entry.Generation == uint.MaxValue ? 1 : entry.Generation + 1;
-                free.Push(slot);
-            }
+                Release(ref entry, array, slot);
         }
     }
 

@@ -187,7 +187,7 @@ public readonly ref struct ChangedValues<T>
                             || (enable >= 0 && !current.IsEnabled(enable, row))
                             || (
                                 !options.IncludePendingDestroy
-                                && (current.IsPendingDestroy(row) || current.HasAncestor(0, row))
+                                && (current.IsPendingDestroy(row) || current.HasDyingAncestor(row))
                             )
                         )
                             continue;

@@ -5,10 +5,7 @@ namespace Tralys.Ecs;
 
 internal abstract class SparseStorage : IMoveCount
 {
-    protected const int PageBits = 10;
-    protected const int PageSize = 1 << PageBits;
-
-    protected int[]?[] pages = new int[]?[4];
+    EntityMap map = new();
     public Entity[] Owners = new Entity[16];
     public ulong[] Changed = new ulong[16];
     public ulong[] Added = new ulong[16];
@@ -42,7 +39,7 @@ internal abstract class SparseStorage : IMoveCount
     // The owner, value and, when stamped, stamp arrays grow together, so they keep one length.
     public void CopyFrom(SparseStorage source)
     {
-        Copies.LoadPages(ref pages, source.pages, PageSize);
+        map.Load(in source.map);
         if (Owners.Length < source.Count)
         {
             var length = source.Owners.Length;
@@ -81,13 +78,7 @@ internal abstract class SparseStorage : IMoveCount
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int SlotOf(uint index)
-    {
-        var page = (int)(index >> PageBits);
-        if ((uint)page >= (uint)pages.Length || pages[page] is not { } slots)
-            return -1;
-        return slots[index & (PageSize - 1)] - 1;
-    }
+    public int SlotOf(uint index) => map.Get(index);
 
     public bool Contains(uint index) => SlotOf(index) >= 0;
 
@@ -106,23 +97,8 @@ internal abstract class SparseStorage : IMoveCount
         var slot = Count++;
         Moves++;
         Owners[slot] = entity;
-        Map(entity.Index, slot);
+        map.Set(entity.Index, slot);
         return slot;
-    }
-
-    void Map(uint index, int slot)
-    {
-        var page = (int)(index >> PageBits);
-        if (page >= pages.Length)
-            Array.Resize(ref pages, Math.Max(page + 1, pages.Length * 2));
-        (pages[page] ??= new int[PageSize])[index & (PageSize - 1)] = slot + 1;
-    }
-
-    void Unmap(uint index)
-    {
-        var page = (int)(index >> PageBits);
-        if ((uint)page < (uint)pages.Length && pages[page] is { } slots)
-            slots[index & (PageSize - 1)] = 0;
     }
 
     public bool Remove(uint index)
@@ -140,7 +116,7 @@ internal abstract class SparseStorage : IMoveCount
                 Changed[slot] = Changed[last];
                 Added[slot] = Added[last];
             }
-            Map(Owners[slot].Index, slot);
+            map.Set(Owners[slot].Index, slot);
         }
         ClearValue(last);
         Owners[last] = default;
@@ -149,7 +125,7 @@ internal abstract class SparseStorage : IMoveCount
             Changed[last] = 0;
             Added[last] = 0;
         }
-        Unmap(index);
+        map.Remove(index);
         Count--;
         Moves++;
         return true;
@@ -159,7 +135,7 @@ internal abstract class SparseStorage : IMoveCount
     {
         for (var i = 0; i < Count; i++)
         {
-            Unmap(Owners[i].Index);
+            map.Remove(Owners[i].Index);
             ClearValue(i);
             Owners[i] = default;
         }

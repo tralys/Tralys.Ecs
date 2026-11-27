@@ -2,8 +2,8 @@ using System.Runtime.CompilerServices;
 
 namespace Tralys.Ecs;
 
-// Paged: a store per relation kind or row type cannot each hold an array sized by the entity count.
-internal sealed class EntityMap
+// Paged, so no store sizes an array by the entity count; a struct, so a field holding it is never readonly and a grower takes it by ref.
+internal struct EntityMap()
 {
     const int PageBits = 10;
     const int PageSize = 1 << PageBits;
@@ -11,7 +11,7 @@ internal sealed class EntityMap
     int[]?[] pages = [];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Get(uint index)
+    public readonly int Get(uint index)
     {
         var page = (int)(index >> PageBits);
         if ((uint)page >= (uint)pages.Length || pages[page] is not { } slots)
@@ -27,14 +27,14 @@ internal sealed class EntityMap
         (pages[page] ??= new int[PageSize])[index & (PageSize - 1)] = slot + 1;
     }
 
-    public void Remove(uint index)
+    public readonly void Remove(uint index)
     {
         var page = (int)(index >> PageBits);
         if ((uint)page < (uint)pages.Length && pages[page] is { } slots)
             slots[index & (PageSize - 1)] = 0;
     }
 
-    public void Clear()
+    public readonly void Clear()
     {
         foreach (var page in pages)
         {
@@ -43,7 +43,7 @@ internal sealed class EntityMap
         }
     }
 
-    public void Load(EntityMap source) => Copies.LoadPages(ref pages, source.pages, PageSize);
+    public void Load(in EntityMap source) => Copies.LoadPages(ref pages, source.pages, PageSize);
 }
 
 internal static class Copies

@@ -237,7 +237,7 @@ public sealed class CachedQuery
                         && (m.Enable[t] < 0 || entry.Archetype.IsEnabled(m.Enable[t], row))
                     )
                         || (
-                            shape.Inherited[t] > 0
+                            Archetype.IsInheritedTag(shape.Inherited[t])
                             && entry.Archetype.HasAncestor(shape.Inherited[t], row)
                         );
                 if (any)
@@ -301,7 +301,8 @@ public sealed class CachedQuery
     }
 
     bool Inherits(Archetype archetype, int term, int row) =>
-        shape.Inherited[term] > 0 && archetype.HasAncestor(shape.Inherited[term], row);
+        Archetype.IsInheritedTag(shape.Inherited[term])
+        && archetype.HasAncestor(shape.Inherited[term], row);
 
     bool SparseHas(int term, uint index)
     {

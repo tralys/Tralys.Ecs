@@ -15,14 +15,14 @@ internal readonly unsafe struct ComponentOps(
     delegate* <int> getIndex,
     delegate* <ref byte, ref byte, bool> equals,
     delegate* <int, SparseStorage> createSparse,
-    delegate* <int, ComponentDescriptor, RelationStore> createRelation
+    delegate* <World, int, ComponentDescriptor, RelationStore> createRelation
 )
 {
     [Effect(Effects.None)]
     public readonly delegate* <int, SparseStorage> CreateSparse = createSparse;
 
     [Effect(Effects.None)]
-    public readonly delegate* <int, ComponentDescriptor, RelationStore> CreateRelation =
+    public readonly delegate* <World, int, ComponentDescriptor, RelationStore> CreateRelation =
         createRelation;
 
     [Effect(Effects.None)]
@@ -55,8 +55,11 @@ internal static class ComponentOpsOf<T>
 
     public static SparseStorage CreateSparse(int type) => new SparseStorage<T>(type);
 
-    public static RelationStore CreateRelation(int type, ComponentDescriptor descriptor) =>
-        new RelationStore<T>(type, descriptor);
+    public static RelationStore CreateRelation(
+        World world,
+        int type,
+        ComponentDescriptor descriptor
+    ) => new RelationStore<T>(world, type, descriptor);
 
     public static bool Equals(ref byte a, ref byte b) =>
         !RuntimeHelpers.IsReferenceOrContainsReferences<T>()

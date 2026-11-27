@@ -191,7 +191,7 @@ public ref struct ChunkView
         where T : struct
     {
         var type = ComponentType<T>.Index;
-        var column = archetype.Map.ColumnOf(type);
+        var column = archetype.ColumnSlot(type);
         if (column < 0)
             throw new InvalidOperationException(
                 world.layout.Class[type] == StorageClass.Sparse

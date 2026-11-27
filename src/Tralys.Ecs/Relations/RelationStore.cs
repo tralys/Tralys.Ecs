@@ -2,8 +2,9 @@ using System.Runtime.CompilerServices;
 
 namespace Tralys.Ecs;
 
-internal abstract class RelationStore(int type, ComponentDescriptor descriptor)
+internal abstract class RelationStore(World world, int type, ComponentDescriptor descriptor)
 {
+    protected readonly World world = world;
     public readonly int Type = type;
     public readonly EdgeRules Rules = EdgeRules.Of(descriptor);
 
@@ -19,16 +20,11 @@ internal abstract class RelationStore(int type, ComponentDescriptor descriptor)
     public abstract Entity TargetNode(int node);
 
     // Applies every step to directed edges; true when any edge was unlinked.
-    public abstract bool Apply(
-        World world,
-        in EdgeSteps steps,
-        ref byte payload,
-        LifecycleReason reason
-    );
+    public abstract bool Apply(in EdgeSteps steps, ref byte payload, LifecycleReason reason);
 
-    public abstract void Retarget(World world, in EdgeSteps steps, Entity source, Entity oldTarget);
+    public abstract void Retarget(in EdgeSteps steps, Entity source, Entity oldTarget);
 
-    public abstract void ReleaseEntity(World world, Entity entity, LifecycleReason reason);
+    public abstract void ReleaseEntity(Entity entity, LifecycleReason reason);
 
     public abstract void RaiseSources(Entity target, ulong version);
 
@@ -121,8 +117,8 @@ internal sealed class RelationStore<R> : RelationStore
     }
 
     readonly ComponentDescriptor descriptor;
-    readonly EntityMap sourceMap = new();
-    readonly EntityMap targetMap = new();
+    EntityMap sourceMap = new();
+    EntityMap targetMap = new();
     Node[] sources = new Node[8];
     Node[] targets = new Node[8];
     int sourceCount;
@@ -132,12 +128,12 @@ internal sealed class RelationStore<R> : RelationStore
     readonly ListArena<Edge> edges = new();
     readonly ListArena<Entity> reverse = new();
 
-    public RelationStore(int type, ComponentDescriptor descriptor)
-        : base(type, descriptor) => this.descriptor = descriptor;
+    public RelationStore(World world, int type, ComponentDescriptor descriptor)
+        : base(world, type, descriptor) => this.descriptor = descriptor;
 
     public override RelationStore Clone()
     {
-        var copy = new RelationStore<R>(Type, descriptor);
+        var copy = new RelationStore<R>(world, Type, descriptor);
         copy.Load(this);
         return copy;
     }
@@ -216,7 +212,7 @@ internal sealed class RelationStore<R> : RelationStore
         return -1;
     }
 
-    public bool Apply(World world, in EdgeSteps steps, in R payload, LifecycleReason reason)
+    public bool Apply(in EdgeSteps steps, in R payload, LifecycleReason reason)
     {
         var unlinked = false;
         for (var i = 0; i < steps.Count; i++)
@@ -225,40 +221,34 @@ internal sealed class RelationStore<R> : RelationStore
             switch (step.Kind)
             {
                 case EdgeStepKind.Link:
-                    Link(world, step.Source, step.Target, payload, reason);
+                    Link(step.Source, step.Target, payload, reason);
                     break;
                 case EdgeStepKind.Unlink:
-                    unlinked |= Unlink(world, step.Source, step.Target, reason, release: true);
+                    unlinked |= Unlink(step.Source, step.Target, reason, release: true);
                     break;
                 case EdgeStepKind.Detach:
-                    unlinked |= Unlink(world, step.Source, step.Target, reason, release: false);
+                    unlinked |= Unlink(step.Source, step.Target, reason, release: false);
                     break;
                 case EdgeStepKind.UnlinkFrom:
-                    unlinked |= UnlinkFrom(world, step.Source, step.Target, reason);
+                    unlinked |= UnlinkFrom(step.Source, step.Target, reason);
                     break;
                 case EdgeStepKind.UnlinkTo:
-                    unlinked |= UnlinkTo(world, step.Target, step.Source, reason);
+                    unlinked |= UnlinkTo(step.Target, step.Source, reason);
                     break;
             }
         }
         return unlinked;
     }
 
-    public override bool Apply(
-        World world,
-        in EdgeSteps steps,
-        ref byte payload,
-        LifecycleReason reason
-    ) =>
+    public override bool Apply(in EdgeSteps steps, ref byte payload, LifecycleReason reason) =>
         Apply(
-            world,
             steps,
             Unsafe.IsNullRef(ref payload) ? default : Unsafe.As<byte, R>(ref payload),
             reason
         );
 
     // The edge moves with its current payload, copied before the detach step shifts the list it lives in.
-    public override void Retarget(World world, in EdgeSteps steps, Entity source, Entity oldTarget)
+    public override void Retarget(in EdgeSteps steps, Entity source, Entity oldTarget)
     {
         var at = IndexOf(source, oldTarget);
         if (at < 0)
@@ -266,10 +256,10 @@ internal sealed class RelationStore<R> : RelationStore
                 $"{source} has no {descriptor.Name} edge to {oldTarget} to retarget."
             );
         var moving = EdgesOf(source)[at].Payload;
-        Apply(world, steps, moving, default);
+        Apply(steps, moving, default);
     }
 
-    bool UnlinkFrom(World world, Entity source, Entity kept, LifecycleReason reason)
+    bool UnlinkFrom(Entity source, Entity kept, LifecycleReason reason)
     {
         var unlinked = false;
         for (var list = EdgesOf(source); !list.IsEmpty; list = EdgesOf(source))
@@ -277,12 +267,12 @@ internal sealed class RelationStore<R> : RelationStore
             var at = list[0].Target == kept ? 1 : 0;
             if (at == list.Length)
                 break;
-            unlinked |= Unlink(world, source, list[at].Target, reason, release: true);
+            unlinked |= Unlink(source, list[at].Target, reason, release: true);
         }
         return unlinked;
     }
 
-    bool UnlinkTo(World world, Entity target, Entity kept, LifecycleReason reason)
+    bool UnlinkTo(Entity target, Entity kept, LifecycleReason reason)
     {
         var unlinked = false;
         for (var list = SourcesOf(target); !list.IsEmpty; list = SourcesOf(target))
@@ -290,12 +280,12 @@ internal sealed class RelationStore<R> : RelationStore
             var at = list[0] == kept ? 1 : 0;
             if (at == list.Length)
                 break;
-            unlinked |= Unlink(world, list[at], target, reason, release: true);
+            unlinked |= Unlink(list[at], target, reason, release: true);
         }
         return unlinked;
     }
 
-    void Link(World world, Entity source, Entity target, in R payload, LifecycleReason reason)
+    void Link(Entity source, Entity target, in R payload, LifecycleReason reason)
     {
         var at = IndexOf(source, target);
         if (at >= 0)
@@ -310,7 +300,7 @@ internal sealed class RelationStore<R> : RelationStore
         }
         ref var from = ref Ensure(
             ref sources,
-            sourceMap,
+            ref sourceMap,
             ref sourceCount,
             freeSources,
             edges,
@@ -320,7 +310,7 @@ internal sealed class RelationStore<R> : RelationStore
         edges.Add(from.List, new Edge { Target = target, Payload = payload });
         ref var to = ref Ensure(
             ref targets,
-            targetMap,
+            ref targetMap,
             ref targetCount,
             freeTargets,
             reverse,
@@ -339,7 +329,7 @@ internal sealed class RelationStore<R> : RelationStore
         );
     }
 
-    bool Unlink(World world, Entity source, Entity target, LifecycleReason reason, bool release)
+    bool Unlink(Entity source, Entity target, LifecycleReason reason, bool release)
     {
         var at = IndexOf(source, target);
         if (at < 0)
@@ -352,7 +342,7 @@ internal sealed class RelationStore<R> : RelationStore
         var back = reverse.Span(to.List).IndexOf(source);
         reverse.RemoveAt(to.List, back);
         if (reverse.Count(to.List) == 0)
-            Free(targets, targetMap, freeTargets, reverse, target);
+            Free(targets, ref targetMap, freeTargets, reverse, target);
         world.changes.Append(LogKind.Unrelated, source, Type, reason, target.Bits);
         if (release && world.layout.OwnsBuffers[Type])
             world.FreeBuffers(Type, ref Unsafe.As<R, byte>(ref payload));
@@ -367,21 +357,19 @@ internal sealed class RelationStore<R> : RelationStore
         return true;
     }
 
-    public override void ReleaseEntity(World world, Entity entity, LifecycleReason reason)
+    public override void ReleaseEntity(Entity entity, LifecycleReason reason)
     {
         Apply(
-            world,
             Rules.Normalize(EdgeWrite.ClearTargets, entity, default, default),
             default(R),
             reason
         );
         Apply(
-            world,
             Rules.Normalize(EdgeWrite.ClearSources, entity, default, default),
             default(R),
             reason
         );
-        Free(sources, sourceMap, freeSources, edges, entity);
+        Free(sources, ref sourceMap, freeSources, edges, entity);
     }
 
     public override void RaiseSources(Entity target, ulong version)
@@ -407,7 +395,7 @@ internal sealed class RelationStore<R> : RelationStore
         reverse.Clear();
     }
 
-    static ref Node Find(Node[] nodes, EntityMap map, Entity entity)
+    static ref Node Find(Node[] nodes, in EntityMap map, Entity entity)
     {
         var slot = map.Get(entity.Index);
         if (slot < 0)
@@ -418,7 +406,7 @@ internal sealed class RelationStore<R> : RelationStore
 
     static ref Node Ensure<T>(
         ref Node[] nodes,
-        EntityMap map,
+        ref EntityMap map,
         ref int count,
         Stack<int> free,
         ListArena<T> lists,
@@ -439,7 +427,7 @@ internal sealed class RelationStore<R> : RelationStore
 
     static void Free<T>(
         Node[] nodes,
-        EntityMap map,
+        ref EntityMap map,
         Stack<int> free,
         ListArena<T> lists,
         Entity entity

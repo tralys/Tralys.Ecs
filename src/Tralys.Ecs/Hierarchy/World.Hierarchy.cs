@@ -277,7 +277,7 @@ public sealed partial class World
 
     bool SelfBit(Archetype archetype, int row, int kind)
     {
-        if (kind == 0)
+        if (kind == Archetype.DyingKind)
             return archetype.IsPendingDestroy(row);
         var enable = archetype.EnableSlot(layout.InheritedTypes[kind]);
         return enable >= 0 && archetype.IsEnabled(enable, row);
@@ -287,7 +287,7 @@ public sealed partial class World
     {
         ref var slot = ref allocator.Slots[entity.Index];
         if (slot.Archetype is not { } archetype)
-            return kind == 0 && UnderPendingDestroy(entity);
+            return kind == Archetype.DyingKind && UnderPendingDestroy(entity);
         return archetype.HasAncestor(kind, slot.Row) || SelfBit(archetype, slot.Row, kind);
     }
 

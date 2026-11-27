@@ -32,7 +32,7 @@ public readonly ref struct Rows<TKey, TRow>
     /// <summary>The entity has a row keyed <paramref name="key"/>.</summary>
     [Effect(Effects.None)]
     public bool Contains(in TKey key) =>
-        Store is { } store && store.BlockOf(entity) is { } block && store.Find(block, key) >= 0;
+        Store is { } store && store.TryLocate(entity, key, out _, out _);
 
     /// <summary>Copies the row keyed <paramref name="key"/> out; false when there is none.</summary>
     [Effect(Effects.None)]
@@ -54,8 +54,7 @@ public readonly ref struct Rows<TKey, TRow>
     {
         if (
             world?.FindRows<TKey, TRow>() is not { } store
-            || store.BlockOf(entity) is not { } block
-            || store.Find(block, key) is not (var at and >= 0)
+            || !store.TryLocate(entity, key, out var block, out var at)
         )
             return default;
         return new(in block.Rows[at], world.checkBorrows ? BorrowCheck.Of(block) : default);
@@ -63,8 +62,7 @@ public readonly ref struct Rows<TKey, TRow>
 
     ref readonly TRow RowRef(scoped in TKey key)
     {
-        var store = Store;
-        if (store?.BlockOf(entity) is { } block && store.Find(block, key) is var at and >= 0)
+        if (Store is { } store && store.TryLocate(entity, key, out var block, out var at))
             return ref block.Rows[at];
         return ref Unsafe.NullRef<TRow>();
     }
@@ -91,10 +89,9 @@ public readonly ref struct Rows<TKey, TRow>
                 throw NoRow(key);
             return world.RecordedEdit<TKey, TRow>(entity, type, current);
         }
-        var store = world.FindRows<TKey, TRow>();
         if (
-            store?.BlockOf(entity) is not { } block
-            || store.Find(block, key) is not (var at and >= 0)
+            world.FindRows<TKey, TRow>() is not { } store
+            || !store.TryLocate(entity, key, out var block, out var at)
         )
             throw NoRow(key);
         return new RowEdit<TKey, TRow>(store, block, at, false);
@@ -151,12 +148,7 @@ public readonly ref struct Rows<TKey, TRow>
         }
         world
             .RowsOf<TKey, TRow>()
-            .ApplyUpsert(
-                world,
-                entity,
-                ref Unsafe.As<TRow, byte>(ref Unsafe.AsRef(in row)),
-                default
-            );
+            .ApplyUpsert(entity, ref Unsafe.As<TRow, byte>(ref Unsafe.AsRef(in row)), default);
     }
 
     /// <summary>Removes the row keyed <paramref name="key"/>; false when there is none, counting the row writes that wait. Inside a query
@@ -182,10 +174,9 @@ public readonly ref struct Rows<TKey, TRow>
             world.RecordRow(entity, type, CommandKind.RemoveRow, keyed);
             return present;
         }
-        var store = world.FindRows<TKey, TRow>();
         if (
-            store?.BlockOf(entity) is not { } block
-            || store.Find(block, key) is not (var at and >= 0)
+            world.FindRows<TKey, TRow>() is not { } store
+            || !store.TryLocate(entity, key, out var block, out var at)
         )
             return false;
         store.Remove(block, at, default);
@@ -518,8 +509,7 @@ public sealed partial class World
         }
         if (
             FindRows<TKey, TRow>() is { } store
-            && store.BlockOf(owner) is { } block
-            && store.Find(block, key) is var at and >= 0
+            && store.TryLocate(owner, key, out var block, out var at)
         )
         {
             row = block.Rows[at];

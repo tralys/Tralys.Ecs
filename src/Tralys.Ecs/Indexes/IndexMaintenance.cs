@@ -239,14 +239,14 @@ public sealed partial class World
     {
         ref var slot = ref allocator.Slots[entity.Index];
         if (slot.Archetype is { } archetype)
-            return archetype.HasAncestor(0, slot.Row);
+            return archetype.HasDyingAncestor(slot.Row);
         for (var up = hierarchy.ParentOf(entity); !up.IsDefault; up = hierarchy.ParentOf(up))
         {
             ref var above = ref allocator.Slots[up.Index];
             if (above.State == LifecycleState.PendingDestroy)
                 return true;
             if (above.Archetype is { } placed)
-                return placed.HasAncestor(0, above.Row);
+                return placed.HasDyingAncestor(above.Row);
         }
         return false;
     }

@@ -154,8 +154,7 @@ public sealed class ChangeTracking
         where TKey : notnull
         where TRow : struct, IRow<TKey>, ITracked =>
         world.FindRows<TKey, TRow>() is { } store
-        && store.BlockOf(owner) is { } block
-        && store.Find(block, key) is var at and >= 0
+        && store.TryLocate(owner, key, out var block, out var at)
             ? block.Changed[at]
             : 0;
 
