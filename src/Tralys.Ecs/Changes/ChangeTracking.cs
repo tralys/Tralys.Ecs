@@ -116,7 +116,7 @@ public sealed class ChangeTracking
         world.CheckWritable();
         ref var c = ref Get(cursor);
         var until = world.version;
-        world.version++;
+        world.CloseReadWindow();
         return new ChangeSample(world, c.Since, until, c.Options, Epoch);
     }
 

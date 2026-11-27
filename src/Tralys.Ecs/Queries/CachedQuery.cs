@@ -230,16 +230,7 @@ public sealed class CachedQuery
             var any = false;
             foreach (var t in group.Members)
             {
-                any = shape.Classes[t] is StorageClass.Sparse or StorageClass.SparseTag
-                    ? SparseHas(t, index)
-                    : (
-                        m.Present[t]
-                        && (m.Enable[t] < 0 || entry.Archetype.IsEnabled(m.Enable[t], row))
-                    )
-                        || (
-                            Archetype.IsInheritedTag(shape.Inherited[t])
-                            && entry.Archetype.HasAncestor(shape.Inherited[t], row)
-                        );
+                any = MemberHolds(entry.Archetype, m, t, row, index);
                 if (any)
                     break;
             }
@@ -282,15 +273,9 @@ public sealed class CachedQuery
             var any = false;
             foreach (var t in group.Members)
             {
-                any =
-                    overlay.TryGet(index, shape.Types[t], out _, out var enabled, out _)
-                        ? enabled || Inherits(archetype, t, row)
-                    : shape.Classes[t] is StorageClass.Sparse or StorageClass.SparseTag
-                        ? SparseHas(t, index)
-                    : (
-                        match.Present[t]
-                        && (match.Enable[t] < 0 || archetype.IsEnabled(match.Enable[t], row))
-                    ) || Inherits(archetype, t, row);
+                any = overlay.TryGet(index, shape.Types[t], out _, out var enabled, out _)
+                    ? enabled || Inherits(archetype, t, row)
+                    : MemberHolds(archetype, match, t, row, index);
                 if (any)
                     break;
             }
@@ -299,6 +284,14 @@ public sealed class CachedQuery
         }
         return true;
     }
+
+    bool MemberHolds(Archetype archetype, ArchetypeMatch match, int term, int row, uint index) =>
+        shape.Classes[term] is StorageClass.Sparse or StorageClass.SparseTag
+            ? SparseHas(term, index)
+            : (
+                match.Present[term]
+                && (match.Enable[term] < 0 || archetype.IsEnabled(match.Enable[term], row))
+            ) || Inherits(archetype, term, row);
 
     bool Inherits(Archetype archetype, int term, int row) =>
         Archetype.IsInheritedTag(shape.Inherited[term])
@@ -416,6 +409,7 @@ public sealed class CachedQuery
         var capacity = MatchedRowCount;
         var entities = world.Scratch.Rent<Entity>(capacity);
         var keys = world.Scratch.Rent<long>(capacity);
+        var iteration = default(World.IterationScope);
         try
         {
             var count = 0;
@@ -440,35 +434,29 @@ public sealed class CachedQuery
             }
             keys.Span[..count].Sort(entities.Span[..count]);
             var structural = world.structuralCount;
-            var iteration = world.BeginIteration();
-            try
+            iteration = world.BeginIteration();
+            for (var i = 0; i < count; i++)
             {
-                for (var i = 0; i < count; i++)
-                {
-                    if (!SingleView(entities.Span[i], i, since, out var view, count: false))
-                        continue;
-                    kernel.Execute(ref view);
-                    CheckStructural(structural);
-                    if (view.stopped)
-                        return;
-                }
-                completed = true;
+                if (!SingleView(entities.Span[i], i, since, out var view, count: false))
+                    continue;
+                kernel.Execute(ref view);
+                CheckStructural(structural);
+                if (view.stopped)
+                    return;
             }
-            catch (Exception error)
-            {
-                iteration.Fault(error);
-                throw;
-            }
-            finally
-            {
-                iteration.Dispose();
-            }
+            completed = true;
+        }
+        catch (Exception error)
+        {
+            iteration.Fault(error);
+            throw;
         }
         finally
         {
+            Finish(completed, runVersion);
+            iteration.Dispose();
             entities.Dispose();
             keys.Dispose();
-            Finish(completed, runVersion);
         }
     }
 
@@ -531,45 +519,17 @@ public sealed class CachedQuery
         where TAccumulator : struct, IReduction<TAccumulator>
         where TKernel : IReducingKernel<TAccumulator>, allows ref struct
     {
-        var result = Fold<TAccumulator, TKernel>(ref kernel);
-        world.ThrowIndexConflicts();
-        return result;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    TAccumulator Fold<TAccumulator, TKernel>(ref TKernel kernel)
-        where TAccumulator : struct, IReduction<TAccumulator>
-        where TKernel : IReducingKernel<TAccumulator>, allows ref struct
-    {
-        world.CheckWritable();
-        var since = Since;
-        var runVersion = world.version;
-        var completed = false;
-        var result = TAccumulator.Identity;
-        var cursor = new ChunkCursor(this, since);
+        var folding = new Folding<TAccumulator, TKernel>(kernel);
         try
         {
-            while (cursor.MoveNext(out var view))
-            {
-                var partial = TAccumulator.Identity;
-                kernel.Execute(ref view, ref partial);
-                result = TAccumulator.Combine(result, partial);
-                if (view.stopped)
-                    break;
-            }
-            completed = !cursor.Pending;
-        }
-        catch (Exception error)
-        {
-            cursor.Fault(error);
-            throw;
+            Walk(ref folding);
         }
         finally
         {
-            Finish(completed, runVersion);
-            cursor.Dispose();
+            kernel = folding.Kernel;
         }
-        return result;
+        world.ThrowIndexConflicts();
+        return folding.Result;
     }
 
     /// <summary>Folds each listed entity the query matches, in list order. Changed terms use the query's last completed run, which this run does not advance.</summary>
@@ -587,44 +547,17 @@ public sealed class CachedQuery
         where TAccumulator : struct, IReduction<TAccumulator>
         where TKernel : IReducingKernel<TAccumulator>, allows ref struct
     {
-        var result = FoldFor<TAccumulator, TKernel>(ref kernel, entities);
-        world.ThrowIndexConflicts();
-        return result;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    TAccumulator FoldFor<TAccumulator, TKernel>(ref TKernel kernel, ReadOnlySpan<Entity> entities)
-        where TAccumulator : struct, IReduction<TAccumulator>
-        where TKernel : IReducingKernel<TAccumulator>, allows ref struct
-    {
-        world.CheckWritable();
-        var structural = world.structuralCount;
-        var result = TAccumulator.Identity;
-        var iteration = world.BeginIteration();
+        var folding = new Folding<TAccumulator, TKernel>(kernel);
         try
         {
-            for (var i = 0; i < entities.Length; i++)
-            {
-                if (!SingleView(entities[i], i, Since, out var view))
-                    continue;
-                var partial = TAccumulator.Identity;
-                kernel.Execute(ref view, ref partial);
-                CheckStructural(structural);
-                result = TAccumulator.Combine(result, partial);
-                if (view.stopped)
-                    break;
-            }
-        }
-        catch (Exception error)
-        {
-            iteration.Fault(error);
-            throw;
+            WalkFor(ref folding, entities);
         }
         finally
         {
-            iteration.Dispose();
+            kernel = folding.Kernel;
         }
-        return result;
+        world.ThrowIndexConflicts();
+        return folding.Result;
     }
 
     /// <summary>Collects the entities <paramref name="kernel"/> marks in a serial walk, closes the walk, applying what it recorded, then
@@ -700,9 +633,14 @@ public sealed class CachedQuery
         where TKernel : struct, IChunkKernel
     {
         world.CheckWritable();
+        Partitioned(ref kernel, BuildWork());
+    }
+
+    void Partitioned<TKernel>(ref TKernel kernel, int items)
+        where TKernel : struct, IChunkKernel
+    {
         var since = Since;
         var runVersion = world.version;
-        var items = BuildWork();
         var executor = world.executor;
         var partition = world.BeginPartition(Workers(executor.WorkerCount), executor.WorkerCount);
         var job = new PartitionJob<TKernel>
@@ -739,34 +677,16 @@ public sealed class CachedQuery
         where TKernel : struct, IReducingKernel<TAccumulator>
     {
         world.CheckWritable();
-        var since = Since;
-        var runVersion = world.version;
         var items = BuildWork();
-        var executor = world.executor;
         if (partials is not TAccumulator[] slots || slots.Length < items)
             partials = slots = new TAccumulator[Math.Max(items, 16)];
         slots.AsSpan(0, items).Fill(TAccumulator.Identity);
-        var partition = world.BeginPartition(Workers(executor.WorkerCount), executor.WorkerCount);
-        var job = new ReduceJob<TKernel, TAccumulator>
+        var folding = new PartialFolding<TAccumulator, TKernel>
         {
-            Query = this,
             Kernel = kernel,
-            Buffers = workerBuffers,
-            Since = since,
             Partials = slots,
         };
-        Exception? fault = null;
-        try
-        {
-            executor.Run(ref job, items);
-        }
-        catch (Exception error)
-        {
-            fault = error;
-        }
-        var conflict = partition.End(fault is null);
-        Finish(fault is null, runVersion);
-        ThrowPartitioned(fault, conflict);
+        Partitioned(ref folding, items);
         var result = TAccumulator.Identity;
         for (var i = 0; i < items; i++)
             result = TAccumulator.Combine(result, slots[i]);
@@ -897,8 +817,7 @@ public sealed class CachedQuery
             return;
         if (completed)
             watermarks[world.currentSystem] = runVersion;
-        // A write landing after this run must carry a newer version than the one this run consumed.
-        world.version++;
+        world.CloseReadWindow();
     }
 
     void CheckStructural(int structural)
@@ -1084,21 +1003,32 @@ internal struct PartitionJob<TKernel> : IPartitionJob
     }
 }
 
-internal struct ReduceJob<TKernel, TAccumulator> : IPartitionJob
-    where TKernel : struct, IReducingKernel<TAccumulator>
+// A reducing kernel as a chunk kernel: each chunk folds into a partial of its own, combined in chunk order.
+internal ref struct Folding<TAccumulator, TKernel>(TKernel kernel) : IChunkKernel
     where TAccumulator : struct, IReduction<TAccumulator>
+    where TKernel : IReducingKernel<TAccumulator>, allows ref struct
 {
-    public CachedQuery Query;
+    public TKernel Kernel = kernel;
+    public TAccumulator Result = TAccumulator.Identity;
+
+    public void Execute(ref ChunkView chunk)
+    {
+        var partial = TAccumulator.Identity;
+        Kernel.Execute(ref chunk, ref partial);
+        Result = TAccumulator.Combine(Result, partial);
+    }
+}
+
+internal struct PartialFolding<TAccumulator, TKernel> : IChunkKernel
+    where TAccumulator : struct, IReduction<TAccumulator>
+    where TKernel : struct, IReducingKernel<TAccumulator>
+{
     public TKernel Kernel;
-    public CommandBuffer[] Buffers;
-    public ulong Since;
     public TAccumulator[] Partials;
 
-    public readonly void Execute(int item, int worker)
+    public readonly void Execute(ref ChunkView chunk)
     {
-        if (!Query.WorkView(item, worker, Buffers[worker], Since, out var view))
-            return;
         var kernel = Kernel;
-        kernel.Execute(ref view, ref Partials[item]);
+        kernel.Execute(ref chunk, ref Partials[chunk.ChunkIndexInQuery]);
     }
 }

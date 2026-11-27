@@ -12,6 +12,9 @@ public sealed partial class World
 
     internal bool Tracking => untrackedDepth == 0;
 
+    // A write landing after a read must carry a newer version than the one the read consumed.
+    internal void CloseReadWindow() => version++;
+
     /// <summary>Advances <see cref="Version"/> outside any run, so later writes stamp a version newer than one read from
     /// <see cref="Version"/> before the call.</summary>
     [Effect(Effects.Mutates)]
