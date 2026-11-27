@@ -375,6 +375,40 @@ public sealed partial class DifferentialModelTests
         new RelationCase<Guides>(),
     ];
 
+    interface IComponentCase
+    {
+        int Type { get; }
+        string Key { get; }
+        string? Value(World world, Entity entity);
+        void Changed(ChangeSample sample, Action<Entity, bool> note);
+    }
+
+    sealed class ComponentCase<T>(string key, Func<T, object> value) : IComponentCase
+        where T : struct, IComponent, ITracked
+    {
+        public int Type => ComponentType<T>.Index;
+
+        public string Key => key;
+
+        public string? Value(World world, Entity entity) =>
+            world.TryGet<T>(entity, out var stored) ? value(stored).ToString() : null;
+
+        public void Changed(ChangeSample sample, Action<Entity, bool> note)
+        {
+            foreach (var row in sample.Changed<T>())
+                note(row.Entity, row.Added);
+        }
+    }
+
+    static readonly IComponentCase[] ComponentCases =
+    [
+        new ComponentCase<Health>("hp", v => v.Value),
+        new ComponentCase<Burning>("burn", v => v.Ticks),
+        new ComponentCase<Dialog>("dialog", v => v.Page),
+        new ComponentCase<Position>("pos", v => v.X),
+        new ComponentCase<Badge>("badge", v => v.Number),
+    ];
+
     static readonly IRowCase[] RowCases =
     [
         new RowCase<Tally>((k, v) => new Tally { Slot = k, Count = v }, r => $"{r.Slot}={r.Count}"),
@@ -679,6 +713,10 @@ public sealed partial class DifferentialModelTests
     }
 
     // Later ops and pair reuse draw from their own stream, so the sequences the older ops make stay as they were.
+    // Drawn from their own stream, so adding one leaves every earlier sequence as it was; any other op is drawn from the first.
+    static readonly Op[] LateOps = [Op.EditKit, Op.EditRowKey, Op.SetOtherRow, Op.RemoveOtherRow];
+    static readonly Op[] EarlyOps = [.. Enum.GetValues<Op>().Except(LateOps)];
+
     static Step Next(
         Random random,
         Random later,
@@ -688,15 +726,9 @@ public sealed partial class DifferentialModelTests
     )
     {
         var count = handles.Count;
-        var op = (Op)random.Next((int)Op.EditKit);
+        var op = EarlyOps[random.Next(EarlyOps.Length)];
         if (later.Next(6) == 0)
-            op = later.Next(4) switch
-            {
-                0 => Op.EditKit,
-                1 => Op.EditRowKey,
-                2 => Op.SetOtherRow,
-                _ => Op.RemoveOtherRow,
-            };
+            op = LateOps[later.Next(LateOps.Length)];
         var a = random.Next(count);
         var b = (a + 1 + random.Next(count - 1)) % count;
         var c = random.Next(count);
@@ -780,7 +812,6 @@ public sealed partial class DifferentialModelTests
 
     sealed record Outcome(
         string Fingerprint,
-        string Shape,
         string Stamps,
         HashSet<string> Changed,
         string? Results,
@@ -826,16 +857,11 @@ public sealed partial class DifferentialModelTests
             var entity = handles[i];
             if (!world.Exists(entity))
                 continue;
-            if (world.TryGet<Health>(entity, out var health))
-                values[$"hp{i}"] = health.Value.ToString();
-            if (world.TryGet<Burning>(entity, out var burning))
-                values[$"burn{i}"] = burning.Ticks.ToString();
-            if (world.TryGet<Dialog>(entity, out var dialog))
-                values[$"dialog{i}"] = dialog.Page.ToString();
-            if (world.TryGet<Position>(entity, out var position))
-                values[$"pos{i}"] = position.X.ToString();
-            if (world.TryGet<Badge>(entity, out var badge))
-                values[$"badge{i}"] = badge.Number.ToString();
+            foreach (var component in ComponentCases)
+            {
+                if (component.Value(world, entity) is { } value)
+                    values[component.Key + i] = value;
+            }
         }
         return values;
     }
@@ -877,7 +903,6 @@ public sealed partial class DifferentialModelTests
             .ToHashSet();
         return new Outcome(
             Fingerprint(world, handles, ids, ordered: true),
-            Fingerprint(world, handles, ids, ordered: false),
             Stamps(world, watch.Cursor, ids),
             changed,
             writer?.Results is { } results ? new string([.. results]) : null,
@@ -951,16 +976,8 @@ public sealed partial class DifferentialModelTests
                 stamps.Add(added ? $"{type}{id}+" : $"{type}{id}");
         }
         var sample = world.Changes.Sample(cursor);
-        foreach (var row in sample.Changed<Health>())
-            Note("hp", row.Entity, row.Added);
-        foreach (var row in sample.Changed<Burning>())
-            Note("burn", row.Entity, row.Added);
-        foreach (var row in sample.Changed<Dialog>())
-            Note("dialog", row.Entity, row.Added);
-        foreach (var row in sample.Changed<Position>())
-            Note("pos", row.Entity, row.Added);
-        foreach (var row in sample.Changed<Badge>())
-            Note("badge", row.Entity, row.Added);
+        foreach (var component in ComponentCases)
+            component.Changed(sample, (entity, added) => Note(component.Key, entity, added));
         stamps.Sort(StringComparer.Ordinal);
         return string.Join(" ", stamps);
     }
@@ -1366,7 +1383,7 @@ public sealed partial class DifferentialModelTests
 
     // A playback stamps each component's net change over its batch, so it may stamp less than the writes one by one did, and mark an add
     // they saw as a change, but never stamp what they left alone, nor miss a net change they stamped.
-    static string? Unstamped(Outcome expected, Outcome actual, HashSet<string> untracked)
+    static string? Unstamped(Outcome expected, Outcome actual)
     {
         static HashSet<string> Keys(string stamps) =>
             [
@@ -1378,38 +1395,10 @@ public sealed partial class DifferentialModelTests
         var reference = Keys(expected.Stamps);
         if (stamped.Except(reference).FirstOrDefault() is { } extra)
             return $"{extra} is stamped";
-        if (
-            reference
-                .Where(actual.Changed.Contains)
-                .Except(untracked)
-                .Except(stamped)
-                .FirstOrDefault() is
-            { } missed
-        )
+        if (reference.Where(actual.Changed.Contains).Except(stamped).FirstOrDefault() is { } missed)
             return $"{missed} is not stamped";
         return null;
     }
-
-    // Paths land writes at different times, so a net change an untracked write joined may go unstamped.
-    static HashSet<string> UntrackedKeys(Step[] steps) =>
-        [
-            .. steps
-                .Where(step => step.Untracked)
-                .Select(step =>
-                    step.Op switch
-                    {
-                        Op.SetHealth or Op.RemoveHealth or Op.EditHealth or Op.ReplaceHealth =>
-                            $"hp{step.A}",
-                        Op.SetBurning or Op.EnableBurning or Op.DisableBurning => $"burn{step.A}",
-                        Op.SetDialog or Op.RemoveDialog => $"dialog{step.A}",
-                        Op.SetPosition or Op.RemovePosition => $"pos{step.A}",
-                        Op.SetBadge or Op.RemoveBadge or Op.EditBadge or Op.ReplaceBadge =>
-                            $"badge{step.A}",
-                        _ => null,
-                    }
-                )
-                .OfType<string>(),
-        ];
 
     static string? Compare(
         string path,
@@ -1417,8 +1406,7 @@ public sealed partial class DifferentialModelTests
         bool strict,
         bool netted,
         Outcome expected,
-        Outcome actual,
-        HashSet<string> untracked
+        Outcome actual
     )
     {
         if (actual.Lost)
@@ -1431,30 +1419,31 @@ public sealed partial class DifferentialModelTests
             return $"{path}: a second finalising playback threw {replay}";
         if (!equal || expected.Policed || actual.Policed)
             return Consistent(path, false, expected, actual);
-        if (
-            (strict ? actual.Fingerprint : actual.Shape)
-            != (strict ? expected.Fingerprint : expected.Shape)
-        )
+        if (actual.Fingerprint != expected.Fingerprint)
             return $"{path} ends in another state:\n{actual.Fingerprint}expected:\n{expected.Fingerprint}";
-        if (strict && Unstamped(expected, actual, untracked) is { } stamp)
+        if (strict && Unstamped(expected, actual) is { } stamp)
             return $"{path} stamps [{actual.Stamps}] ({stamp}), the immediate writes [{expected.Stamps}]";
         if (Answers(actual.Results, expected.Results) is { } step)
             return $"{path} returns {actual.Results} at step {step}, the immediate writes {expected.Results}";
-        var differences = CaptureImage
-            .Compare(expected.Capture, actual.Capture)
-            .Where(d =>
-                strict
-                || d.Kind
-                    is not (
-                        DifferenceKind.ChildOrderDiffers
-                        or DifferenceKind.RelationsDiffer
-                        or DifferenceKind.RowsDiffer
-                    )
-            )
-            .ToList();
+        var differences = CaptureImage.Compare(expected.Capture, actual.Capture).ToList();
         if (differences.Count > 0)
             return $"{path} captures differently: {string.Join("; ", differences.Take(4))}";
         return Consistent(path, netted, expected, actual);
+    }
+
+    // A tolerance excuses a difference the strict comparison would report; one that never does is dead weight that only widens the oracle.
+    enum Tolerance
+    {
+        JudgedAsBatch,
+        ReadsAhead,
+    }
+
+    static readonly HashSet<Tolerance> excused = [];
+
+    static void Excused(Tolerance tolerance)
+    {
+        lock (excused)
+            excused.Add(tolerance);
     }
 
     // Only the answers both paths gave: a write that waits is checked when it applies, so where one threw the other may not have.
@@ -1537,16 +1526,20 @@ public sealed partial class DifferentialModelTests
     }
 
     [Test]
-    public async Task The_tables_cover_every_relation_and_rows_type_the_registry_declares()
+    public async Task The_tables_cover_every_relation_rows_and_tracked_component_type_the_registry_declares()
     {
         var covered = RelationCases
             .Select(c => c.Type)
             .Concat(RowCases.Select(c => c.Type))
+            .Concat(ComponentCases.Select(c => c.Type))
             .ToHashSet();
         var missing = TestWorlds
             .Registry.Descriptors.ToArray()
             .Where(d =>
-                d.Kind is DescriptorKind.Relation or DescriptorKind.Rows
+                (
+                    d.Kind is DescriptorKind.Relation or DescriptorKind.Rows
+                    || (d.Kind == DescriptorKind.Component && d.IsTracked)
+                )
                 && d.Name.StartsWith(
                     typeof(DifferentialModelTests).Namespace + ".",
                     StringComparison.Ordinal
@@ -1563,6 +1556,7 @@ public sealed partial class DifferentialModelTests
     public async Task Every_write_path_ends_where_the_immediate_writes_do()
     {
         var kinds = new HashSet<CommandKind>();
+        var drawn = new HashSet<Op>();
         var mismatches = new List<string>();
         for (var run = 0; run < Sequences && mismatches.Count < 3; run++)
         {
@@ -1571,6 +1565,7 @@ public sealed partial class DifferentialModelTests
             try
             {
                 var expected = Immediate(seed, new Random(seed * 7), out steps, out var real);
+                drawn.UnionWith(steps.Select(step => step.Op));
                 if (expected.Replay is { } replay)
                     mismatches.Add($"run {run}: a second immediate playback threw {replay}");
                 if (expected.Leftover)
@@ -1580,7 +1575,6 @@ public sealed partial class DifferentialModelTests
                 var cut = new Random(seed * 11).Next(steps.Length + 1);
                 var netted = !steps.Any(Reparents);
                 var nettedCut = !steps.Take(cut).Any(Reparents);
-                var untracked = UntrackedKeys(steps);
                 var replayed = Replayed(seed, steps, cut, settled: false);
                 // An observer's destroys, cancels, reparents and edges apply at once beside its recorded writes: no order across entities.
                 foreach (
@@ -1671,16 +1665,18 @@ public sealed partial class DifferentialModelTests
                 )
                 {
                     var (before, after) = (reference(), outcome());
-                    var comparable =
-                        equal
-                        && !(
-                            path == "Commands"
-                            && (JudgedAsBatch(steps, before, after) || ReadsAhead(steps))
-                        );
-                    if (
-                        Compare(path, comparable, strict, nets, before, after, untracked) is
-                        { } mismatch
-                    )
+                    var comparable = equal;
+                    if (equal && path == "Commands" && JudgedAsBatch(steps, before, after))
+                    {
+                        Excused(Tolerance.JudgedAsBatch);
+                        comparable = false;
+                    }
+                    else if (equal && path == "Commands" && ReadsAhead(steps))
+                    {
+                        Excused(Tolerance.ReadsAhead);
+                        comparable = false;
+                    }
+                    if (Compare(path, comparable, strict, nets, before, after) is { } mismatch)
                     {
                         mismatches.Add(
                             $"run {run}, steps {string.Join(" ", steps.Select(s => $"{s.Op}({s.A},{s.B},{s.C},r{s.Relation},{s.Value}{(s.Untracked ? ",u" : "")})"))}: {mismatch}"
@@ -1699,5 +1695,7 @@ public sealed partial class DifferentialModelTests
 
         await Assert.That(mismatches).IsEmpty();
         await Assert.That(kinds).IsEquivalentTo(Enum.GetValues<CommandKind>());
+        await Assert.That(drawn).IsEquivalentTo(Enum.GetValues<Op>());
+        await Assert.That(excused).IsEquivalentTo(Enum.GetValues<Tolerance>());
     }
 }
