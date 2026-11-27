@@ -157,34 +157,17 @@ internal static class ImageRef
     public static ref Entity At(ref byte value, int offset) =>
         ref Unsafe.As<byte, Entity>(ref Unsafe.Add(ref value, offset));
 
-    // Relies on BufferHandle's layout: int slot, then uint generation.
     public static int BufferAt(ref byte value, int offset) =>
-        Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref value, offset)) - 1;
+        BufferHandle<byte>.ImageIndexAt(ref Unsafe.Add(ref value, offset));
 
-    public static void SetBuffer(ref byte value, int offset, int buffer)
-    {
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref value, offset), buffer + 1);
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref value, offset + sizeof(int)), 0u);
-    }
+    public static void SetBuffer(ref byte value, int offset, int buffer) =>
+        BufferHandle<byte>.SetImageIndex(ref Unsafe.Add(ref value, offset), buffer);
 
-    public static void ClearBuffer(ref byte value, int offset)
-    {
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref value, offset), 0);
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref value, offset + sizeof(int)), 0u);
-    }
+    public static void ClearBuffer(ref byte value, int offset) =>
+        BufferHandle<byte>.ClearAt(ref Unsafe.Add(ref value, offset));
 
     public static Span<Entity> Entities(byte[] contents) =>
         MemoryMarshal.Cast<byte, Entity>(contents.AsSpan());
-
-    public static Span<Entity> Entities(World world, ref byte value, int offset) =>
-        world
-            .Buffers<Entity>()
-            .TryGet(
-                Unsafe.ReadUnaligned<BufferHandle<Entity>>(ref Unsafe.Add(ref value, offset)),
-                out var held
-            )
-            ? held
-            : default;
 }
 
 internal sealed class CapturePlan
@@ -249,6 +232,8 @@ internal sealed class CapturePlan
     public bool PassesThrough =>
         Refs.Length == 0 && Buffers.Length == 0 && Skips.Length == 0 && Rebases.Length == 0;
 
+    static readonly ConditionalWeakTable<ComponentDescriptor, CapturePlan> Plans = new();
+
     public static CapturePlan For(ComponentDescriptor descriptor) =>
-        descriptor.capturePlan ??= new CapturePlan(descriptor);
+        Plans.GetValue(descriptor, static d => new CapturePlan(d));
 }

@@ -403,6 +403,13 @@ public sealed partial class World
     }
 
     internal bool partitionsUsed;
+
+    internal void EmitLifecycle(Entity entity, LogKind kind, LifecycleReason reason)
+    {
+        changes.Append(kind, entity, -1, reason);
+        observers.QueueLifecycle(entity, kind, reason);
+    }
+
     readonly List<(Entity Entity, bool Inherited)> partitionWalk = [];
 
     internal bool InheritsDetach(Entity entity) =>
@@ -433,9 +440,7 @@ public sealed partial class World
                     continue;
                 MoveTo(entity, ref slot, Partitioned(archetype, detached));
                 hierarchy.RaiseAncestors(entity, version);
-                var kind = detached ? LogKind.Detached : LogKind.Reattached;
-                changes.Append(kind, entity, -1, reason);
-                observers.QueueLifecycle(entity, kind, reason);
+                EmitLifecycle(entity, detached ? LogKind.Detached : LogKind.Reattached, reason);
                 RefreshAllIndexes(entity);
             }
             foreach (var child in hierarchy.ChildrenOf(entity))

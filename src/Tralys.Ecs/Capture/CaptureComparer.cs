@@ -295,7 +295,7 @@ internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage right
                     )
                 )
                     return false;
-                offset += 2 * sizeof(int);
+                offset += BufferHandle<byte>.Size;
                 continue;
             }
             if (Unsafe.Add(ref x, offset) != Unsafe.Add(ref y, offset))

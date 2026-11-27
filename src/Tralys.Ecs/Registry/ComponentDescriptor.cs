@@ -237,7 +237,6 @@ public sealed class ComponentDescriptor
     /// <summary>Dense indices of the required components, resolved by the registry.</summary>
     public ReadOnlySpan<int> Requires => requires;
     internal int[] requires = [];
-    internal CapturePlan? capturePlan;
 
     /// <summary>Whether the type is a tag.</summary>
     public bool IsTag => info.Kind == DescriptorKind.Tag;

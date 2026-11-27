@@ -23,6 +23,23 @@ public readonly struct BufferHandle<T> : IEquatable<BufferHandle<T>>, IOwnedBuff
     /// <summary>The handle is <c>default</c> and names no buffer.</summary>
     public bool IsNull => Slot == 0;
 
+    internal static int Size => Unsafe.SizeOf<BufferHandle<T>>();
+
+    // An image keeps a buffer's index in place of the slot, and no generation.
+    internal static int ImageIndexAt(ref byte handle) =>
+        Unsafe.ReadUnaligned<BufferHandle<T>>(ref handle).Slot - 1;
+
+    internal static void SetImageIndex(ref byte handle, int index) =>
+        Unsafe.WriteUnaligned(ref handle, new BufferHandle<T>(index + 1, 0));
+
+    internal static void ClearAt(ref byte handle) =>
+        Unsafe.WriteUnaligned(ref handle, default(BufferHandle<T>));
+
+    internal static Span<T> HeldBy(World world, ref byte handle) =>
+        world.Buffers<T>().TryGet(Unsafe.ReadUnaligned<BufferHandle<T>>(ref handle), out var held)
+            ? held
+            : default;
+
     static void IOwnedBuffer.Free(World world, ref byte handle) =>
         world.FreeOwned(Unsafe.As<byte, BufferHandle<T>>(ref handle));
 

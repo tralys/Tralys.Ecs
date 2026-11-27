@@ -29,11 +29,18 @@ public sealed class Registry
     readonly ComponentDescriptor?[] byIndex;
     readonly ComponentDescriptor[] sorted;
     readonly Dictionary<string, ComponentDescriptor> byName;
+    readonly Dictionary<string, ComponentDescriptor> byAlias;
 
-    Registry(ComponentDescriptor?[] byIndex, ComponentDescriptor[] sorted, bool optimized)
+    Registry(
+        ComponentDescriptor?[] byIndex,
+        ComponentDescriptor[] sorted,
+        Dictionary<string, ComponentDescriptor> byAlias,
+        bool optimized
+    )
     {
         this.byIndex = byIndex;
         this.sorted = sorted;
+        this.byAlias = byAlias;
         byName = sorted.ToDictionary(d => d.Name, StringComparer.Ordinal);
         Optimized = optimized;
     }
@@ -59,7 +66,7 @@ public sealed class Registry
             }
         }
 
-        CheckAliases(byName);
+        var byAlias = Aliases(byName);
         var sorted = byName.Values.OrderBy(d => d.Name, StringComparer.Ordinal).ToArray();
         var max = -1;
         lock (bindGate)
@@ -91,11 +98,13 @@ public sealed class Registry
             descriptor.requires = resolved;
         }
 
-        return new Registry(byIndex, sorted, optimized);
+        return new Registry(byIndex, sorted, byAlias, optimized);
     }
 
     // A capture image finds a type by its name or an alias, so each must name one type.
-    static void CheckAliases(Dictionary<string, ComponentDescriptor> byName)
+    static Dictionary<string, ComponentDescriptor> Aliases(
+        Dictionary<string, ComponentDescriptor> byName
+    )
     {
         var aliases = new Dictionary<string, ComponentDescriptor>(StringComparer.Ordinal);
         foreach (var descriptor in byName.Values)
@@ -112,6 +121,7 @@ public sealed class Registry
                     );
             }
         }
+        return aliases;
     }
 
     static unsafe int Bind(ComponentDescriptor descriptor)
@@ -155,6 +165,9 @@ public sealed class Registry
 
     /// <summary>The descriptor named <paramref name="name"/>, or null.</summary>
     public ComponentDescriptor? FindByName(string name) => byName.GetValueOrDefault(name);
+
+    internal ComponentDescriptor? FindByNameOrAlias(string name) =>
+        byName.GetValueOrDefault(name) ?? byAlias.GetValueOrDefault(name);
 
     internal RegistryLayout Layout => layout ??= new RegistryLayout(this);
     RegistryLayout? layout;

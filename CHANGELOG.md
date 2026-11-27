@@ -80,6 +80,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   type that does, in place of a fixed list of handle types, and follows user-defined `++`, `--` and compound assignment
   operators as calls.
 - `ICaptureBoundary.Include` and `IExternalRefTranslator.Translate` take a `WorldReader`, as their `[Effect(None)]` says.
+- A restored detached entity lands attached and is detached by the partition pass once its parent link is back, as a
+  detach would, so its `Detached` entry follows its `Added` entries.
+- A capture image's key covers every trait but those that leave a value's bytes alone, so a trait added later changes the
+  key instead of passing unchecked; every key the existing traits make is unchanged, so no image is refused for it.
 - `Playback`, `Clear`, `Reset`, `Snapshot`, `Capture`, `Extract`, `Restore`, `Dispose` and `TrimExcess` refuse an unsettled
   world through one gate with one wording, and `Playback`, `Clear` and `Reset` declare `Effects.Settled`.
 - `TrackedSpan.Edit` and `SparseTerm.Edit` write through the value a row's entity recorded, as generated `ref` terms do,

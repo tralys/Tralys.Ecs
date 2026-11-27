@@ -1811,8 +1811,7 @@ public sealed partial class World
                         emission.Kind == EmissionKind.Detached
                             ? LogKind.Detached
                             : LogKind.Reattached;
-                    changes.Append(lifecycle, entity, -1, emission.Reason);
-                    observers.QueueLifecycle(entity, lifecycle, emission.Reason);
+                    EmitLifecycle(entity, lifecycle, emission.Reason);
                     break;
             }
         }

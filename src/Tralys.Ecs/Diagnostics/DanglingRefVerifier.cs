@@ -244,7 +244,7 @@ public sealed partial class World
         {
             if (!ops[i].HoldsEntities)
                 continue;
-            var held = ImageRef.Entities(this, ref value, handles[i]);
+            var held = BufferHandle<Entity>.HeldBy(this, ref Unsafe.Add(ref value, handles[i]));
             for (var e = 0; e < held.Length; e++)
             {
                 if (!held[e].IsDefault && !allocator.IsCurrent(held[e]))

@@ -270,32 +270,22 @@ internal sealed class Restorer
         foreach (var entity in Created)
         {
             world.RefreshAllIndexes(entity);
-            world.changes.Append(LogKind.Restored, entity, -1, Reason);
-            world.observers.QueueLifecycle(entity, LogKind.Restored, Reason);
+            world.EmitLifecycle(entity, LogKind.Restored, Reason);
         }
     }
 
     void RestorePage(CapturePage page, Array[] columns)
     {
-        var detached = world.ArchetypeFor(world.root.Signature.WithAll(page.Types, page.Detached));
-        // Detached only through its ancestor, a row lands attached; restoring its parent link detaches it as a reparent would.
-        var attached = page.Detached
-            ? world.ArchetypeFor(world.root.Signature.WithAll(page.Types, false))
-            : detached;
+        // Every row lands attached; once parent links are back, the partition pass detaches each as a detach would.
+        var target = world.ArchetypeFor(world.root.Signature.WithAll(page.Types, false));
+        world.partitionsUsed |= page.Detached;
         for (var r = 0; r < page.Locals.Length; r++)
         {
             var entity = Created[page.Locals[r]];
             ref var slot = ref world.allocator.Slots[entity.Index];
-            var self = page.Detached && page.DetachedSelf[r];
-            var target = self || !page.Detached ? detached : attached;
             world.Place(entity, ref slot, target);
             world.changes.Append(LogKind.Created, entity, -1, Reason);
-            if (self)
-            {
-                slot.DetachedSelf = true;
-                world.changes.Append(LogKind.Detached, entity, -1, Reason);
-                world.observers.QueueLifecycle(entity, LogKind.Detached, Reason);
-            }
+            slot.DetachedSelf = page.Detached && page.DetachedSelf[r];
             var row = slot.Row;
             for (var c = 0; c < page.ColumnTypes.Length; c++)
             {
@@ -506,7 +496,7 @@ internal sealed class Restorer
             Unsafe.WriteUnaligned(ref Unsafe.Add(ref value, offset), buffers.Dequeue());
             if (!plan.EntityBuffers[i])
                 continue;
-            var held = ImageRef.Entities(world, ref value, offset);
+            var held = BufferHandle<Entity>.HeldBy(world, ref Unsafe.Add(ref value, offset));
             for (var e = 0; e < held.Length; e++)
                 held[e] = Decode(held[e], owner, type, row, offset, e);
         }

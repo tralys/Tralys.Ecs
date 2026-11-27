@@ -246,7 +246,9 @@ internal sealed class Capturer(World world, in CaptureOptions options)
         for (var i = 0; i < plan.Buffers.Length; i++)
         {
             if (plan.EntityBuffers[i])
-                candidates.AddRange(ImageRef.Entities(world, ref value, plan.Buffers[i]));
+                candidates.AddRange(
+                    BufferHandle<Entity>.HeldBy(world, ref Unsafe.Add(ref value, plan.Buffers[i]))
+                );
         }
     }
 

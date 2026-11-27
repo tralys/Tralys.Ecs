@@ -136,13 +136,14 @@ internal static class CaptureFormat
         }
     }
 
-    const ComponentTraits RestoredTraits =
-        ComponentTraits.Enableable
-        | ComponentTraits.Singleton
-        | ComponentTraits.InheritedTag
-        | ComponentTraits.PresenceMask;
+    // A new trait shapes the bytes until listed here, so an image written before it is refused rather than misread.
+    const ComponentTraits ByteNeutralTraits =
+        ComponentTraits.Tracked
+        | ComponentTraits.ReplaceOnly
+        | ComponentTraits.PropagateToAncestors
+        | ComponentTraits.PropagateToRelationSources
+        | ComponentTraits.ReverseKeyIndex;
 
-    // Restore reads a value through its layout, kind, storage and RestoredTraits, so any of them changing makes old bytes unreadable.
     internal static ulong Shape(ComponentDescriptor descriptor)
     {
         var hash = 14695981039346656037UL;
@@ -153,7 +154,7 @@ internal static class CaptureFormat
         }
         Mix((ulong)descriptor.Kind);
         Mix((ulong)descriptor.Storage);
-        Mix((ulong)(descriptor.Traits & RestoredTraits));
+        Mix((ulong)(descriptor.Traits & ~ByteNeutralTraits));
         Mix((ulong)descriptor.RelationTraits);
         Mix((ulong)descriptor.Size);
         Mix((ulong)descriptor.SchemaVersion);
@@ -352,8 +353,7 @@ internal static class CaptureFormat
         int Resolve(string name, int schemaVersion, ulong shape)
         {
             var descriptor =
-                registry.FindByName(name)
-                ?? Aliased(name)
+                registry.FindByNameOrAlias(name)
                 ?? throw new InvalidDataException(
                     $"The capture image holds {name}, which this registry does not declare."
                 );
@@ -366,19 +366,6 @@ internal static class CaptureFormat
                     $"{name} changed layout since the capture image was written."
                 );
             return descriptor.Index;
-        }
-
-        ComponentDescriptor? Aliased(string name)
-        {
-            foreach (var descriptor in registry.Descriptors)
-            {
-                foreach (var alias in descriptor.Aliases)
-                {
-                    if (alias == name)
-                        return descriptor;
-                }
-            }
-            return null;
         }
 
         int Count()
