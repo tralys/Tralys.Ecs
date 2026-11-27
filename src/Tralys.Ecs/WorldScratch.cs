@@ -24,7 +24,7 @@ public sealed class WorldScratch
     [Effect(Effects.OwnerThread)]
     public ScratchBuffer<T> Rent<T>(int minimumLength)
     {
-        if (world.parallelDepth != 0)
+        if (world.context.Partitioned)
             throw new InvalidOperationException(
                 "World scratch belongs to the owner thread, so a partitioned query body cannot take a snapshot; take it before or after the run."
             );

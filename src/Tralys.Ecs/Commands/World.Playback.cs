@@ -36,10 +36,6 @@ public sealed partial class World
     readonly Stack<CommandBuffer> bufferPool = new();
     CommandRecord[] merged = new CommandRecord[64];
     CommandRecord[] batchRecords = new CommandRecord[16];
-    int openBatches;
-
-    // A reset or clear abandons the open batches, so one disposed after it closes nothing.
-    int batchEpoch;
     RecordBlock[] blocks = new RecordBlock[16];
     readonly Dictionary<long, Entity> placeholders = [];
     uint rentals;
@@ -61,7 +57,6 @@ public sealed partial class World
     readonly List<string> rejections = [];
     readonly List<Exception> commandFailures = [];
     readonly List<Exception> observerFailures = [];
-    bool playing;
     internal PlaybackStats lastPlayback;
 
     // A destroy recorded in the round being applied is judged once the round has landed, and may yet be spared.
@@ -187,17 +182,23 @@ public sealed partial class World
 
     void DiscardCommands()
     {
-        openBatches = 0;
-        batchEpoch++;
+        context.AbandonBatches();
+        ForgetStage();
+        ReturnSubmitted();
+    }
+
+    void ForgetStage()
+    {
         stage.Clear();
         ForgetWaiting();
-        foreach (var buffer in submitted)
-        {
-            buffer.Clear();
-            bufferPool.Push(buffer);
-        }
-        submitted.Clear();
         overlay.Clear();
+    }
+
+    void ReturnSubmitted()
+    {
+        foreach (var buffer in submitted)
+            ReturnBuffer(buffer);
+        submitted.Clear();
     }
 
     internal void ReturnBuffer(CommandBuffer buffer)
@@ -224,28 +225,18 @@ public sealed partial class World
         Effects.Structural
             | Effects.MovesEntities
             | Effects.Mutates
+            | Effects.Settled
             | Effects.OwnerThread
             | Effects.MovesRowBlocks
     )]
     public void Playback(bool finalizeDestroys = true)
     {
         CheckWritable();
-        if (playing)
-            throw new InvalidOperationException(
-                "Playback cannot run inside another playback, such as from an observer."
-            );
-        if (openBatches > 0)
-            throw new InvalidOperationException(
-                "Playback cannot run while an EntityBatch is open; dispose the batch first."
-            );
-        if (iterationDepth > 0)
-            throw new InvalidOperationException(
-                "Playback cannot run inside a query body; call it after the run."
-            );
+        CheckSettled(nameof(Playback), Settle.Iteration | Settle.Playback | Settle.Batch);
         PlaybackStats stats = default;
         Exception? failure = null;
         IndexConflictException? conflict;
-        playing = true;
+        context.EnterPlayback();
         BeginIndexBatch();
         try
         {
@@ -257,14 +248,19 @@ public sealed partial class World
         }
         finally
         {
-            playing = false;
+            context.ExitPlayback();
             attributed?.EndReplay();
             conflict = EndIndexBatch();
         }
+        lastPlayback = stats;
+        Close(null, failure, conflict);
+    }
+
+    void Close(string? closing, Exception? failure, IndexConflictException? conflict)
+    {
         var dangling = failure is null && verifyReferences ? VerifyAfterPlayback() : null;
         var broken = failure is null && verifyInvariants ? BrokenInvariant() : null;
-        lastPlayback = stats;
-        ThrowCollected(null, failure, conflict, dangling, broken);
+        ThrowCollected(closing, failure, conflict, dangling, broken);
     }
 
     void ThrowCollected(
@@ -371,15 +367,8 @@ public sealed partial class World
         }
         finally
         {
-            stage.Clear();
-            ForgetWaiting();
-            overlay.Clear();
-            foreach (var buffer in submitted)
-            {
-                buffer.Clear();
-                bufferPool.Push(buffer);
-            }
-            submitted.Clear();
+            ForgetStage();
+            ReturnSubmitted();
         }
         applied += total;
         return true;
@@ -458,17 +447,15 @@ public sealed partial class World
         if (RecordsStructure(slot))
             return new EntityBatch(this, entity, -1);
         MarkPending(ref slot);
-        openBatches++;
-        return new EntityBatch(this, entity, batchEpoch);
+        return new EntityBatch(this, entity, context.OpenBatch());
     }
 
     internal void CloseBatch(Entity entity, int epoch)
     {
-        if (epoch != batchEpoch)
+        if (!context.CloseBatch(epoch))
             return;
-        openBatches--;
         ref var slot = ref allocator.Current(entity);
-        if (Unsafe.IsNullRef(ref slot) || !slot.Pending || iterationDepth > 0 || playing)
+        if (Unsafe.IsNullRef(ref slot) || !slot.Pending || context.Iterating || context.Playing)
             return;
         CheckWritable();
         var sides = false;
@@ -494,7 +481,7 @@ public sealed partial class World
 
     // Applied after every fold of its round, in record order, beside the edges, reparents and destroys it is judged with.
     static bool AppliesAsSide(CommandKind kind) =>
-        kind is >= CommandKind.Relate or CommandKind.Destroy or CommandKind.CancelDestroy;
+        CommandKinds.IsSide(kind) || kind is CommandKind.Destroy or CommandKind.CancelDestroy;
 
     // What the walk recorded applies as a playback applies it; its events wait for the next playback, and nothing is finalised.
     void ApplyWalk(Exception? fault)
@@ -507,11 +494,7 @@ public sealed partial class World
                 && contested.Count > 0
                 && TakeConflicts() is { } conflict
             )
-                throw new AggregateException(
-                    "The query body threw, and the rows it had written collide in a unique index.",
-                    fault,
-                    conflict
-                );
+                throw Faulted("The query body", fault, conflict);
             return;
         }
         version++;
@@ -521,11 +504,7 @@ public sealed partial class World
         }
         catch (Exception applying) when (fault is not null)
         {
-            throw new AggregateException(
-                "The query body threw, and applying what it had recorded failed too.",
-                fault,
-                applying
-            );
+            throw Faulted("The query body", fault, applying);
         }
     }
 
@@ -544,11 +523,7 @@ public sealed partial class World
         finally
         {
             if (batch.IsDefault)
-            {
-                stage.Clear();
-                ForgetWaiting();
-                overlay.Clear();
-            }
+                ForgetStage();
             else
             {
                 ClearPending(ref allocator.Slots[batch.Index]);
@@ -557,8 +532,7 @@ public sealed partial class World
             }
             conflict = EndIndexBatch();
         }
-        VerifyInvariants();
-        ThrowCollected(closing, null, conflict, null, null);
+        Close(closing, null, conflict);
     }
 
     // A serial record counts at its call and a parallel command at playback, so the stage plays first, whatever run recorded it.
@@ -692,7 +666,7 @@ public sealed partial class World
         for (var r = 0; r < records.Length; r++)
         {
             ref readonly var record = ref records[r];
-            if (record.Kind >= CommandKind.Relate)
+            if (CommandKinds.IsSide(record.Kind))
             {
                 sideRecords.Add(r);
                 continue;
@@ -1600,9 +1574,7 @@ public sealed partial class World
                 ApplyRecorded(in record);
             if (live)
                 ClearPending(ref allocator.Slots[record.Entity.Index]);
-            if (
-                record.Kind is >= CommandKind.Retarget or CommandKind.Relate or CommandKind.Unrelate
-            )
+            if (CommandKinds.IsEdge(record.Kind))
             {
                 ClearPendingIfCurrent(record.Other);
                 ClearPendingIfCurrent(record.OldTarget);

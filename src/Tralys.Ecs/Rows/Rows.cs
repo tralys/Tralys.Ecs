@@ -244,7 +244,7 @@ public readonly ref struct Rows<TKey, TRow>
             owner = block.Owner;
             end = block.Count;
             // A partitioned body cannot write rows, so only a serial walk needs compaction held off; workers must not share the counter.
-            counted = world is not null && world.parallelDepth == 0;
+            counted = world is not null && !world.context.Partitioned;
             if (counted)
                 generation = RowStore<TKey, TRow>.BeginIteration(block);
         }

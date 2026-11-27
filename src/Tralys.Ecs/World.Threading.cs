@@ -29,7 +29,7 @@ public sealed partial class World
     [Effect(Effects.Mutates)]
     void CheckSerial()
     {
-        if (parallelDepth != 0)
+        if (context.Partitioned)
             ThrowParallel();
     }
 

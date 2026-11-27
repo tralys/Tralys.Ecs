@@ -10,16 +10,14 @@ public sealed partial class World
         Effects.Structural
             | Effects.MovesEntities
             | Effects.Mutates
+            | Effects.Settled
             | Effects.OwnerThread
             | Effects.MovesRowBlocks
     )]
     public void Clear()
     {
         CheckWritable();
-        if (iterationDepth > 0 || playing)
-            throw new InvalidOperationException(
-                "Clear needs no open iteration or playback; call it outside query bodies and observers."
-            );
+        CheckSettled(nameof(Clear), Settle.Iteration | Settle.Playback);
         foreach (var archetype in archetypes)
             archetype.Release();
         allocator.Clear();

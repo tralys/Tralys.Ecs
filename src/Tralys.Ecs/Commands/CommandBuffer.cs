@@ -24,6 +24,56 @@ internal enum CommandKind : byte
     ClearSources,
 }
 
+internal static class CommandKinds
+{
+#pragma warning disable CS8524 // Exhaustive over the named kinds: a new kind fails the build until it is classified here.
+    // Edges, reparents and rows apply beside the folds, in record order.
+    public static bool IsSide(CommandKind kind) =>
+        kind switch
+        {
+            CommandKind.Relate
+            or CommandKind.Unrelate
+            or CommandKind.SetParent
+            or CommandKind.UpsertRow
+            or CommandKind.RemoveRow
+            or CommandKind.Retarget
+            or CommandKind.ClearTargets
+            or CommandKind.ClearSources => true,
+            CommandKind.Create
+            or CommandKind.Destroy
+            or CommandKind.Set
+            or CommandKind.Remove
+            or CommandKind.Enable
+            or CommandKind.Disable
+            or CommandKind.Detach
+            or CommandKind.Reattach
+            or CommandKind.CancelDestroy => false,
+        };
+
+    public static bool IsEdge(CommandKind kind) =>
+        kind switch
+        {
+            CommandKind.Relate
+            or CommandKind.Unrelate
+            or CommandKind.Retarget
+            or CommandKind.ClearTargets
+            or CommandKind.ClearSources => true,
+            CommandKind.Create
+            or CommandKind.Destroy
+            or CommandKind.Set
+            or CommandKind.Remove
+            or CommandKind.Enable
+            or CommandKind.Disable
+            or CommandKind.Detach
+            or CommandKind.Reattach
+            or CommandKind.CancelDestroy
+            or CommandKind.SetParent
+            or CommandKind.UpsertRow
+            or CommandKind.RemoveRow => false,
+        };
+#pragma warning restore CS8524
+}
+
 internal struct CommandRecord
 {
     public Entity Entity;

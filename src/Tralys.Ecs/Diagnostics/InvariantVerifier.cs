@@ -9,7 +9,7 @@ public sealed partial class World
 
     void VerifyInvariants()
     {
-        if (verifyInvariants && !playing && BrokenInvariant() is { } broken)
+        if (verifyInvariants && !context.Playing && BrokenInvariant() is { } broken)
             throw broken;
     }
 

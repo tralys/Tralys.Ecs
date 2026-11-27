@@ -26,7 +26,6 @@ public sealed class CachedQuery
     int[] workCount = [];
     Entity[] workOwners = [];
     CommandBuffer[] workerBuffers = [];
-    int rentedWorkers;
     object? partials;
 
     internal CachedQuery(World world, QueryDesc desc)
@@ -704,15 +703,14 @@ public sealed class CachedQuery
         var runVersion = world.version;
         var items = BuildWork();
         var executor = world.executor;
+        var partition = world.BeginPartition(Workers(executor.WorkerCount), executor.WorkerCount);
         var job = new PartitionJob<TKernel>
         {
             Query = this,
             Kernel = kernel,
-            Buffers = RentWorkers(executor.WorkerCount),
+            Buffers = workerBuffers,
             Since = since,
         };
-        world.parallelDepth++;
-        world.iterationDepth++;
         Exception? fault = null;
         try
         {
@@ -722,7 +720,7 @@ public sealed class CachedQuery
         {
             fault = error;
         }
-        var conflict = EndPartitioned(fault is null);
+        var conflict = partition.End(fault is null);
         Finish(fault is null, runVersion);
         ThrowPartitioned(fault, conflict);
     }
@@ -747,16 +745,15 @@ public sealed class CachedQuery
         if (partials is not TAccumulator[] slots || slots.Length < items)
             partials = slots = new TAccumulator[Math.Max(items, 16)];
         slots.AsSpan(0, items).Fill(TAccumulator.Identity);
+        var partition = world.BeginPartition(Workers(executor.WorkerCount), executor.WorkerCount);
         var job = new ReduceJob<TKernel, TAccumulator>
         {
             Query = this,
             Kernel = kernel,
-            Buffers = RentWorkers(executor.WorkerCount),
+            Buffers = workerBuffers,
             Since = since,
             Partials = slots,
         };
-        world.parallelDepth++;
-        world.iterationDepth++;
         Exception? fault = null;
         try
         {
@@ -766,7 +763,7 @@ public sealed class CachedQuery
         {
             fault = error;
         }
-        var conflict = EndPartitioned(fault is null);
+        var conflict = partition.End(fault is null);
         Finish(fault is null, runVersion);
         ThrowPartitioned(fault, conflict);
         var result = TAccumulator.Identity;
@@ -775,52 +772,21 @@ public sealed class CachedQuery
         return result;
     }
 
-    CommandBuffer[] RentWorkers(int workers)
+    CommandBuffer[] Workers(int workers)
     {
         if (workerBuffers.Length < workers)
             workerBuffers = new CommandBuffer[workers];
-        for (rentedWorkers = 0; rentedWorkers < workers; rentedWorkers++)
-            workerBuffers[rentedWorkers] = world.RentBuffer(world.runSequence, 0);
         return workerBuffers;
     }
 
     static void ThrowPartitioned(Exception? fault, IndexConflictException? conflict)
     {
         if (fault is not null && conflict is not null)
-            throw new AggregateException(
-                "A parallel body threw, and the rows written before it collide in a unique index.",
-                fault,
-                conflict
-            );
+            throw World.Faulted("A parallel body", fault, conflict);
         if (fault is not null)
             ExceptionDispatchInfo.Throw(fault);
         if (conflict is not null)
             throw conflict;
-    }
-
-    // Index edits join even after a fault: the columns already hold what the finished chunks wrote.
-    IndexConflictException? EndPartitioned(bool completed)
-    {
-        world.parallelDepth--;
-        if (world.iterationDepth > 0)
-            world.iterationDepth--;
-        var rented = workerBuffers.AsSpan(0, rentedWorkers);
-        var conflict = world.ApplyIndexEdits(rented);
-        foreach (var buffer in rented)
-        {
-            world.chunksVisited += buffer.chunksVisited;
-            world.chunksSkipped += buffer.chunksSkipped;
-            buffer.chunksVisited = buffer.chunksSkipped = 0;
-            if (completed)
-                world.Submit(buffer);
-            else
-                world.ReturnBuffer(buffer);
-        }
-        rented.Clear();
-        rentedWorkers = 0;
-        // Serial commands recorded later in the same system run play back after this run's chunk buffers; a walk's apply before them, as it closes.
-        world.runSequence++;
-        return conflict;
     }
 
     int BuildWork()
@@ -984,7 +950,13 @@ public sealed class CachedQuery
         /// recorded, and throws <see cref="IndexConflictException"/> for a unique-key conflict it left, or what applying the records threw, as
         /// <see cref="World.Playback"/> does. A <c>foreach</c> cannot tell it the body threw, so that throw replaces the body's exception;
         /// <see cref="Run{TKernel}"/> throws both.</summary>
-        [Effect(Effects.MovesEntities | Effects.Mutates | Effects.MovesRowBlocks)]
+        [Effect(
+            Effects.Structural
+                | Effects.MovesEntities
+                | Effects.Mutates
+                | Effects.OwnerThread
+                | Effects.MovesRowBlocks
+        )]
         public void Dispose()
         {
             query.Finish(completed, runVersion);

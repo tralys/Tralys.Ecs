@@ -58,7 +58,6 @@ public sealed partial class World : IDisposable, IMoveCount
 
     [Effect(Effects.MovesEntities)]
     internal int structuralCount;
-    internal int parallelDepth;
     internal readonly bool checkBorrows;
     CachedQuery?[] queries = [];
     internal readonly List<CachedQuery> liveQueries = [];
@@ -149,7 +148,7 @@ public sealed partial class World : IDisposable, IMoveCount
     public void Dispose()
     {
         CheckSerial();
-        CheckNotIterating(nameof(Dispose));
+        CheckSettled(nameof(Dispose), Settle.Iteration);
         structuralCount++;
         foreach (var archetype in archetypes)
         {
@@ -352,20 +351,11 @@ public sealed partial class World : IDisposable, IMoveCount
     public void TrimExcess()
     {
         CheckWritable();
-        CheckNotIterating(nameof(TrimExcess));
+        CheckSettled(nameof(TrimExcess), Settle.Iteration);
         foreach (var archetype in archetypes)
         {
             if (archetype.Count == 0 && archetype.Capacity > 0 && archetype != root)
                 archetype.TrimStorage();
         }
-    }
-
-    [Effect(Effects.Settled)]
-    void CheckNotIterating(string operation)
-    {
-        if (iterationDepth > 0)
-            throw new InvalidOperationException(
-                $"{operation} needs a settled world, and a query is iterating or observers are running; call it after the run."
-            );
     }
 }

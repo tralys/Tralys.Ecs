@@ -9,8 +9,6 @@ public sealed partial class World
     readonly List<Entity> finalising = [];
     readonly List<Entity> cascadeRoots = [];
 
-    bool planFrozen;
-
     static readonly LogKinds SpawnLogs =
         ComponentChange.Added.Logged | ComponentChange.Of(false, false, true, false).Logged;
 
@@ -274,7 +272,7 @@ public sealed partial class World
         if (!allocator.IsCurrent(entity))
             return false;
         ref var slot = ref allocator.Slots[entity.Index];
-        if (planFrozen && !IsLive(entity))
+        if (context.PlanFrozen && !IsLive(entity))
             return false;
         if (RecordsLifecycle(slot))
             return StageCancel(entity);
@@ -542,7 +540,7 @@ public sealed partial class World
         if (!observers.AnyDestroy)
             return null;
         using var delivery = BeginDelivery();
-        planFrozen = freeze;
+        context.Freeze(freeze);
         try
         {
             List<Exception>? errors = null;
@@ -559,7 +557,7 @@ public sealed partial class World
         }
         finally
         {
-            planFrozen = false;
+            context.Freeze(false);
         }
     }
 

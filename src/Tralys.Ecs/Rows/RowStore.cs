@@ -309,7 +309,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
     [Conditional("DEBUG")]
     void Serial() =>
         Debug.Assert(
-            world.parallelDepth == 0,
+            !world.context.Partitioned,
             "A partitioned query body wrote rows bookkeeping its workers share."
         );
 

@@ -61,7 +61,13 @@ public ref struct EntityBatch
     /// <exception cref="TargetPolicyException">A <see cref="World.Destroy"/> made while the batch was open would break a
     /// <see cref="TargetPolicy.Throw"/> relation; the entity was spared and the batch's other changes landed.</exception>
     /// <exception cref="AggregateException">More than one of the failures above.</exception>
-    [Effect(Effects.MovesEntities | Effects.Mutates | Effects.MovesRowBlocks)]
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void Dispose()
     {
         if (world is null)

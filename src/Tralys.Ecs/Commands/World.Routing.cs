@@ -2,13 +2,117 @@ using System.Runtime.CompilerServices;
 
 namespace Tralys.Ecs;
 
+[Flags]
+internal enum Settle : byte
+{
+    Iteration = 1 << 0,
+    Playback = 1 << 1,
+    Batch = 1 << 2,
+    Commands = 1 << 3,
+}
+
+// Every gate asks here; nothing else reads or moves the write-context counters.
+internal struct WriteContext
+{
+    int iterations;
+    int walks;
+    int partitions;
+    int batches;
+    int batchEpoch;
+    bool walkApplies;
+    bool playing;
+    bool planFrozen;
+
+    public readonly bool Iterating => iterations > 0;
+
+    public readonly bool Partitioned => partitions != 0;
+
+    public readonly bool Playing => playing;
+
+    public readonly bool PlanFrozen => planFrozen;
+
+    public readonly bool BatchOpen => batches > 0;
+
+    public readonly int BatchEpoch => batchEpoch;
+
+    // A walk and a frozen plan hold every write that reshapes; observer delivery holds only component structure, creates and detaches.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly bool Holds(bool byDelivery) =>
+        walks > 0 || planFrozen || (byDelivery && iterations > 0);
+
+    public void EnterWalk(bool applies)
+    {
+        if (walks == 0)
+            walkApplies = applies;
+        iterations++;
+        walks++;
+    }
+
+    public void EnterDelivery() => iterations++;
+
+    // True when the outermost walk closed with nothing else iterating, so what it recorded applies now.
+    public bool ExitIteration(bool walk)
+    {
+        if (iterations > 0)
+            iterations--;
+        return walk && walks > 0 && --walks == 0 && walkApplies && iterations == 0;
+    }
+
+    public void EnterPartition()
+    {
+        partitions++;
+        iterations++;
+    }
+
+    public void ExitPartition()
+    {
+        partitions--;
+        if (iterations > 0)
+            iterations--;
+    }
+
+    public void EnterPlayback() => playing = true;
+
+    public void ExitPlayback() => playing = false;
+
+    public void Freeze(bool frozen) => planFrozen = frozen;
+
+    public int OpenBatch()
+    {
+        batches++;
+        return batchEpoch;
+    }
+
+    // A reset or clear abandons the open batches, so one disposed after it closes nothing.
+    public bool CloseBatch(int epoch)
+    {
+        if (epoch != batchEpoch)
+            return false;
+        batches--;
+        return true;
+    }
+
+    public void AbandonBatches()
+    {
+        batches = 0;
+        batchEpoch++;
+    }
+
+    public readonly string? Unsettled(string operation, Settle needs, bool commandsWait) =>
+        (needs & Settle.Iteration) != 0 && iterations > 0
+            ? $"{operation} cannot run while a query iterates or observers run; call it after the run."
+        : (needs & Settle.Playback) != 0 && playing
+            ? $"{operation} cannot run inside a playback, such as from an observer."
+        : (needs & Settle.Batch) != 0 && batches > 0
+            ? $"{operation} cannot run while an EntityBatch is open; dispose the batch first."
+        : (needs & Settle.Commands) != 0 && commandsWait
+            ? $"{operation} needs a settled world, and commands wait for playback. Play back first."
+        : null;
+}
+
 public sealed partial class World
 {
-    internal int iterationDepth;
-
-    // Serial walks only; iterationDepth also counts observer delivery and partitioned runs.
-    internal int walkDepth;
-    bool walkApplies;
+    internal WriteContext context;
 
     readonly HashSet<(uint Entity, int Type)> recordedSources = [];
     readonly HashSet<(uint Entity, int Type)> recordedTargets = [];
@@ -17,10 +121,8 @@ public sealed partial class World
     // A cancel under a dying ancestor records a move to no parent, since it unparents when it applies.
     readonly Dictionary<uint, Entity> recordedParents = [];
 
-    // A walk and a frozen plan hold every write that reshapes; observer delivery holds only component structure, creates and detaches.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    bool Holds(bool byDelivery) =>
-        walkDepth > 0 || planFrozen || (byDelivery && iterationDepth > 0);
+    bool Holds(bool byDelivery) => context.Holds(byDelivery);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static bool Waits(in EntitySlot slot) => slot.Pending || slot.State == LifecycleState.Reserved;
@@ -247,20 +349,18 @@ public sealed partial class World
     }
 
     // Not submitted: parallel commands apply after every serial write, a walk's included.
-    bool WalkMayApply() => iterationDepth == 0 && !playing && openBatches == 0 && stage.IsEmpty;
+    bool WalkMayApply() =>
+        !context.Iterating && !context.Playing && !context.BatchOpen && stage.IsEmpty;
 
     internal IterationScope BeginIteration()
     {
-        if (walkDepth == 0)
-            walkApplies = WalkMayApply();
-        iterationDepth++;
-        walkDepth++;
+        context.EnterWalk(WalkMayApply());
         return new IterationScope(this, walk: true);
     }
 
     internal IterationScope BeginDelivery()
     {
-        iterationDepth++;
+        context.EnterDelivery();
         return new IterationScope(this, walk: false);
     }
 
@@ -276,16 +376,60 @@ public sealed partial class World
             if (world is not { } closing)
                 return;
             world = null;
-            if (closing.iterationDepth > 0)
-                closing.iterationDepth--;
-            if (
-                walk
-                && closing.walkDepth > 0
-                && --closing.walkDepth == 0
-                && closing.walkApplies
-                && closing.iterationDepth == 0
-            )
+            if (closing.context.ExitIteration(walk))
                 closing.ApplyWalk(fault);
         }
     }
+
+    internal PartitionScope BeginPartition(CommandBuffer[] buffers, int workers)
+    {
+        for (var i = 0; i < workers; i++)
+            buffers[i] = RentBuffer(runSequence, 0);
+        context.EnterPartition();
+        return new PartitionScope(this, buffers, workers);
+    }
+
+    internal readonly ref struct PartitionScope(World world, CommandBuffer[] buffers, int workers)
+    {
+        // Index edits join even after a fault: the columns already hold what the finished chunks wrote.
+        public IndexConflictException? End(bool completed)
+        {
+            world.context.ExitPartition();
+            var rented = buffers.AsSpan(0, workers);
+            var conflict = world.ApplyIndexEdits(rented);
+            foreach (var buffer in rented)
+            {
+                world.chunksVisited += buffer.chunksVisited;
+                world.chunksSkipped += buffer.chunksSkipped;
+                buffer.chunksVisited = buffer.chunksSkipped = 0;
+                if (completed)
+                    world.Submit(buffer);
+                else
+                    world.ReturnBuffer(buffer);
+            }
+            rented.Clear();
+            // Serial commands recorded later in the same system run play back after this run's chunk buffers; a walk's apply before them, as it closes.
+            world.runSequence++;
+            return conflict;
+        }
+    }
+
+    [Effect(Effects.Settled)]
+    internal void CheckSettled(string operation, Settle needs)
+    {
+        if (
+            context.Unsettled(operation, needs, !stage.IsEmpty || submitted.Count > 0) is
+            { } unsettled
+        )
+            throw new InvalidOperationException(unsettled);
+    }
+
+    internal static AggregateException Faulted(string run, Exception fault, Exception closing) =>
+        new(
+            closing is IndexConflictException
+                ? $"{run} threw, and the rows it had written collide in a unique index."
+                : $"{run} threw, and applying what it had recorded failed too.",
+            fault,
+            closing
+        );
 }

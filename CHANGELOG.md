@@ -54,6 +54,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `ScheduleBuilder.Add` whose `configure` threw left a half-configured system behind, and a retry was rejected.
 - A playback, or the close of a walk or `EntityBatch`, stamped a component whose only value change was written under
   `Untracked()` when recorded enable flips on it cancelled out; flips that cancel now leave it unstamped.
+- `World.Reset` called from an observer during a playback went ahead; it is refused there, as `Clear` is.
+- Closing a walk or an `EntityBatch` threw a broken invariant before the failures it had collected, and skipped the
+  reference check a playback runs; every close now checks, verifies and throws as a playback does.
 - A playback, walk or batch stamped a component whose tracked writes left its value as it was when its only enable flip was
   written under `Untracked()`; a value write and an enable flip now each stamp only under a tracked record of their own
   kind, as immediate writes do.
@@ -74,6 +77,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   type that does, in place of a fixed list of handle types, and follows user-defined `++`, `--` and compound assignment
   operators as calls.
 - `ICaptureBoundary.Include` and `IExternalRefTranslator.Translate` take a `WorldReader`, as their `[Effect(None)]` says.
+- `Playback`, `Clear`, `Reset`, `Snapshot`, `Capture`, `Extract`, `Restore`, `Dispose` and `TrimExcess` refuse an unsettled
+  world through one gate with one wording, and `Playback`, `Clear` and `Reset` declare `Effects.Settled`.
 - `TrackedSpan.Edit` and `SparseTerm.Edit` write through the value a row's entity recorded, as generated `ref` terms do,
   rather than the stored one a recorded change would overwrite.
 - A `ComponentEdit` of a sparse or recorded value stays valid across a structural change that leaves its storage in place;

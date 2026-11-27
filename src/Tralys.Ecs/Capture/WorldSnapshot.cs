@@ -167,6 +167,7 @@ public sealed partial class World
         Effects.Structural
             | Effects.MovesEntities
             | Effects.Mutates
+            | Effects.Settled
             | Effects.OwnerThread
             | Effects.MovesRowBlocks
     )]
@@ -179,10 +180,7 @@ public sealed partial class World
                 nameof(baseline)
             );
         CheckWritable();
-        if (iterationDepth > 0)
-            throw new InvalidOperationException(
-                "Reset needs no open iteration; dispose the query enumerator first."
-            );
+        CheckSettled(nameof(Reset), Settle.Iteration | Settle.Playback);
         DiscardCommands();
         ReconcileArchetypes(baseline.Signatures);
         for (var i = 0; i < archetypes.Count; i++)
@@ -340,17 +338,9 @@ public sealed partial class World
         }
     }
 
-    [Effect(Effects.Settled)]
     void CheckSettled(string operation)
     {
         CheckWritable();
-        if (iterationDepth > 0 || !stage.IsEmpty || submitted.Count > 0)
-            throw new InvalidOperationException(
-                $"{operation} needs a settled world: no open iteration and no unplayed commands. Play back first."
-            );
-        if (openBatches > 0)
-            throw new InvalidOperationException(
-                $"{operation} needs a settled world, and an entity batch is open. Dispose it first."
-            );
+        CheckSettled(operation, Settle.Iteration | Settle.Batch | Settle.Commands);
     }
 }
