@@ -1592,45 +1592,32 @@ public sealed partial class World
         }
         if (record.Kind is not (CommandKind.Relate or CommandKind.Retarget))
             return false;
-        var store = RelationsOf(record.Type);
-        if (store.Policy == TargetPolicy.Throw)
+        if (
+            Unrelatable(record.Type, record.Entity, MayLive(record.Entity), record.Other, false) is
+            { } error
+        )
         {
-            if (
-                Unrelatable(
-                    record.Type,
-                    record.Entity,
-                    MayLive(record.Entity),
-                    record.Other,
-                    false
-                ) is
-                { } error
-            )
-            {
-                commandFailures.Add(error);
-                return true;
-            }
-            if (record.Kind != CommandKind.Retarget)
-                return false;
-            Unlink(store, in record);
+            commandFailures.Add(error);
             return true;
         }
-        if (record.Kind == CommandKind.Retarget)
-            Unlink(store, in record);
-        else if (store.Policy != TargetPolicy.DestroySource)
-            return false;
-        if (store.Policy == TargetPolicy.DestroySource)
-            DestroyRecorded(record.Entity, LifecycleReason.Cascade);
-        return true;
-    }
-
-    void Unlink(RelationStore store, in CommandRecord record) =>
-        store.Apply(
+        var store = RelationsOf(record.Type);
+        var steps = EdgeRules.WithoutLinksTo(
             layout
                 .Edges[record.Type]
-                .Normalize(EdgeWrite.Unrelate, record.Entity, record.OldTarget, default),
-            ref Unsafe.NullRef<byte>(),
-            default
+                .Normalize(
+                    CommandKinds.EdgeWriteOf(record.Kind),
+                    record.Entity,
+                    record.Other,
+                    record.OldTarget
+                ),
+            record.Other
         );
+        var applied = store.Apply(in steps, ref Unsafe.NullRef<byte>(), default);
+        if (store.Policy != TargetPolicy.DestroySource)
+            return applied;
+        DestroyRecorded(record.Entity, LifecycleReason.Cascade);
+        return true;
+    }
 
     // An edge recorded off a target released since lands where the retarget pointed, carrying the payload it had when recorded.
     void RetargetOffReleased(in CommandRecord record)

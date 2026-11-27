@@ -132,6 +132,27 @@ internal readonly struct EdgeRules
         Directed(ref steps, EdgeStepKind.Link, source, target);
     }
 
+    // A write landing after its target's release keeps every step but its links to that target, freeing a payload detached for one.
+    public static EdgeSteps WithoutLinksTo(in EdgeSteps steps, Entity released)
+    {
+        var kept = new EdgeSteps();
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            if (
+                step.Kind == EdgeStepKind.Link
+                && (step.Source == released || step.Target == released)
+            )
+                continue;
+            kept.Add(
+                step.Kind == EdgeStepKind.Detach ? EdgeStepKind.Unlink : step.Kind,
+                step.Source,
+                step.Target
+            );
+        }
+        return kept;
+    }
+
     // A Throw relation refuses an edge whose live end would point at a dying one; a symmetric edge points both ways.
     public EdgeRole? Forbidden(bool sourceLives, bool targetLives) =>
         Policy != TargetPolicy.Throw ? null

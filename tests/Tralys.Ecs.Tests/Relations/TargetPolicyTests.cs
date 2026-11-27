@@ -3,6 +3,25 @@ namespace Tralys.Ecs.Tests;
 public sealed class TargetPolicyTests
 {
     [Test]
+    public async Task An_exclusive_relate_onto_a_released_target_still_drops_the_old_edge()
+    {
+        using var world = TestWorlds.Create();
+        var source = world.Create();
+        var owner = world.Create();
+        var released = world.Create();
+        world.Relate(source, owner, new OwnedBy());
+        var buffer = world.RentBuffer(1, 0);
+        buffer.Commands.Relate(source, released, new OwnedBy());
+        world.Destroy(released);
+        world.Playback();
+
+        world.Submit(buffer);
+        world.Playback();
+
+        await Assert.That(world.HasRelation<OwnedBy>(source, owner)).IsFalse();
+    }
+
+    [Test]
     public async Task Destroying_an_ancestor_of_a_throw_target_throws()
     {
         using var world = TestWorlds.Create();

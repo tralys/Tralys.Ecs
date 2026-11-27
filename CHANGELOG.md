@@ -70,6 +70,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   range instead; it now refuses such a bundle before recording anything, as `World.Create<TBundle>` does.
 - A reparent that waited for its child let a later reparent onto the same parent apply first, reordering the parent's
   children. The parents a waiting reparent leaves and joins now wait with it.
+- An exclusive `Relate`, or a `Retarget`, whose target was released before it applied was dropped whole, so the source kept
+  the edges the write would have cleared; it now applies every step but the link to the released target.
 
 ### Changed
 
