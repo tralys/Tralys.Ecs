@@ -16,5 +16,9 @@ public interface IOwnedBuffer
     static abstract void Allocate(World world, ReadOnlySpan<byte> contents, ref byte handle);
 
     /// <summary>The size of one element in bytes; a buffer's contents are always a whole number of elements.</summary>
-    static abstract int ElementSize { get; }
+    static abstract int ElementSize
+    {
+        [Effect(Effects.None)]
+        get;
+    }
 }

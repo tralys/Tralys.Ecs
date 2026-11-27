@@ -7,6 +7,13 @@ namespace Tralys.Ecs;
 public interface IComponentVisitor
 {
     /// <summary>Receives one component of the entity with its descriptor; a tag arrives as a default <typeparamref name="T"/>.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     void Visit<T>(ComponentDescriptor descriptor, in T value)
         where T : struct;
 }
@@ -144,6 +151,13 @@ public readonly struct WorldIntrospection
     /// which), to <paramref name="visitor"/>: archetype columns and tags in signature order, then sparse components and sparse tags. Adds waiting for playback are not visited. The visit is a
     /// serial walk, so a structural change the visitor makes records and applies when the outermost walk closes. Under NativeAOT the first
     /// visit with a new visitor type allocates the runtime's dispatch entry; later ones allocate nothing.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void VisitEntity<TVisitor>(Entity entity, ref TVisitor visitor)
         where TVisitor : struct, IComponentVisitor
     {

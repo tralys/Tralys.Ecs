@@ -40,7 +40,7 @@ sealed class WorldReach(Compilation compilation)
         return move;
     }
 
-    // Only the runtime, whose build verifies them, and the generator write [Effect], so a declared one is trusted.
+    // Every [Effect] is checked against its body in the compilation that declares it, so a declared one is trusted.
     Move Call(IMethodSymbol method, IOperation? instance, IOperation[] arguments)
     {
         var label = EffectGraph.Name(method);

@@ -5,6 +5,13 @@ public interface IPartitionJob
 {
     /// <summary>Runs chunk <paramref name="item"/> of the run on <paramref name="worker"/>, which is below
     /// <see cref="IChunkExecutor.WorkerCount"/>. A worker index is never used by two threads at once.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     void Execute(int item, int worker);
 }
 
@@ -22,6 +29,13 @@ public interface IChunkExecutor
 
     /// <summary>Executes every item in <c>[0, itemCount)</c> exactly once and returns after all have finished. When an item throws, items
     /// not yet started are skipped and that exception is rethrown once the started ones have finished.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     void Run<TJob>(ref TJob job, int itemCount)
         where TJob : struct, IPartitionJob;
 }

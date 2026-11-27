@@ -260,7 +260,7 @@ internal sealed class Capturer(World world, in CaptureOptions options)
             || (!child && world.IsDetached(candidate))
         )
             return;
-        if (options.Boundary is { } boundary && !boundary.Include(world, candidate))
+        if (options.Boundary is { } boundary && !boundary.Include(world.Reader, candidate))
             return;
         Add(candidate);
     }
@@ -275,7 +275,7 @@ internal sealed class Capturer(World world, in CaptureOptions options)
         {
             index = externals.Count;
             externals.Add(
-                options.Translator?.Translate(world, entity) ?? new ExternalRef(entity.Bits)
+                options.Translator?.Translate(world.Reader, entity) ?? new ExternalRef(entity.Bits)
             );
             externalOf.Add(entity, index);
         }

@@ -407,6 +407,7 @@ public ref struct ColumnEdit<T>
     public readonly ref T Value => ref span.Unstamped(row);
 
     /// <summary>Stamps the row, moves its index entries and frees replaced buffers if its value changed; a second dispose does nothing.</summary>
+    [Effect(Effects.Mutates)]
     public void Dispose()
     {
         if (disposed)
@@ -536,6 +537,7 @@ public ref struct SparseEdit<T>
     }
 
     /// <summary>Stamps the value, moves its index entries and frees replaced buffers if it changed; a second dispose does nothing.</summary>
+    [Effect(Effects.Mutates)]
     public void Dispose()
     {
         if (disposed)

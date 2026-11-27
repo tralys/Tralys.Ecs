@@ -10,6 +10,13 @@ public sealed class InlineExecutor : IChunkExecutor
     public int WorkerCount => 1;
 
     /// <inheritdoc/>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void Run<TJob>(ref TJob job, int itemCount)
         where TJob : struct, IPartitionJob
     {

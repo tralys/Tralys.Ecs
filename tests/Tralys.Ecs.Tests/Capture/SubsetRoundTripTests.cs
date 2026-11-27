@@ -6,9 +6,9 @@ public sealed class SubsetRoundTripTests
 {
     sealed class ByHealth : ICaptureBoundary, IExternalRefTranslator
     {
-        public bool Include(World world, Entity candidate) => !world.Has<Health>(candidate);
+        public bool Include(WorldReader world, Entity candidate) => !world.Has<Health>(candidate);
 
-        public ExternalRef Translate(World world, Entity outside) =>
+        public ExternalRef Translate(WorldReader world, Entity outside) =>
             new((ulong)world.Get<Health>(outside).Value);
     }
 

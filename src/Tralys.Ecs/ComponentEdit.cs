@@ -81,6 +81,7 @@ public ref struct ComponentEdit<T>
     /// does nothing.</summary>
     /// <exception cref="InvalidOperationException">A structural change ran while the edit was open, or the new value collides in a
     /// unique index.</exception>
+    [Effect(Effects.Mutates)]
     public void Dispose()
     {
         if (world is null)

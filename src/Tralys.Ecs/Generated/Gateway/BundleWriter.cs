@@ -29,6 +29,7 @@ public ref struct BundleWriter
 
     /// <summary>The generated <c>IBundle.Write</c> calls this once per non-tag field: it stores <paramref name="value"/> in the new row, or
     /// records it for playback when the entity is created through <see cref="Commands"/> or by an observer.</summary>
+    [Effect(Effects.MovesEntities | Effects.Mutates)]
     public readonly void Write<T>(in T value)
         where T : struct, IComponent
     {

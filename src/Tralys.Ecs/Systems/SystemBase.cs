@@ -7,16 +7,44 @@ namespace Tralys.Ecs;
 public interface IFaultSink
 {
     /// <summary>A system or one of its run conditions threw; the tick went on without it.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     void OnSystemFault(SystemDescriptor system, Exception error);
 
     /// <summary>A run condition of the <see cref="SystemSetAttribute"/> set <paramref name="set"/> threw; the tick went on without the
     /// set's systems.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     void OnSetFault(Type set, Exception error);
 
     /// <summary>A collect-then-act run's act threw for <paramref name="entity"/>; the run went on with the next entity.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     void OnEntityFault(SystemId system, Entity entity, Exception error);
 
     /// <summary>The playback at <paramref name="point"/> threw after completing; the tick went on.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     void OnPlaybackFault(string point, Exception error);
 }
 
@@ -89,12 +117,21 @@ public abstract class SystemBase
     SystemDescriptor? descriptor;
 
     /// <summary>The system's descriptor: id, name and set. Created once by <see cref="CreateDescriptor"/>.</summary>
+    [Effect(Effects.None)]
     public SystemDescriptor GetDescriptor() => descriptor ??= CreateDescriptor();
 
     /// <summary>Supplied by the generator for a <c>[System]</c> class.</summary>
+    [Effect(Effects.None)]
     protected abstract SystemDescriptor CreateDescriptor();
 
     /// <summary>Opens a run for this system, binds its lookups to <paramref name="world"/> and calls <see cref="OnRun"/>.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void Run(World world)
     {
         using var run = world.BeginSystemRun(GetDescriptor().Id);
@@ -103,6 +140,13 @@ public abstract class SystemBase
     }
 
     /// <summary>Runs as <see cref="Run(World)"/>, with <paramref name="tick"/> readable through <see cref="RunContext.Tick{TTick}"/>.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void Run<TTick>(World world, in TTick tick)
         where TTick : struct
     {
@@ -112,9 +156,17 @@ public abstract class SystemBase
     }
 
     /// <summary>Supplied by the generator: binds the system's lookup fields to <paramref name="world"/> before every run.</summary>
+    [Effect(Effects.None)]
     protected virtual void BindLookups(World world) { }
 
     /// <summary>The system body, called once per run; call each generated <c>RunX</c> query runner from it.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     protected abstract void OnRun(in RunContext context);
 }
 

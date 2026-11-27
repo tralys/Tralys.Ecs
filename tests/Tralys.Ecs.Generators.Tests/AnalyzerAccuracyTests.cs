@@ -546,12 +546,40 @@ public sealed class AnalyzerAccuracyTests
 
                 public void Clear() => Add();
             }
+
+            public static class Gateway
+            {
+                public static void Grow(World world) => world.Add();
+
+                public static int Count() => 0;
+            }
             """
         );
 
         await Assert
             .That(flagged)
-            .IsEquivalentTo([("TECS0047", "World.Remove()"), ("TECS0047", "World.Clear()")]);
+            .IsEquivalentTo([
+                ("TECS0047", "World.Remove()"),
+                ("TECS0047", "World.Clear()"),
+                ("TECS0047", "Gateway.Grow(World)"),
+            ]);
+    }
+
+    [Test]
+    public async Task Outside_the_runtime_an_effect_declaration_its_body_exceeds_is_an_error()
+    {
+        var ids = await Analyze(
+            new EffectClosureAnalyzer(),
+            """
+            public static class Helpers
+            {
+                [Tralys.Ecs.Generated.Effect(Tralys.Ecs.Generated.Effects.None)]
+                public static void Grow(World world, Entity entity) => world.Set(entity, new Score());
+            }
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0047"]);
     }
 
     [Test]

@@ -556,7 +556,6 @@ Tralys.Ecs.IBundle
 Tralys.Ecs.IBundle.Describe(ref Tralys.Ecs.Generated.BundleShape shape) -> void
 Tralys.Ecs.IBundle.Write(ref Tralys.Ecs.Generated.BundleWriter writer) -> void
 Tralys.Ecs.ICaptureBoundary
-Tralys.Ecs.ICaptureBoundary.Include(Tralys.Ecs.World! world, Tralys.Ecs.Entity candidate) -> bool
 Tralys.Ecs.IChunkExecutor
 Tralys.Ecs.IChunkExecutor.Run<TJob>(ref TJob job, int itemCount) -> void
 Tralys.Ecs.IChunkExecutor.WorkerCount.get -> int
@@ -577,7 +576,6 @@ Tralys.Ecs.IEntityView<TSelf>.TryFrom(Tralys.Ecs.WorldEntity entity, out TSelf v
 Tralys.Ecs.IExternalRefResolver
 Tralys.Ecs.IExternalRefResolver.TryResolve(in Tralys.Ecs.ExternalRef reference, out Tralys.Ecs.Entity entity) -> bool
 Tralys.Ecs.IExternalRefTranslator
-Tralys.Ecs.IExternalRefTranslator.Translate(Tralys.Ecs.World! world, Tralys.Ecs.Entity outside) -> Tralys.Ecs.ExternalRef
 Tralys.Ecs.IFaultSink
 Tralys.Ecs.IFaultSink.OnEntityFault(Tralys.Ecs.SystemId system, Tralys.Ecs.Entity entity, System.Exception! error) -> void
 Tralys.Ecs.IFaultSink.OnPlaybackFault(string! point, System.Exception! error) -> void

@@ -4,8 +4,9 @@ using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Tralys.Ecs.Generators.Analyzers;
 
-/// <summary>On the runtime, every public method of a type that declares effects states exactly what its body can reach, and code consumers
-/// write is reached only through a seam that declares what it may do.</summary>
+/// <summary>On the runtime, every public method of a type that declares effects, and every other one whose body can reach any, states exactly
+/// what its body can reach, and code consumers write is reached only through a seam that declares what it may do. In every other
+/// compilation, generated code included, a declared [Effect] must equal what its body can reach.</summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
 {
@@ -14,13 +15,32 @@ public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
 
     public override void Initialize(AnalysisContext context)
     {
-        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.ConfigureGeneratedCodeAnalysis(
+            GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics
+        );
         context.EnableConcurrentExecution();
         context.RegisterCompilationAction(compilation =>
         {
             if (Symbols.IsRuntime(compilation.Compilation.Assembly))
                 Runtime(compilation, new EffectGraph(compilation.Compilation));
+            else
+                Declared(compilation);
         });
+    }
+
+    static void Declared(CompilationAnalysisContext context)
+    {
+        EffectGraph? graph = null;
+        foreach (var type in Types(context.Compilation.Assembly.GlobalNamespace))
+        {
+            foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
+            {
+                if (method.IsAbstract || Effects.Declared(method) is null)
+                    continue;
+                graph ??= new EffectGraph(context.Compilation);
+                Check(context, graph, method, declares: true);
+            }
+        }
     }
 
     static void Runtime(CompilationAnalysisContext context, EffectGraph graph)
@@ -38,18 +58,20 @@ public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
                 Pointer(context, graph, field, pointer, seam);
                 covered.AddRange(graph.PointedAt(pointer));
             }
-            if (!EffectGraph.Visible(type) || !Declares(type))
+            if (!EffectGraph.Visible(type))
                 continue;
+            var declares = Declares(type);
             foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
             {
                 if (
                     method.IsImplicitlyDeclared
                     || !EffectGraph.Visible(method)
                     || method.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor
+                    || (!declares && method.IsAbstract)
                 )
                     continue;
                 covered.Add(method);
-                Check(context, graph, method);
+                Check(context, graph, method, declares);
             }
         }
         Seams(context, graph, covered);
@@ -60,11 +82,16 @@ public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
             .OfType<IMethodSymbol>()
             .Any(m => m.MethodKind == MethodKind.Ordinary && Effects.Declared(m) is not null);
 
-    static void Check(CompilationAnalysisContext context, EffectGraph graph, IMethodSymbol method)
+    static void Check(
+        CompilationAnalysisContext context,
+        EffectGraph graph,
+        IMethodSymbol method,
+        bool declares
+    )
     {
         var declared = Effects.Declared(method);
         var location = method.Locations.FirstOrDefault() ?? Location.None;
-        var required = method.MethodKind == MethodKind.Ordinary;
+        var required = method.MethodKind == MethodKind.Ordinary && declares;
         if (method.IsAbstract)
         {
             if ((declared ?? (required ? null : Effects.None)) is not { } seam)

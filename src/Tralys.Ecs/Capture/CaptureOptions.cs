@@ -48,7 +48,7 @@ public interface ICaptureBoundary
 {
     /// <summary>True takes <paramref name="candidate"/> into the subset; false leaves it outside, and references to it become external.</summary>
     [Effect(Effects.None)]
-    bool Include(World world, Entity candidate);
+    bool Include(WorldReader world, Entity candidate);
 }
 
 /// <summary>Names the entities a capture's references reach outside the subset, in terms a later restore's resolver understands.</summary>
@@ -56,7 +56,7 @@ public interface IExternalRefTranslator
 {
     /// <summary>The external reference for <paramref name="outside"/>; called once per distinct outside entity in a capture.</summary>
     [Effect(Effects.None)]
-    ExternalRef Translate(World world, Entity outside);
+    ExternalRef Translate(WorldReader world, Entity outside);
 }
 
 /// <summary>Maps an image's external references to entities of the world being restored into.</summary>

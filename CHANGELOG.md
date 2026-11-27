@@ -70,6 +70,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - TECS0019 counts a runtime type as reaching a world when a public method returns or hands out through `out` or `ref` a
   type that does, in place of a fixed list of handle types, and follows user-defined `++`, `--` and compound assignment
   operators as calls.
+- `ICaptureBoundary.Include` and `IExternalRefTranslator.Translate` take a `WorldReader`, as their `[Effect(None)]` says.
+- An `[Effect]` outside the runtime, generated code included, must equal what its body can reach (TECS0047), so a
+  declaration cannot hide a move from TECS0019. Every runtime method whose body can reach an effect declares it, so
+  `CachedQuery`'s runs, `SystemBase.Run`, the edit disposals and the kernel, executor, visitor and fault-sink seams now
+  carry `[Effect]`, and TECS0019 reads a call to a query run by that declaration.
 
 ### Removed
 

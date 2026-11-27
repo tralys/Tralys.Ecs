@@ -64,6 +64,7 @@ public sealed class CachedQuery
 
     /// <summary>The rows a run would visit now: matched, present, enabled, filtered and, for <c>Changed</c> terms, changed since the calling
     /// system's last completed run.</summary>
+    [Effect(Effects.None)]
     public int Count()
     {
         var since = Since;
@@ -343,6 +344,13 @@ public sealed class CachedQuery
 
     /// <summary>Runs <paramref name="kernel"/> over every matched chunk on the calling thread, in archetype then row order; a run driven by
     /// a sparse term that holds fewer entities than the matched archetypes visits them in that sparse storage's order instead.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void Run<TKernel>(ref TKernel kernel)
         where TKernel : IChunkKernel, allows ref struct
     {
@@ -383,6 +391,13 @@ public sealed class CachedQuery
 
     /// <summary>Runs <paramref name="kernel"/> over every matched row in order of hierarchy depth, so parents run before their children;
     /// rows at one depth keep chunk order.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void RunDepthOrdered<TKernel>(ref TKernel kernel)
         where TKernel : IChunkKernel, allows ref struct
     {
@@ -459,6 +474,13 @@ public sealed class CachedQuery
 
     /// <summary>Runs <paramref name="kernel"/> for each listed entity the query matches, in list order. Changed terms use the query's last
     /// completed run, which this run does not advance.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void RunFor<TKernel>(ref TKernel kernel, ReadOnlySpan<Entity> entities)
         where TKernel : IChunkKernel, allows ref struct
     {
@@ -498,6 +520,13 @@ public sealed class CachedQuery
 
     /// <summary>Folds every matched chunk on the calling thread, in archetype then row order, or in a driving sparse term's order as
     /// <see cref="Run{TKernel}"/> does, and returns the combined partials.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public TAccumulator Reduce<TAccumulator, TKernel>(ref TKernel kernel)
         where TAccumulator : struct, IReduction<TAccumulator>
         where TKernel : IReducingKernel<TAccumulator>, allows ref struct
@@ -544,6 +573,13 @@ public sealed class CachedQuery
     }
 
     /// <summary>Folds each listed entity the query matches, in list order. Changed terms use the query's last completed run, which this run does not advance.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public TAccumulator ReduceFor<TAccumulator, TKernel>(
         ref TKernel kernel,
         ReadOnlySpan<Entity> entities
@@ -594,6 +630,13 @@ public sealed class CachedQuery
     /// <summary>Collects the entities <paramref name="kernel"/> marks in a serial walk, closes the walk, applying what it recorded, then
     /// acts on each one still eligible, with immediate structural changes allowed. With <see cref="World.Faults"/> set, an act that throws
     /// is reported and the rest still run.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void Collect<TKernel, TAction>(ref TKernel kernel, ref TAction action)
         where TKernel : IChunkKernel, allows ref struct
         where TAction : IEntityAction, allows ref struct
@@ -646,6 +689,13 @@ public sealed class CachedQuery
     /// <summary>Runs <paramref name="kernel"/> over every matched chunk through the world's executor. The body may not change the world
     /// directly: structural changes go through <see cref="ChunkView.Commands"/>, value writes through the chunk's columns. When a chunk
     /// throws, every command the run recorded is dropped; column writes already made stay, and indexes follow them.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public void RunParallel<TKernel>(ref TKernel kernel)
         where TKernel : struct, IChunkKernel
     {
@@ -678,6 +728,13 @@ public sealed class CachedQuery
     }
 
     /// <summary>Folds matched chunks through the world's executor and combines the partials in chunk order, so the result does not depend on the workers. The body may not change the world directly.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
     public TAccumulator ReduceParallel<TAccumulator, TKernel>(ref TKernel kernel)
         where TAccumulator : struct, IReduction<TAccumulator>
         where TKernel : struct, IReducingKernel<TAccumulator>
@@ -887,6 +944,7 @@ public sealed class CachedQuery
 
     /// <summary>Walks matched chunks serially, for hand-written loops, in which structural changes record. Disposing the enumerator closes
     /// the walk, which applies them if it is the outermost.</summary>
+    [Effect(Effects.Mutates | Effects.OwnerThread)]
     public ChunkEnumerator GetEnumerator() => new(this);
 
     /// <summary>Walks the matched chunks of a serial run; disposing it closes the iteration.</summary>
@@ -913,6 +971,7 @@ public sealed class CachedQuery
         public readonly ChunkView Current => current;
 
         /// <summary>Moves to the next matched chunk; false past the last, which completes the run.</summary>
+        [Effect(Effects.None)]
         public bool MoveNext()
         {
             if (cursor.MoveNext(out current))
@@ -925,6 +984,7 @@ public sealed class CachedQuery
         /// recorded, and throws <see cref="IndexConflictException"/> for a unique-key conflict it left, or what applying the records threw, as
         /// <see cref="World.Playback"/> does. A <c>foreach</c> cannot tell it the body threw, so that throw replaces the body's exception;
         /// <see cref="Run{TKernel}"/> throws both.</summary>
+        [Effect(Effects.MovesEntities | Effects.Mutates | Effects.MovesRowBlocks)]
         public void Dispose()
         {
             query.Finish(completed, runVersion);
