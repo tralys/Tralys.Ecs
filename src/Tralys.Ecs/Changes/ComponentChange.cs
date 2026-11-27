@@ -1,7 +1,6 @@
 namespace Tralys.Ecs;
 
-// The one decision every component write makes: the log follows storage, observers follow presence (stored and enabled), and a write
-// stamps what a tracked record changed.
+// The one decision every component write makes: the log follows storage, observers follow presence (stored and enabled).
 internal readonly struct ComponentChange
 {
     public readonly bool LogRemoved;

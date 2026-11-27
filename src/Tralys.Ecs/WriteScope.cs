@@ -79,7 +79,6 @@ internal static class WriteScope
     }
 }
 
-// Every component value write releases through this slot: immediate, recorded, sparse or a query row, serial or partitioned.
 internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
     where T : struct
 {

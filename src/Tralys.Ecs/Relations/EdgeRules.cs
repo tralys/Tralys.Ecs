@@ -114,7 +114,6 @@ internal readonly struct EdgeRules
             steps.Add(kind, target, source);
     }
 
-    // Every edge leaving or, for a symmetric relation, reaching entity, except those to or from kept.
     void Clear(ref EdgeSteps steps, Entity entity, Entity kept)
     {
         steps.Add(EdgeStepKind.UnlinkFrom, entity, kept);
