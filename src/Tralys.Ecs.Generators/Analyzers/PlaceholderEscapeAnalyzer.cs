@@ -32,7 +32,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
             || !Symbols.Is(invocation.TargetMethod.ContainingType, Symbols.Commands)
         )
             return;
-        if (!FromCommandsSource(Unwrap(invocation.Instance), Body(invocation)))
+        if (!FromCommandsSource(EffectGraph.Unwrap(invocation.Instance), Body(invocation)))
             return;
         var inQuery =
             context.ContainingSymbol is IMethodSymbol method && Symbols.Has(method, Symbols.Query);
@@ -59,14 +59,14 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         foreach (var operation in body.Descendants())
         {
             if (
-                Unwrap(operation) is not ILocalReferenceOperation reference
+                EffectGraph.Unwrap(operation) is not ILocalReferenceOperation reference
                 || !SymbolEqualityComparer.Default.Equals(reference.Local, local)
             )
                 continue;
             var consumer = Consumer(operation);
             if (
                 consumer is ISimpleAssignmentOperation assignment
-                && ReferenceEquals(Unwrap(assignment.Target), operation)
+                && ReferenceEquals(EffectGraph.Unwrap(assignment.Target), operation)
             )
                 continue;
             if (Escape(consumer, inQuery) is { } escape)
@@ -85,7 +85,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         {
             IReturnOperation => "returned from the method",
             ISimpleAssignmentOperation { Target: var target }
-                when Unwrap(target)
+                when EffectGraph.Unwrap(target)
                     is IParameterReferenceOperation
                     {
                         Parameter: { RefKind: RefKind.Out or RefKind.Ref } parameter,
@@ -96,7 +96,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                 Target: var target,
                 Parent: not IObjectOrCollectionInitializerOperation
             }
-                when Unwrap(target)
+                when EffectGraph.Unwrap(target)
                     is IFieldReferenceOperation
                         or IPropertyReferenceOperation
                         or IArrayElementReferenceOperation => "stored outside the method",
@@ -124,25 +124,16 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                 )
                 ?.Initializer?.Value
                 is { } value
-                && FromCommandsSource(Unwrap(value), body),
+                && FromCommandsSource(EffectGraph.Unwrap(value), body),
             _ => false,
         };
 
     static IOperation Consumer(IOperation operation)
     {
         var current = operation;
-        while (current.Parent is IConversionOperation or IParenthesizedOperation)
+        while (current.Parent is IConversionOperation)
             current = current.Parent;
         return current.Parent ?? current;
-    }
-
-    static IOperation? Unwrap(IOperation? operation)
-    {
-        while (operation is IConversionOperation conversion)
-            operation = conversion.Operand;
-        while (operation is IParenthesizedOperation parenthesized)
-            operation = parenthesized.Operand;
-        return operation;
     }
 
     static IOperation? Body(IOperation operation)

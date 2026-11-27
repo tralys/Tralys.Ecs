@@ -354,9 +354,6 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 case IConversionOperation conversion:
                     operation = conversion.Operand;
                     continue;
-                case IParenthesizedOperation parenthesized:
-                    operation = parenthesized.Operand;
-                    continue;
                 case IFieldReferenceOperation { Instance: { } instance }:
                     operation = instance;
                     continue;
@@ -377,7 +374,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                         is var kinds
                             and not 0:
                     if (
-                        Unwrap(property.Instance) is ILocalReferenceOperation owner
+                        EffectGraph.Unwrap(property.Instance) is ILocalReferenceOperation owner
                         && state.TryGetValue(owner.Local, out var inner)
                     )
                         return inner;
@@ -418,16 +415,4 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
 
     static bool HoldsBorrow(ILocalSymbol local) =>
         local.RefKind != RefKind.None || Effects.IsBorrow(local.Type);
-
-    static IOperation? Unwrap(IOperation? operation)
-    {
-        while (operation is IConversionOperation or IParenthesizedOperation)
-            operation = operation switch
-            {
-                IConversionOperation conversion => conversion.Operand,
-                IParenthesizedOperation parenthesized => parenthesized.Operand,
-                _ => operation,
-            };
-        return operation;
-    }
 }

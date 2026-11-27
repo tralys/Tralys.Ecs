@@ -31,7 +31,7 @@ public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
     static void Declared(CompilationAnalysisContext context)
     {
         EffectGraph? graph = null;
-        foreach (var type in Types(context.Compilation.Assembly.GlobalNamespace))
+        foreach (var type in EffectGraph.Types(context.Compilation.Assembly.GlobalNamespace))
         {
             foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
             {
@@ -46,7 +46,7 @@ public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
     static void Runtime(CompilationAnalysisContext context, EffectGraph graph)
     {
         var covered = new List<IMethodSymbol>();
-        foreach (var type in Types(context.Compilation.Assembly.GlobalNamespace))
+        foreach (var type in EffectGraph.Types(context.Compilation.Assembly.GlobalNamespace))
         {
             foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
             {
@@ -207,22 +207,4 @@ public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
 
     static string Signature(IMethodSymbol method) =>
         method.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat);
-
-    static IEnumerable<INamedTypeSymbol> Types(INamespaceOrTypeSymbol container)
-    {
-        foreach (var member in container.GetMembers())
-        {
-            if (member is INamespaceSymbol space)
-            {
-                foreach (var type in Types(space))
-                    yield return type;
-            }
-            else if (member is INamedTypeSymbol type)
-            {
-                yield return type;
-                foreach (var nested in Types(type))
-                    yield return nested;
-            }
-        }
-    }
 }

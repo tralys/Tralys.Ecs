@@ -56,7 +56,6 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         while (
             parent
                 is IConversionOperation
-                    or IParenthesizedOperation
                     or IConditionalOperation
                     or ISwitchExpressionArmOperation
                     or ISwitchExpressionOperation

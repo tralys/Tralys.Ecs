@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -504,15 +505,11 @@ sealed class EffectGraph
             _ => false,
         };
 
-    static IOperation Unwrap(IOperation operation)
+    [return: NotNullIfNotNull(nameof(operation))]
+    public static IOperation? Unwrap(IOperation? operation)
     {
-        while (operation is IConversionOperation or IParenthesizedOperation)
-            operation = operation switch
-            {
-                IConversionOperation conversion => conversion.Operand,
-                IParenthesizedOperation parenthesized => parenthesized.Operand,
-                _ => operation,
-            };
+        while (operation is IConversionOperation conversion)
+            operation = conversion.Operand;
         return operation;
     }
 
@@ -726,7 +723,7 @@ sealed class EffectGraph
         return map;
     }
 
-    static IEnumerable<INamedTypeSymbol> Types(INamespaceOrTypeSymbol container)
+    public static IEnumerable<INamedTypeSymbol> Types(INamespaceOrTypeSymbol container)
     {
         foreach (var member in container.GetMembers())
         {
