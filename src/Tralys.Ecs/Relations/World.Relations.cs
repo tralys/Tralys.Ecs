@@ -53,16 +53,16 @@ public sealed partial class World
     {
         CheckWritable();
         var type = registry.IndexOf<R>();
-        var steps = layout.Edges[type].Normalize(CommandKind.Relate, source, target, default);
+        var steps = layout.Edges[type].Normalize(EdgeWrite.Relate, source, target, default);
+        var store = RelatableStore<R>(source, target);
         if (RecordsEdge<R>(in steps, source, target, type, adds: true))
         {
-            RelatableStore<R>(source, target);
             CheckRelatable(type, source, target, asRecorded: true);
-            stage.RecordValue(CommandKind.Relate, source, payload, target);
-            NoteRecordedEdge(in steps, type);
+            RecordEdge(in steps, type, CommandKind.Relate, source, target, payload);
             return;
         }
-        RelatableStore<R>(source, target).Relate(this, source, target, payload);
+        CheckRelatable(type, source, target);
+        store.Apply(this, in steps, payload, default);
         VerifyInvariants();
     }
 
@@ -89,17 +89,13 @@ public sealed partial class World
         bool sourceLives,
         Entity target,
         bool targetLives
-    )
-    {
-        var rules = layout.Edges[type];
-        if (rules.Policy != TargetPolicy.Throw)
-            return null;
-        if (sourceLives && !targetLives)
-            return DyingTarget(registry[type], target);
-        if (rules.Symmetric && targetLives && !sourceLives)
-            return DyingTarget(registry[type], source);
-        return null;
-    }
+    ) =>
+        layout.Edges[type].Forbidden(sourceLives, targetLives) switch
+        {
+            EdgeRole.Target => DyingTarget(registry[type], target),
+            EdgeRole.Source => DyingTarget(registry[type], source),
+            _ => null,
+        };
 
     static TargetPolicyException DyingTarget(ComponentDescriptor relation, Entity target) =>
         new(
@@ -144,15 +140,14 @@ public sealed partial class World
         if (!allocator.IsCurrent(source) || !allocator.IsCurrent(target))
             return false;
         var type = registry.IndexOf<R>();
-        var steps = layout.Edges[type].Normalize(CommandKind.Unrelate, source, target, default);
+        var steps = layout.Edges[type].Normalize(EdgeWrite.Unrelate, source, target, default);
         if (RecordsEdge<R>(in steps, source, target, type, adds: false))
         {
             var related = RelatedAsRecorded<R>(source, target, type);
-            stage.Record(CommandKind.Unrelate, source, type, other: target);
-            NoteRecordedEdge(in steps, type);
+            RecordEdge(in steps, type, CommandKind.Unrelate, source, target);
             return related;
         }
-        return FindRelations<R>()?.Unrelate(this, source, target, default) == true;
+        return FindRelations<R>()?.Apply(this, in steps, default(R), default) == true;
     }
 
     /// <summary>Moves the edge to <paramref name="newTarget"/>, keeping its payload; inside a query walk the move waits until the walk
@@ -176,25 +171,24 @@ public sealed partial class World
         var type = registry.IndexOf<R>();
         if (!RelatedAsRecorded<R>(source, oldTarget, type))
             throw NoEdge<R>(source, oldTarget);
-        var steps = layout
-            .Edges[type]
-            .Normalize(CommandKind.Retarget, source, newTarget, oldTarget);
+        var steps = layout.Edges[type].Normalize(EdgeWrite.Retarget, source, newTarget, oldTarget);
         var store = RelatableStore<R>(source, newTarget);
         if (RecordsEdge(in steps, type))
         {
             CheckRelatable(type, source, newTarget, asRecorded: true);
-            stage.RecordValue(
+            RecordEdge(
+                in steps,
+                type,
                 CommandKind.Retarget,
                 source,
-                PayloadAsRecorded<R>(source, oldTarget, type),
                 newTarget,
+                PayloadAsRecorded<R>(source, oldTarget, type),
                 oldTarget
             );
-            NoteRecordedEdge(in steps, type);
             return;
         }
-        var moving = store.EdgesOf(source)[store.IndexOf(source, oldTarget)].Payload;
-        store.Retarget(this, source, oldTarget, newTarget, moving);
+        CheckRelatable(type, source, newTarget);
+        store.Retarget(this, in steps, source, oldTarget);
         VerifyInvariants();
     }
 
@@ -260,16 +254,13 @@ public sealed partial class World
         if (!allocator.IsCurrent(source))
             return;
         var type = registry.IndexOf<R>();
-        var steps = layout
-            .Edges[type]
-            .Normalize(CommandKind.ClearTargets, source, default, default);
+        var steps = layout.Edges[type].Normalize(EdgeWrite.ClearTargets, source, default, default);
         if (RecordsEdge(in steps, type))
         {
-            stage.Record(CommandKind.ClearTargets, source, type);
-            NoteRecordedEdge(in steps, type);
+            RecordEdge(in steps, type, CommandKind.ClearTargets, source, default);
             return;
         }
-        FindRelations<R>()?.ClearFrom(this, source, default);
+        FindRelations<R>()?.Apply(this, in steps, default(R), default);
     }
 
     /// <summary>Removes every <typeparamref name="R"/> edge to <paramref name="target"/>; inside a query walk, once the walk closes.</summary>
@@ -286,16 +277,13 @@ public sealed partial class World
         if (!allocator.IsCurrent(target))
             return;
         var type = registry.IndexOf<R>();
-        var steps = layout
-            .Edges[type]
-            .Normalize(CommandKind.ClearSources, target, default, default);
+        var steps = layout.Edges[type].Normalize(EdgeWrite.ClearSources, target, default, default);
         if (RecordsEdge(in steps, type))
         {
-            stage.Record(CommandKind.ClearSources, target, type);
-            NoteRecordedEdge(in steps, type);
+            RecordEdge(in steps, type, CommandKind.ClearSources, target, default);
             return;
         }
-        FindRelations<R>()?.ClearTo(this, target, default);
+        FindRelations<R>()?.Apply(this, in steps, default(R), default);
     }
 
     internal ulong RelatedVersionOf<R>(Entity source)

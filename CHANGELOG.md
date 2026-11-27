@@ -68,7 +68,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Unrelate` and `Rows.Remove` answer counting the writes that wait, as the other recorded verbs do, rather than reading
   storage.
 - An exclusive symmetric `Relate` drops both ends' old edges before it links, so observers hear both removals before the
-  add.
+  add; each end's outgoing edges go before the incoming mirrors of them, as `ClearTargets` and `ClearSources` on a
+  symmetric relation now remove them too.
 - A `SystemConfig` throws once its system's schedule is built or the system is added to one; configure a system in the
   call that adds it.
 - `ChunkEnumerator` is `[MustDispose]`, so TECS0032 reports one that is neither disposed nor handed on.

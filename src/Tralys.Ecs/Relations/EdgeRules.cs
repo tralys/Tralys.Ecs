@@ -2,6 +2,16 @@ using System.Runtime.CompilerServices;
 
 namespace Tralys.Ecs;
 
+internal enum EdgeWrite : byte
+{
+    Relate,
+    Unrelate,
+    Retarget,
+    ClearTargets,
+    ClearSources,
+}
+
+// Each step touches directed edges only; a symmetric relation's mirror is a step of its own.
 internal enum EdgeStepKind : byte
 {
     Link,
@@ -13,6 +23,7 @@ internal enum EdgeStepKind : byte
     // Every edge from Source except the one to Target.
     UnlinkFrom,
 
+    // Every edge to Target except the one from Source.
     UnlinkTo,
 }
 
@@ -31,7 +42,7 @@ internal enum EdgeRole : byte
     Target,
 }
 
-[InlineArray(4)]
+[InlineArray(8)]
 internal struct EdgeStepBuffer
 {
     EdgeStep element;
@@ -69,73 +80,87 @@ internal readonly struct EdgeRules
             descriptor.OnTargetDestroyed
         );
 
-    public EdgeSteps Normalize(CommandKind kind, Entity source, Entity target, Entity oldTarget)
+    public EdgeSteps Normalize(EdgeWrite write, Entity source, Entity target, Entity oldTarget)
     {
         var steps = new EdgeSteps();
-        switch (kind)
+        switch (write)
         {
-            case CommandKind.Relate:
+            case EdgeWrite.Relate:
                 Link(ref steps, source, target);
                 break;
-            case CommandKind.Unrelate:
-                steps.Add(EdgeStepKind.Unlink, source, target);
+            case EdgeWrite.Unrelate:
+                Directed(ref steps, EdgeStepKind.Unlink, source, target);
                 break;
-            case CommandKind.Retarget:
-                steps.Add(EdgeStepKind.Detach, source, oldTarget);
+            case EdgeWrite.Retarget:
+                Directed(ref steps, EdgeStepKind.Detach, source, oldTarget);
                 Link(ref steps, source, target);
                 break;
-            case CommandKind.ClearTargets:
-                steps.Add(EdgeStepKind.UnlinkFrom, source, default);
+            case EdgeWrite.ClearTargets:
+                Clear(ref steps, source, default);
                 break;
-            case CommandKind.ClearSources:
+            case EdgeWrite.ClearSources:
                 steps.Add(EdgeStepKind.UnlinkTo, default, source);
+                if (Symmetric)
+                    steps.Add(EdgeStepKind.UnlinkFrom, source, default);
                 break;
         }
         return steps;
+    }
+
+    void Directed(ref EdgeSteps steps, EdgeStepKind kind, Entity source, Entity target)
+    {
+        steps.Add(kind, source, target);
+        if (Symmetric && source != target)
+            steps.Add(kind, target, source);
+    }
+
+    // Every edge leaving or, for a symmetric relation, reaching entity, except those to or from kept.
+    void Clear(ref EdgeSteps steps, Entity entity, Entity kept)
+    {
+        steps.Add(EdgeStepKind.UnlinkFrom, entity, kept);
+        if (Symmetric)
+            steps.Add(EdgeStepKind.UnlinkTo, kept, entity);
     }
 
     void Link(ref EdgeSteps steps, Entity source, Entity target)
     {
         if (Exclusive)
         {
-            steps.Add(EdgeStepKind.UnlinkFrom, source, target);
+            Clear(ref steps, source, target);
             if (Symmetric && source != target)
-                steps.Add(EdgeStepKind.UnlinkFrom, target, source);
+                Clear(ref steps, target, source);
         }
-        steps.Add(EdgeStepKind.Link, source, target);
+        Directed(ref steps, EdgeStepKind.Link, source, target);
     }
 
-    public EdgeChange Affects(in EdgeStep step, Entity source, Entity target)
+    // A Throw relation refuses an edge whose live end would point at a dying one; a symmetric edge points both ways.
+    public EdgeRole? Forbidden(bool sourceLives, bool targetLives) =>
+        Policy != TargetPolicy.Throw ? null
+        : sourceLives && !targetLives ? EdgeRole.Target
+        : Symmetric && targetLives && !sourceLives ? EdgeRole.Source
+        : null;
+
+    public static EdgeChange Affects(in EdgeStep step, Entity source, Entity target)
     {
         var hit = step.Kind switch
         {
-            EdgeStepKind.Link or EdgeStepKind.Unlink or EdgeStepKind.Detach => (
-                step.Source == source && step.Target == target
-            ) || (Symmetric && step.Source == target && step.Target == source),
-            EdgeStepKind.UnlinkFrom => (step.Source == source && step.Target != target)
-                || (Symmetric && step.Source == target && step.Target != source),
-            _ => step.Target == target || (Symmetric && step.Target == source),
+            EdgeStepKind.Link or EdgeStepKind.Unlink or EdgeStepKind.Detach => step.Source == source
+                && step.Target == target,
+            EdgeStepKind.UnlinkFrom => step.Source == source && step.Target != target,
+            _ => step.Target == target && step.Source != source,
         };
         return !hit ? EdgeChange.Unchanged
             : step.Kind == EdgeStepKind.Link ? EdgeChange.Linked
             : EdgeChange.Unlinked;
     }
 
-    public int Ends(in EdgeStep step, Span<(Entity Entity, EdgeRole Role)> ends)
+    public static int Ends(in EdgeStep step, Span<(Entity Entity, EdgeRole Role)> ends)
     {
         var count = 0;
         if (step.Kind != EdgeStepKind.UnlinkTo)
-        {
             ends[count++] = (step.Source, EdgeRole.Source);
-            if (Symmetric)
-                ends[count++] = (step.Source, EdgeRole.Target);
-        }
-        if (step.Kind is not EdgeStepKind.UnlinkFrom && !step.Target.IsDefault)
-        {
+        if (step.Kind != EdgeStepKind.UnlinkFrom && !step.Target.IsDefault)
             ends[count++] = (step.Target, EdgeRole.Target);
-            if (Symmetric)
-                ends[count++] = (step.Target, EdgeRole.Source);
-        }
         return count;
     }
 }

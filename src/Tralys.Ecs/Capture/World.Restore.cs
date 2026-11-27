@@ -365,7 +365,15 @@ internal sealed class Restorer
                 continue;
             Stage(ops, values, k, payload);
             Patch(record.Type, ref RowBytes.At(payload, 0, ops.Size), source, edge);
-            store.ApplyRelate(world, source, target, ref RowBytes.At(payload, 0, ops.Size), Reason);
+            world.CheckRelatable(record.Type, source, target);
+            store.Apply(
+                world,
+                world
+                    .layout.Edges[record.Type]
+                    .Normalize(EdgeWrite.Relate, source, target, default),
+                ref RowBytes.At(payload, 0, ops.Size),
+                Reason
+            );
         }
     }
 

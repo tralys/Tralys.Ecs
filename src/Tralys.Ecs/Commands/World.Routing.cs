@@ -183,7 +183,7 @@ public sealed partial class World
             if (recorded.Type != type)
                 continue;
             var steps = rules.Normalize(
-                recorded.Kind,
+                CommandKinds.EdgeWriteOf(recorded.Kind),
                 recorded.Entity,
                 recorded.Other,
                 recorded.OldTarget
@@ -191,7 +191,7 @@ public sealed partial class World
             for (var i = steps.Count - 1; i >= 0; i--)
             {
                 if (
-                    rules.Affects(steps[i], source, target)
+                    EdgeRules.Affects(steps[i], source, target)
                     is not EdgeChange.Unchanged
                         and var change
                 )
@@ -235,11 +235,10 @@ public sealed partial class World
 
     bool EdgeWaits(in EdgeSteps steps, int type)
     {
-        var rules = layout.Edges[type];
         Span<(Entity Entity, EdgeRole Role)> ends = stackalloc (Entity, EdgeRole)[4];
         for (var i = 0; i < steps.Count; i++)
         {
-            var count = rules.Ends(steps[i], ends);
+            var count = EdgeRules.Ends(steps[i], ends);
             for (var e = 0; e < count; e++)
             {
                 if (
@@ -256,14 +255,41 @@ public sealed partial class World
     internal bool RowsWait(Entity owner, int type) =>
         Reserved(owner) || (waitingRows.Count > 0 && waitingRows.Contains((owner.Index, type)));
 
+    void RecordEdge(
+        in EdgeSteps steps,
+        int type,
+        CommandKind kind,
+        Entity entity,
+        Entity other,
+        Entity oldTarget = default
+    )
+    {
+        stage.Record(kind, entity, type, other: other, oldTarget: oldTarget);
+        NoteRecordedEdge(in steps, type);
+    }
+
+    void RecordEdge<R>(
+        in EdgeSteps steps,
+        int type,
+        CommandKind kind,
+        Entity entity,
+        Entity other,
+        in R payload,
+        Entity oldTarget = default
+    )
+        where R : struct
+    {
+        stage.RecordValue(kind, entity, payload, other, oldTarget);
+        NoteRecordedEdge(in steps, type);
+    }
+
     // Every end a waiting write reaches waits with it, so a later write to either end keeps call order.
     void NoteRecordedEdge(in EdgeSteps steps, int type)
     {
-        var rules = layout.Edges[type];
         Span<(Entity Entity, EdgeRole Role)> ends = stackalloc (Entity, EdgeRole)[4];
         for (var i = 0; i < steps.Count; i++)
         {
-            var count = rules.Ends(steps[i], ends);
+            var count = EdgeRules.Ends(steps[i], ends);
             for (var e = 0; e < count; e++)
             {
                 var (entity, role) = ends[e];

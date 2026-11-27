@@ -1570,6 +1570,8 @@ public sealed partial class World
                     stale++;
                 DropRecordedValue(in record);
             }
+            else if (record.Kind == CommandKind.Retarget && !allocator.IsCurrent(record.OldTarget))
+                RetargetOffReleased(in record);
             else
                 ApplyRecorded(in record);
             if (live)
@@ -1619,16 +1621,48 @@ public sealed partial class World
             }
             if (record.Kind != CommandKind.Retarget)
                 return false;
-            store.Unrelate(this, record.Entity, record.OldTarget, default);
+            Unlink(store, in record);
             return true;
         }
         if (record.Kind == CommandKind.Retarget)
-            store.Unrelate(this, record.Entity, record.OldTarget, default);
+            Unlink(store, in record);
         else if (store.Policy != TargetPolicy.DestroySource)
             return false;
         if (store.Policy == TargetPolicy.DestroySource)
             DestroyRecorded(record.Entity, LifecycleReason.Cascade);
         return true;
+    }
+
+    void Unlink(RelationStore store, in CommandRecord record) =>
+        store.Apply(
+            this,
+            layout
+                .Edges[record.Type]
+                .Normalize(EdgeWrite.Unrelate, record.Entity, record.OldTarget, default),
+            ref Unsafe.NullRef<byte>(),
+            default
+        );
+
+    // An edge recorded off a target released since lands where the retarget pointed, carrying the payload it had when recorded.
+    void RetargetOffReleased(in CommandRecord record)
+    {
+        if (record.Payload < 0)
+            commandFailures.Add(
+                new InvalidOperationException(
+                    $"{record.Entity} has no {registry[record.Type].Name} edge to {record.OldTarget} to retarget."
+                )
+            );
+        else if (layout.OwnsBuffers[record.Type])
+        {
+            commandFailures.Add(
+                new InvalidOperationException(
+                    $"{record.Entity}'s {registry[record.Type].Name} edge to {record.OldTarget} was released, and the buffers its payload held with it, so it cannot move to {record.Other}."
+                )
+            );
+            DropRecordedValue(in record);
+        }
+        else
+            ApplyRecorded(record with { Kind = CommandKind.Relate, OldTarget = default });
     }
 
     void DestroyRecorded(Entity entity, LifecycleReason reason)
@@ -1667,23 +1701,35 @@ public sealed partial class World
             );
     }
 
+    EdgeSteps StepsOf(in CommandRecord record) =>
+        layout
+            .Edges[record.Type]
+            .Normalize(
+                CommandKinds.EdgeWriteOf(record.Kind),
+                record.Entity,
+                record.Other,
+                record.OldTarget
+            );
+
     void ApplySideRecord(in CommandRecord record)
     {
         switch (record.Kind)
         {
             case CommandKind.Relate:
+                CheckRelatable(record.Type, record.Entity, record.Other);
                 RelationsOf(record.Type)
-                    .ApplyRelate(
+                    .Apply(
                         this,
-                        record.Entity,
-                        record.Other,
+                        StepsOf(in record),
                         ref buffersById[record.Buffer].Payload(record.Type).RowRef(record.Payload),
                         default
                     );
                 break;
             case CommandKind.Unrelate:
-                relations[layout.RelationSlot[record.Type]]
-                    ?.Unrelate(this, record.Entity, record.Other, default);
+            case CommandKind.ClearTargets:
+            case CommandKind.ClearSources:
+                RelationsOf(record.Type)
+                    .Apply(this, StepsOf(in record), ref Unsafe.NullRef<byte>(), default);
                 break;
             case CommandKind.SetParent:
                 Reparent(record.Entity, record.Other, record.Payload, default);
@@ -1695,24 +1741,9 @@ public sealed partial class World
                 ApplyCancel(record.Entity, ref allocator.Slots[record.Entity.Index]);
                 break;
             case CommandKind.Retarget:
+                CheckRelatable(record.Type, record.Entity, record.Other);
                 RelationsOf(record.Type)
-                    .ApplyRetarget(
-                        this,
-                        record.Entity,
-                        record.OldTarget,
-                        record.Other,
-                        ref record.Payload >= 0
-                            ? ref buffersById[record.Buffer]
-                                .Payload(record.Type)
-                                .RowRef(record.Payload)
-                            : ref Unsafe.NullRef<byte>()
-                    );
-                break;
-            case CommandKind.ClearTargets:
-                RelationsOf(record.Type).ClearFrom(this, record.Entity, default);
-                break;
-            case CommandKind.ClearSources:
-                RelationsOf(record.Type).ClearTo(this, record.Entity, default);
+                    .Retarget(this, StepsOf(in record), record.Entity, record.OldTarget);
                 break;
             case CommandKind.UpsertRow:
                 RowsOf(record.Type)

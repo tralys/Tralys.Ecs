@@ -71,6 +71,17 @@ internal static class CommandKinds
             or CommandKind.UpsertRow
             or CommandKind.RemoveRow => false,
         };
+
+    public static EdgeWrite EdgeWriteOf(CommandKind kind) =>
+        kind switch
+        {
+            CommandKind.Relate => EdgeWrite.Relate,
+            CommandKind.Unrelate => EdgeWrite.Unrelate,
+            CommandKind.Retarget => EdgeWrite.Retarget,
+            CommandKind.ClearTargets => EdgeWrite.ClearTargets,
+            CommandKind.ClearSources => EdgeWrite.ClearSources,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not an edge write."),
+        };
 #pragma warning restore CS8524
 }
 
