@@ -174,7 +174,7 @@ internal sealed class Restorer
         var path = new List<int>();
         foreach (var record in image.Relations)
         {
-            if (registry[record.Type].OnTargetDestroyed != TargetPolicy.Throw)
+            if (registry.Layout.Edges[record.Type].Policy != TargetPolicy.Throw)
                 continue;
             for (var k = 0; k < record.Sources.Length; k++)
             {

@@ -120,6 +120,7 @@ public readonly ref struct Rows<TKey, TRow>
         world.CheckWritable();
         world.Slot(entity);
         var type = world.registry.IndexOf<TRow>();
+        RowRules<TKey>.CheckAdded(world.registry[type], key);
         if (world.RecordsRow<TKey, TRow>(entity, type, key, adds: true))
         {
             added = !world.WaitingRow(entity, type, key, out TRow current);
@@ -142,6 +143,7 @@ public readonly ref struct Rows<TKey, TRow>
         world.CheckWritable();
         world.Slot(entity);
         var type = world.registry.IndexOf<TRow>();
+        RowRules<TKey>.CheckAdded(world.registry[type], row.RowKey);
         if (world.RecordsRow<TKey, TRow>(entity, type, row.RowKey, adds: true))
         {
             world.RecordRow(entity, type, CommandKind.UpsertRow, row);
@@ -157,8 +159,8 @@ public readonly ref struct Rows<TKey, TRow>
             );
     }
 
-    /// <summary>Removes the row keyed <paramref name="key"/>; false when there is none. Inside a query walk the removal waits until the walk
-    /// closes, and on an entity created by an observer until the next playback; it then returns whether reads see the row now.</summary>
+    /// <summary>Removes the row keyed <paramref name="key"/>; false when there is none, counting the row writes that wait. Inside a query
+    /// walk the removal waits until the walk closes, and on an entity created by an observer until the next playback.</summary>
     /// <exception cref="InvalidOperationException">An edit of one of the entity's rows of this type is open.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
     public bool Remove(
@@ -174,10 +176,11 @@ public readonly ref struct Rows<TKey, TRow>
         var type = world.registry.IndexOf<TRow>();
         if (world.RecordsRow<TKey, TRow>(entity, type, key, adds: false))
         {
+            var present = world.WaitingRow(entity, type, key, out TRow _);
             var keyed = default(TRow);
             keyed.RowKey = key;
             world.RecordRow(entity, type, CommandKind.RemoveRow, keyed);
-            return Contains(key);
+            return present;
         }
         var store = world.FindRows<TKey, TRow>();
         if (
@@ -585,10 +588,8 @@ public sealed partial class World
         var store = FindRows<TKey, TRow>();
         if (store is not null)
             return store.ListOwners(key);
-        if ((registry.Get<TRow>().Traits & ComponentTraits.ReverseKeyIndex) == 0)
-            throw new InvalidOperationException(
-                $"{typeof(TRow).Name} has no reverse key index; declare it [Rows(ReverseKeyIndex = true)]."
-            );
+        if (!RowRules<TKey>.HasReverseIndex(registry.Get<TRow>()))
+            throw RowRules<TKey>.NoReverseIndex(registry.Get<TRow>());
         return default;
     }
 }

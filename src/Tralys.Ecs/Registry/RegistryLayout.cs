@@ -31,6 +31,7 @@ internal sealed class RegistryLayout
     public readonly bool[] PropagatesToSources;
     public readonly bool[] OwnsBuffers;
     public readonly int[] RelationSlot;
+    public readonly EdgeRules[] Edges;
     public readonly int RelationCount;
     public readonly int[] RowSlot;
     public readonly int RowCount;
@@ -55,6 +56,7 @@ internal sealed class RegistryLayout
         PropagatesToSources = new bool[count];
         OwnsBuffers = new bool[count];
         RelationSlot = new int[count];
+        Edges = new EdgeRules[count];
         RowSlot = new int[count];
         Array.Fill(SparseSlot, -1);
         Array.Fill(SparseTagSlot, -1);
@@ -75,6 +77,7 @@ internal sealed class RegistryLayout
             {
                 case DescriptorKind.Relation:
                     RelationSlot[index] = RelationCount++;
+                    Edges[index] = EdgeRules.Of(descriptor);
                     continue;
                 case DescriptorKind.Rows:
                     RowSlot[index] = RowCount++;

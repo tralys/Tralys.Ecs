@@ -262,20 +262,42 @@ public sealed partial class World
         return true;
     }
 
-    // Both routes: an entity pending itself is spared, one pending only through an ancestor leaves it.
+    enum CancelKind : byte
+    {
+        None,
+        Spare,
+        Unparent,
+    }
+
+    // Both routes: an entity pending itself is spared, one pending only through an ancestor leaves it, and any other cancel does nothing.
+    CancelKind CancelOf(Entity entity, bool asRecorded)
+    {
+        ref readonly var slot = ref allocator.Slots[entity.Index];
+        if (asRecorded)
+            return overlay.Marked(entity.Index, PendingOverlay.Destroying, OwnsDestroy(slot))
+                    ? CancelKind.Spare
+                : AwayAsRecorded(entity, dying: true, detached: false) ? CancelKind.Unparent
+                : CancelKind.None;
+        return OwnsDestroy(slot) ? CancelKind.Spare
+            : slot.State == LifecycleState.Alive && UnderPendingDestroy(entity)
+                ? CancelKind.Unparent
+            : CancelKind.None;
+    }
+
     bool ApplyCancel(Entity entity, ref EntitySlot slot)
     {
-        if (!OwnsDestroy(slot))
+        switch (CancelOf(entity, asRecorded: false))
         {
-            if (slot.State != LifecycleState.Alive || !UnderPendingDestroy(entity))
-                return false;
-            Reparent(entity, default, -1, default);
-            return true;
+            case CancelKind.Unparent:
+                Reparent(entity, default, -1, default);
+                return true;
+            case CancelKind.Spare:
+                if (!UnderPendingDestroy(entity) && RevivalFault(entity) is { } fault)
+                    throw fault;
+                Spare(entity, ref slot);
+                return true;
         }
-        if (!UnderPendingDestroy(entity) && RevivalFault(entity) is { } fault)
-            throw fault;
-        Spare(entity, ref slot);
-        return true;
+        return false;
     }
 
     internal void Spare(Entity entity, ref EntitySlot slot)

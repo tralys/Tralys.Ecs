@@ -5,9 +5,9 @@ namespace Tralys.Ecs;
 internal abstract class RelationStore(int type, ComponentDescriptor descriptor)
 {
     public readonly int Type = type;
-    public readonly bool Exclusive = (descriptor.RelationTraits & RelationTraits.Exclusive) != 0;
-    public readonly bool Symmetric = (descriptor.RelationTraits & RelationTraits.Symmetric) != 0;
-    public readonly TargetPolicy Policy = descriptor.OnTargetDestroyed;
+    public readonly EdgeRules Rules = EdgeRules.Of(descriptor);
+
+    public TargetPolicy Policy => Rules.Policy;
 
     public abstract ReadOnlySpan<Entity> SourcesOf(Entity target);
 
@@ -45,8 +45,11 @@ internal abstract class RelationStore(int type, ComponentDescriptor descriptor)
         World world,
         Entity source,
         Entity oldTarget,
-        Entity newTarget
+        Entity newTarget,
+        ref byte payload
     );
+
+    public abstract void Apply(World world, in EdgeSteps steps, LifecycleReason reason);
 
     public abstract void RaiseSources(Entity target, ulong version);
 
@@ -248,14 +251,52 @@ internal sealed class RelationStore<R> : RelationStore
     )
     {
         world.CheckRelatable(Type, source, target);
-        Join(world, source, target, payload, reason);
+        Apply(world, Rules.Normalize(CommandKind.Relate, source, target, default), payload, reason);
     }
 
-    void Join(World world, Entity source, Entity target, in R payload, LifecycleReason reason)
+    public override void Apply(World world, in EdgeSteps steps, LifecycleReason reason) =>
+        Apply(world, steps, default, reason);
+
+    void Apply(World world, in EdgeSteps steps, in R payload, LifecycleReason reason)
     {
-        Link(world, source, target, payload, reason);
-        if (Symmetric && source != target)
-            Link(world, target, source, payload, reason);
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            switch (step.Kind)
+            {
+                case EdgeStepKind.Link:
+                    Link(world, step.Source, step.Target, payload, reason);
+                    if (Rules.Symmetric && step.Source != step.Target)
+                        Link(world, step.Target, step.Source, payload, reason);
+                    break;
+                case EdgeStepKind.Unlink:
+                    Unrelate(world, step.Source, step.Target, reason);
+                    break;
+                case EdgeStepKind.Detach:
+                    Unlink(world, step.Source, step.Target, reason, release: false);
+                    if (Rules.Symmetric && step.Source != step.Target)
+                        Unlink(world, step.Target, step.Source, reason, release: false);
+                    break;
+                case EdgeStepKind.UnlinkFrom:
+                    UnlinkFrom(world, step.Source, step.Target, reason);
+                    break;
+                case EdgeStepKind.UnlinkTo:
+                    while (SourcesOf(step.Target) is { IsEmpty: false } list)
+                        Unrelate(world, list[0], step.Target, reason);
+                    break;
+            }
+        }
+    }
+
+    void UnlinkFrom(World world, Entity source, Entity kept, LifecycleReason reason)
+    {
+        for (var list = EdgesOf(source); !list.IsEmpty; list = EdgesOf(source))
+        {
+            var at = list[0].Target == kept ? 1 : 0;
+            if (at == list.Length)
+                return;
+            Unrelate(world, source, list[at].Target, reason);
+        }
     }
 
     void Link(World world, Entity source, Entity target, in R payload, LifecycleReason reason)
@@ -270,12 +311,6 @@ internal sealed class RelationStore<R> : RelationStore
             stored = payload;
             WriteScope.Release(ref slot, 0, in before);
             return;
-        }
-        if (Exclusive)
-        {
-            var current = EdgesOf(source);
-            if (!current.IsEmpty)
-                Unrelate(world, source, current[0].Target, default);
         }
         ref var from = ref Ensure(ref sources, sourceMap, ref sourceCount, freeSources, source);
         Versions.Max(ref from.RelatedVersion, world.version);
@@ -305,25 +340,36 @@ internal sealed class RelationStore<R> : RelationStore
     public override bool Unrelate(World world, Entity source, Entity target, LifecycleReason reason)
     {
         var removed = Unlink(world, source, target, reason, release: true);
-        if (Symmetric && source != target)
+        if (Rules.Symmetric && source != target)
             removed |= Unlink(world, target, source, reason, release: true);
         return removed;
     }
 
+    // An edge recorded off a target released since lands where the retarget pointed, carrying the payload it had when recorded.
     public override void ApplyRetarget(
         World world,
         Entity source,
         Entity oldTarget,
-        Entity newTarget
+        Entity newTarget,
+        ref byte payload
     )
     {
         var at = IndexOf(source, oldTarget);
-        if (at < 0)
+        if (at >= 0)
+        {
+            var moving = EdgesOf(source)[at].Payload;
+            Retarget(world, source, oldTarget, newTarget, moving);
+            return;
+        }
+        if (world.Exists(oldTarget) || Unsafe.IsNullRef(ref payload))
             throw new InvalidOperationException(
                 $"{source} has no {descriptor.Name} edge to {oldTarget} to retarget."
             );
-        var payload = EdgesOf(source)[at].Payload;
-        Retarget(world, source, oldTarget, newTarget, payload);
+        if (world.layout.OwnsBuffers[Type])
+            throw new InvalidOperationException(
+                $"{source}'s {descriptor.Name} edge to {oldTarget} was released, and the buffers its payload held with it, so it cannot move to {newTarget}."
+            );
+        Relate(world, source, newTarget, Unsafe.As<byte, R>(ref payload));
     }
 
     public void Retarget(
@@ -335,10 +381,12 @@ internal sealed class RelationStore<R> : RelationStore
     )
     {
         world.CheckRelatable(Type, source, newTarget);
-        Unlink(world, source, oldTarget, default, release: false);
-        if (Symmetric && source != oldTarget)
-            Unlink(world, oldTarget, source, default, release: false);
-        Join(world, source, newTarget, payload, default);
+        Apply(
+            world,
+            Rules.Normalize(CommandKind.Retarget, source, newTarget, oldTarget),
+            payload,
+            default
+        );
     }
 
     bool Unlink(World world, Entity source, Entity target, LifecycleReason reason, bool release)
@@ -369,17 +417,11 @@ internal sealed class RelationStore<R> : RelationStore
         return true;
     }
 
-    public override void ClearFrom(World world, Entity source, LifecycleReason reason)
-    {
-        while (EdgesOf(source) is { IsEmpty: false } list)
-            Unrelate(world, source, list[0].Target, reason);
-    }
+    public override void ClearFrom(World world, Entity source, LifecycleReason reason) =>
+        Apply(world, Rules.Normalize(CommandKind.ClearTargets, source, default, default), reason);
 
-    public override void ClearTo(World world, Entity target, LifecycleReason reason)
-    {
-        while (SourcesOf(target) is { IsEmpty: false } list)
-            Unrelate(world, list[0], target, reason);
-    }
+    public override void ClearTo(World world, Entity target, LifecycleReason reason) =>
+        Apply(world, Rules.Normalize(CommandKind.ClearSources, target, default, default), reason);
 
     public override void ReleaseEntity(World world, Entity entity, LifecycleReason reason)
     {

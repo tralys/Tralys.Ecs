@@ -234,13 +234,16 @@ public readonly ref struct Commands
         buffer.CheckLive(source);
         buffer.CheckLive(oldTarget);
         buffer.CheckLive(newTarget);
-        buffer.Record(
-            CommandKind.Retarget,
-            source,
-            buffer.world.registry.IndexOf<R>(),
-            other: newTarget,
-            oldTarget: oldTarget
-        );
+        if (buffer.world.TryGetRelation<R>(source, oldTarget, out var payload))
+            buffer.RecordValue(CommandKind.Retarget, source, payload, newTarget, oldTarget);
+        else
+            buffer.Record(
+                CommandKind.Retarget,
+                source,
+                buffer.world.registry.IndexOf<R>(),
+                other: newTarget,
+                oldTarget: oldTarget
+            );
     }
 
     /// <summary>Removes every <typeparamref name="R"/> edge from <paramref name="source"/>, at the next playback.</summary>
@@ -334,6 +337,7 @@ public readonly ref struct CommandRows<TKey, TRow>
     {
         buffer.At(file, line);
         buffer.CheckLive(entity);
+        RowRules<TKey>.CheckAdded(buffer.world.registry.Get<TRow>(), row.RowKey);
         buffer.RecordValue(CommandKind.UpsertRow, entity, row);
     }
 

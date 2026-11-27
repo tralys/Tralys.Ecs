@@ -53,12 +53,13 @@ public sealed partial class World
     {
         CheckWritable();
         var type = registry.IndexOf<R>();
-        if (RecordsEdge<R>(source, target, type, adds: true))
+        var steps = layout.Edges[type].Normalize(CommandKind.Relate, source, target, default);
+        if (RecordsEdge<R>(in steps, source, target, type, adds: true))
         {
             RelatableStore<R>(source, target);
             CheckRelatable(type, source, target, asRecorded: true);
             stage.RecordValue(CommandKind.Relate, source, payload, target);
-            NoteRecordedEdge(source, target, type);
+            NoteRecordedEdge(in steps, type);
             return;
         }
         RelatableStore<R>(source, target).Relate(this, source, target, payload);
@@ -90,17 +91,13 @@ public sealed partial class World
         bool targetLives
     )
     {
-        var descriptor = registry[type];
-        if (descriptor.OnTargetDestroyed != TargetPolicy.Throw)
+        var rules = layout.Edges[type];
+        if (rules.Policy != TargetPolicy.Throw)
             return null;
         if (sourceLives && !targetLives)
-            return DyingTarget(descriptor, target);
-        if (
-            (descriptor.RelationTraits & RelationTraits.Symmetric) != 0
-            && targetLives
-            && !sourceLives
-        )
-            return DyingTarget(descriptor, source);
+            return DyingTarget(registry[type], target);
+        if (rules.Symmetric && targetLives && !sourceLives)
+            return DyingTarget(registry[type], source);
         return null;
     }
 
@@ -131,8 +128,8 @@ public sealed partial class World
     }
 
     /// <summary>Removes the edge <paramref name="source"/> → <paramref name="target"/>, and its mirror for a symmetric relation; false
-    /// when there is none. Applies at once unless a query walk is open, either end was created by an observer, or either end has an edge
-    /// waiting; then it waits too, until the walk closes or the next playback, and returns whether reads see the edge now.</summary>
+    /// when there is none, counting the edge writes that wait. Applies at once unless a query walk is open, either end was created by an
+    /// observer, or either end has an edge waiting; then it waits too, until the walk closes or the next playback.</summary>
     [Effect(Effects.Mutates)]
     public bool Unrelate<R>(
         Entity source,
@@ -147,11 +144,13 @@ public sealed partial class World
         if (!allocator.IsCurrent(source) || !allocator.IsCurrent(target))
             return false;
         var type = registry.IndexOf<R>();
-        if (RecordsEdge<R>(source, target, type, adds: false))
+        var steps = layout.Edges[type].Normalize(CommandKind.Unrelate, source, target, default);
+        if (RecordsEdge<R>(in steps, source, target, type, adds: false))
         {
+            var related = RelatedAsRecorded<R>(source, target, type);
             stage.Record(CommandKind.Unrelate, source, type, other: target);
-            NoteRecordedEdge(source, target, type);
-            return HasRelation<R>(source, target);
+            NoteRecordedEdge(in steps, type);
+            return related;
         }
         return FindRelations<R>()?.Unrelate(this, source, target, default) == true;
     }
@@ -175,38 +174,27 @@ public sealed partial class World
         if (!allocator.IsCurrent(source) || !allocator.IsCurrent(oldTarget))
             throw NoEdge<R>(source, oldTarget);
         var type = registry.IndexOf<R>();
-        var waits = EdgeWaits(source, oldTarget, type) || TargetWaits(newTarget, type);
-        if (
-            !(
-                waits
-                    ? RelatedAsRecorded<R>(source, oldTarget, type)
-                    : HasRelation<R>(source, oldTarget)
-            )
-        )
+        if (!RelatedAsRecorded<R>(source, oldTarget, type))
             throw NoEdge<R>(source, oldTarget);
-        if (waits || RecordsEdge(source, oldTarget, type))
+        var steps = layout
+            .Edges[type]
+            .Normalize(CommandKind.Retarget, source, newTarget, oldTarget);
+        var store = RelatableStore<R>(source, newTarget);
+        if (RecordsEdge(in steps, type))
         {
-            RelatableStore<R>(source, newTarget);
             CheckRelatable(type, source, newTarget, asRecorded: true);
-            stage.Record(
+            stage.RecordValue(
                 CommandKind.Retarget,
                 source,
-                type,
-                other: newTarget,
-                oldTarget: oldTarget
+                PayloadAsRecorded<R>(source, oldTarget, type),
+                newTarget,
+                oldTarget
             );
-            NoteRecordedEdge(source, oldTarget, type);
-            NoteRecordedEdge(source, newTarget, type);
+            NoteRecordedEdge(in steps, type);
             return;
         }
-        if (
-            FindRelations<R>() is not { } store
-            || store.IndexOf(source, oldTarget) is not (var at and >= 0)
-        )
-            throw NoEdge<R>(source, oldTarget);
-        RelatableStore<R>(source, newTarget);
-        var payload = store.EdgesOf(source)[at].Payload;
-        store.Retarget(this, source, oldTarget, newTarget, payload);
+        var moving = store.EdgesOf(source)[store.IndexOf(source, oldTarget)].Payload;
+        store.Retarget(this, source, oldTarget, newTarget, moving);
         VerifyInvariants();
     }
 
@@ -272,10 +260,13 @@ public sealed partial class World
         if (!allocator.IsCurrent(source))
             return;
         var type = registry.IndexOf<R>();
-        if (RecordsEdge(source, default, type))
+        var steps = layout
+            .Edges[type]
+            .Normalize(CommandKind.ClearTargets, source, default, default);
+        if (RecordsEdge(in steps, type))
         {
             stage.Record(CommandKind.ClearTargets, source, type);
-            NoteRecordedEdge(source, default, type);
+            NoteRecordedEdge(in steps, type);
             return;
         }
         FindRelations<R>()?.ClearFrom(this, source, default);
@@ -295,10 +286,13 @@ public sealed partial class World
         if (!allocator.IsCurrent(target))
             return;
         var type = registry.IndexOf<R>();
-        if (RecordsEdge(default, target, type))
+        var steps = layout
+            .Edges[type]
+            .Normalize(CommandKind.ClearSources, target, default, default);
+        if (RecordsEdge(in steps, type))
         {
             stage.Record(CommandKind.ClearSources, target, type);
-            NoteRecordedSources(target, type);
+            NoteRecordedEdge(in steps, type);
             return;
         }
         FindRelations<R>()?.ClearTo(this, target, default);
@@ -311,10 +305,7 @@ public sealed partial class World
     {
         for (var type = 0; type < registry.IndexBound; type++)
         {
-            if (
-                layout.RelationSlot[type] >= 0
-                && registry[type].OnTargetDestroyed == TargetPolicy.Throw
-            )
+            if (layout.RelationSlot[type] >= 0 && layout.Edges[type].Policy == TargetPolicy.Throw)
                 return true;
         }
         return false;

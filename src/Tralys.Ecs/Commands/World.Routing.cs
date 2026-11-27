@@ -37,13 +37,13 @@ public sealed partial class World
 
     bool RecordsLifecycle(in EntitySlot slot) => Holds(byDelivery: false) || Waits(slot);
 
-    bool RecordsEdge(Entity source, Entity target, int type) =>
-        EdgeWaits(source, target, type) || Holds(byDelivery: false);
+    bool RecordsEdge(in EdgeSteps steps, int type) =>
+        EdgeWaits(in steps, type) || Holds(byDelivery: false);
 
     // Held, a write records only when it adds or removes the edge; a payload change of an existing one lands at once.
-    bool RecordsEdge<R>(Entity source, Entity target, int type, bool adds)
+    bool RecordsEdge<R>(in EdgeSteps steps, Entity source, Entity target, int type, bool adds)
         where R : struct, IRelation =>
-        EdgeWaits(source, target, type)
+        EdgeWaits(in steps, type)
         || (Holds(byDelivery: false) && HasRelation<R>(source, target) != adds);
 
     internal bool RecordsRow(Entity owner, int type, bool reshapes) =>
@@ -62,37 +62,54 @@ public sealed partial class World
         && store.BlockOf(owner) is { } block
         && store.Find(block, key) >= 0;
 
-    // The latest waiting write that names the edge decides; without one, storage does.
+    // The latest waiting write whose steps reach the edge decides; without one, storage does.
     bool RelatedAsRecorded<R>(Entity source, Entity target, int type)
-        where R : struct, IRelation
-    {
-        var symmetric = (registry[type].RelationTraits & RelationTraits.Symmetric) != 0;
-        bool Names(Entity from, Entity to) =>
-            (from == source && to == target) || (symmetric && from == target && to == source);
-        bool Ends(Entity end, Entity one, Entity other) =>
-            end == one || (symmetric && end == other);
-        for (var i = stage.count - 1; i >= 0; i--)
+        where R : struct, IRelation =>
+        LatestEdgeWrite(source, target, type, out _) switch
         {
-            ref readonly var record = ref stage.records[i];
-            if (record.Type != type)
+            EdgeChange.Linked => true,
+            EdgeChange.Unlinked => false,
+            _ => HasRelation<R>(source, target),
+        };
+
+    EdgeChange LatestEdgeWrite(Entity source, Entity target, int type, out int record)
+    {
+        var rules = layout.Edges[type];
+        for (record = stage.count - 1; record >= 0; record--)
+        {
+            ref readonly var recorded = ref stage.records[record];
+            if (recorded.Type != type)
                 continue;
-            switch (record.Kind)
+            var steps = rules.Normalize(
+                recorded.Kind,
+                recorded.Entity,
+                recorded.Other,
+                recorded.OldTarget
+            );
+            for (var i = steps.Count - 1; i >= 0; i--)
             {
-                case CommandKind.Relate when Names(record.Entity, record.Other):
-                    return true;
-                case CommandKind.Unrelate when Names(record.Entity, record.Other):
-                    return false;
-                case CommandKind.Retarget when Names(record.Entity, record.Other):
-                    return true;
-                case CommandKind.Retarget when Names(record.Entity, record.OldTarget):
-                    return false;
-                case CommandKind.ClearTargets when Ends(record.Entity, source, target):
-                    return false;
-                case CommandKind.ClearSources when Ends(record.Entity, target, source):
-                    return false;
+                if (
+                    rules.Affects(steps[i], source, target)
+                    is not EdgeChange.Unchanged
+                        and var change
+                )
+                    return change;
             }
         }
-        return HasRelation<R>(source, target);
+        return EdgeChange.Unchanged;
+    }
+
+    R PayloadAsRecorded<R>(Entity source, Entity target, int type)
+        where R : struct, IRelation
+    {
+        if (
+            LatestEdgeWrite(source, target, type, out var record) == EdgeChange.Linked
+            && stage.records[record].Payload >= 0
+        )
+            return stage.PayloadOf<R>(record);
+        return FindRelations<R>() is { } store && store.IndexOf(source, target) is var at and >= 0
+            ? store.EdgesOf(source)[at].Payload
+            : default;
     }
 
     bool Reserved(Entity entity) =>
@@ -114,31 +131,46 @@ public sealed partial class World
             || (recordedTargets.Count > 0 && recordedTargets.Contains((target.Index, type)))
         );
 
-    bool EdgeWaits(Entity source, Entity target, int type) =>
-        SourceWaits(source, type) || TargetWaits(target, type);
+    bool EdgeWaits(in EdgeSteps steps, int type)
+    {
+        var rules = layout.Edges[type];
+        Span<(Entity Entity, EdgeRole Role)> ends = stackalloc (Entity, EdgeRole)[4];
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var count = rules.Ends(steps[i], ends);
+            for (var e = 0; e < count; e++)
+            {
+                if (
+                    ends[e].Role == EdgeRole.Source
+                        ? SourceWaits(ends[e].Entity, type)
+                        : TargetWaits(ends[e].Entity, type)
+                )
+                    return true;
+            }
+        }
+        return false;
+    }
 
     internal bool RowsWait(Entity owner, int type) =>
         Reserved(owner) || (waitingRows.Count > 0 && waitingRows.Contains((owner.Index, type)));
 
-    void NoteRecordedEdge(Entity source, Entity target, int type)
+    // Every end a waiting write reaches waits with it, so a later write to either end keeps call order.
+    void NoteRecordedEdge(in EdgeSteps steps, int type)
     {
-        recordedSources.Add((source.Index, type));
-        if (!target.IsDefault)
+        var rules = layout.Edges[type];
+        Span<(Entity Entity, EdgeRole Role)> ends = stackalloc (Entity, EdgeRole)[4];
+        for (var i = 0; i < steps.Count; i++)
         {
-            recordedTargets.Add((target.Index, type));
-            if ((registry[type].RelationTraits & RelationTraits.Symmetric) != 0)
+            var count = rules.Ends(steps[i], ends);
+            for (var e = 0; e < count; e++)
             {
-                recordedSources.Add((target.Index, type));
-                recordedTargets.Add((source.Index, type));
+                var (entity, role) = ends[e];
+                (role == EdgeRole.Source ? recordedSources : recordedTargets).Add(
+                    (entity.Index, type)
+                );
+                MarkPending(ref allocator.Slots[entity.Index]);
             }
         }
-        MarkPending(ref allocator.Slots[source.Index]);
-    }
-
-    void NoteRecordedSources(Entity target, int type)
-    {
-        recordedTargets.Add((target.Index, type));
-        MarkPending(ref allocator.Slots[target.Index]);
     }
 
     void Stage(
@@ -174,19 +206,16 @@ public sealed partial class World
         MarkPending(ref slot);
     }
 
-    // Spares what reads see dying: its own destroy, or an ancestor's, which leaves the entity rescued.
+    // Spares what reads see dying: its own destroy, or an ancestor's, which leaves the entity rescued; anything else is not recorded.
     bool StageCancel(Entity entity)
     {
-        var own = overlay.Marked(
-            entity.Index,
-            PendingOverlay.Destroying,
-            OwnsDestroy(allocator.Slots[entity.Index])
-        );
-        var rescues = !own && AwayAsRecorded(entity, dying: true, detached: false);
+        var cancel = CancelOf(entity, asRecorded: true);
+        if (cancel == CancelKind.None)
+            return false;
         Stage(CommandKind.CancelDestroy, entity);
-        if (rescues)
+        if (cancel == CancelKind.Unparent)
             recordedParents[entity.Index] = default;
-        return own || rescues;
+        return true;
     }
 
     internal void NoteRecordedParent(Entity child, Entity parent) =>
@@ -211,6 +240,7 @@ public sealed partial class World
     {
         var payload = stage.RecordValue(kind, owner, row);
         waitingRows.Add((owner.Index, type));
+        MarkPending(ref allocator.Slots[owner.Index]);
         return payload;
     }
 

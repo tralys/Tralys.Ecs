@@ -139,18 +139,9 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         var descriptor = world.registry[type];
         tracked = descriptor.IsStamped;
         ownsBuffers = world.layout.OwnsBuffers[type];
-        presence = (descriptor.Traits & ComponentTraits.PresenceMask) != 0;
-        if (
-            presence
-            && (
-                RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()
-                || Unsafe.SizeOf<TKey>() is not (1 or 2 or 4 or 8)
-            )
-        )
-            throw new NotSupportedException(
-                $"{descriptor.Name}: a presence mask needs an integer or enum key."
-            );
-        if ((descriptor.Traits & ComponentTraits.ReverseKeyIndex) != 0)
+        presence = RowRules<TKey>.HasPresenceMask(descriptor);
+        RowRules<TKey>.CheckKeyType(descriptor);
+        if (RowRules<TKey>.HasReverseIndex(descriptor))
             owners = [];
     }
 
@@ -553,23 +544,9 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         }
     }
 
-    static ulong Bit(in TKey key) =>
-        TryBit(key, out var bit)
-            ? bit
-            : throw new InvalidOperationException($"Presence-mask key {key} is outside 0..63.");
+    static ulong Bit(in TKey key) => RowRules<TKey>.Bit(key);
 
-    static bool TryBit(in TKey key, out ulong bit)
-    {
-        long value = Unsafe.SizeOf<TKey>() switch
-        {
-            1 => Unsafe.As<TKey, byte>(ref Unsafe.AsRef(in key)),
-            2 => Unsafe.As<TKey, short>(ref Unsafe.AsRef(in key)),
-            4 => Unsafe.As<TKey, int>(ref Unsafe.AsRef(in key)),
-            _ => Unsafe.As<TKey, long>(ref Unsafe.AsRef(in key)),
-        };
-        bit = (ulong)value < 64 ? 1UL << (int)value : 0;
-        return bit != 0;
-    }
+    static bool TryBit(in TKey key, out ulong bit) => RowRules<TKey>.TryBit(key, out bit);
 
     void AddOwner(Dictionary<TKey, int> byKey, in TKey key, Entity entity)
     {
@@ -597,9 +574,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
     public EntityList ListOwners(in TKey key)
     {
         if (owners is null)
-            throw new InvalidOperationException(
-                $"{world.registry[Type].Name} has no reverse key index; declare it [Rows(ReverseKeyIndex = true)]."
-            );
+            throw RowRules<TKey>.NoReverseIndex(world.registry[Type]);
         return owners.TryGetValue(key, out var list) ? new EntityList(ownerLists, list) : default;
     }
 

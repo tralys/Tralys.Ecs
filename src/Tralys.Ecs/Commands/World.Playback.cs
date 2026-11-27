@@ -470,16 +470,16 @@ public sealed partial class World
         CheckWritable();
         var sides = false;
         for (var i = 0; i < stage.count; i++)
-            sides |= stage.records[i].Entity != entity && Side(stage.records[i].Kind);
+            sides |= stage.records[i].Entity != entity && AppliesAsSide(stage.records[i].Kind);
         var count = 0;
         for (var i = 0; i < stage.count; i++)
         {
             if (stage.records[i].Entity != entity)
                 continue;
-            // The full playback applies these in record order with every entity's reparents and edges, which a destroy is judged by.
+            // The full playback applies these in record order with every entity's reparents, edges and destroys, which a destroy is judged by.
             if (
-                Side(stage.records[i].Kind)
-                || (sides && stage.records[i].Kind == CommandKind.Destroy)
+                AppliesAsSide(stage.records[i].Kind)
+                && (stage.records[i].Kind != CommandKind.Destroy || sides)
             )
                 return;
             if (count == batchRecords.Length)
@@ -487,10 +487,11 @@ public sealed partial class World
             batchRecords[count++] = stage.records[i];
         }
         ApplyOutsidePlayback(batchRecords.AsSpan(0, count), entity, "batch");
-
-        static bool Side(CommandKind kind) =>
-            kind is >= CommandKind.Relate or CommandKind.CancelDestroy;
     }
+
+    // Applied after every fold of its batch, in record order, beside the edges, reparents and destroys it is judged with.
+    static bool AppliesAsSide(CommandKind kind) =>
+        kind is >= CommandKind.Relate or CommandKind.Destroy or CommandKind.CancelDestroy;
 
     // What the walk recorded applies as a playback applies it; its events wait for the next playback, and nothing is finalised.
     void ApplyWalk(Exception? fault)
@@ -699,10 +700,7 @@ public sealed partial class World
                 DropRecordedValue(in record);
                 continue;
             }
-            if (
-                record.Kind is CommandKind.Destroy or CommandKind.CancelDestroy
-                && !CreatedInBatch(record.Entity)
-            )
+            if (AppliesAsSide(record.Kind) && !CreatedInBatch(record.Entity))
             {
                 sideRecords.Add(r);
                 continue;
@@ -1571,10 +1569,7 @@ public sealed partial class World
             indexAt = IndexPositionOf(records, r);
             Replay(log, records, r);
             var live = allocator.IsCurrent(record.Entity);
-            if (
-                !live
-                || (record.Kind == CommandKind.Retarget && !allocator.IsCurrent(record.OldTarget))
-            )
+            if (!live)
             {
                 stale++;
                 DropRecordedValue(in record);
@@ -1589,9 +1584,22 @@ public sealed partial class World
                 ApplyRecorded(in record);
             if (live)
                 ClearPending(ref allocator.Slots[record.Entity.Index]);
+            if (
+                record.Kind is >= CommandKind.Retarget or CommandKind.Relate or CommandKind.Unrelate
+            )
+            {
+                ClearPendingIfCurrent(record.Other);
+                ClearPendingIfCurrent(record.OldTarget);
+            }
         }
         log?.EndReplay();
         indexAt = 0;
+    }
+
+    void ClearPendingIfCurrent(Entity entity)
+    {
+        if (!entity.IsDefault && allocator.IsCurrent(entity))
+            ClearPending(ref allocator.Slots[entity.Index]);
     }
 
     // A write onto a released entity gets that entity's policy, as if it had landed before the release.
@@ -1700,7 +1708,17 @@ public sealed partial class World
                 break;
             case CommandKind.Retarget:
                 RelationsOf(record.Type)
-                    .ApplyRetarget(this, record.Entity, record.OldTarget, record.Other);
+                    .ApplyRetarget(
+                        this,
+                        record.Entity,
+                        record.OldTarget,
+                        record.Other,
+                        ref record.Payload >= 0
+                            ? ref buffersById[record.Buffer]
+                                .Payload(record.Type)
+                                .RowRef(record.Payload)
+                            : ref Unsafe.NullRef<byte>()
+                    );
                 break;
             case CommandKind.ClearTargets:
                 RelationsOf(record.Type).ClearFrom(this, record.Entity, default);

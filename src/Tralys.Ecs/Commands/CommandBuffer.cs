@@ -207,12 +207,18 @@ internal sealed class CommandBuffer
             records[at].TrackedEdit = true;
     }
 
-    internal int RecordValue<T>(CommandKind kind, Entity entity, in T value, Entity other = default)
+    internal int RecordValue<T>(
+        CommandKind kind,
+        Entity entity,
+        in T value,
+        Entity other = default,
+        Entity oldTarget = default
+    )
         where T : struct
     {
         var type = world.registry.IndexOf<T>();
         var payload = Payloads<T>(type).Add(value);
-        Record(kind, entity, type, payload, other: other);
+        Record(kind, entity, type, payload, other: other, oldTarget: oldTarget);
         return payload;
     }
 
