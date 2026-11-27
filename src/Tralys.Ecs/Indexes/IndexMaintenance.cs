@@ -22,12 +22,16 @@ public sealed partial class World
     readonly List<IndexStore> contested = [];
     IndexEdit[] indexEdits = [];
     long indexClock;
-    long indexAt;
 
     internal long IndexTick() => ++indexClock;
 
-    // Playback pins the position of the record it applies, so a unique key goes to the write the immediate calls would have made last.
-    internal long NextIndexPosition() => indexAt != 0 ? indexAt : IndexTick();
+    // Playback applies a record at the position of its call, so an index orders it as the immediate call would have been.
+    internal ApplyScope ApplyingAt(long position) => new(this, context.ApplyAt(position));
+
+    internal readonly ref struct ApplyScope(World world, long previous)
+    {
+        public void Dispose() => world.context.ApplyAt(previous);
+    }
 
     internal UniqueIndex<TKey> UniqueIndexOf<TComponent, TKey>(int ordinal)
         where TComponent : struct, IComponent
@@ -109,15 +113,15 @@ public sealed partial class World
         for (var slot = first; slot < slotTypes.Length && slotTypes[slot] == type; slot++)
         {
             if (
-                (indexStores[slot] is not { } store || store.KeyChanged(ref before, ref after))
+                KeyMoved(slot, ref before, ref after)
                 && StoreFor(slot, type, entity) is { } refreshed
             )
             {
                 indexRefreshes++;
                 if (written)
-                    refreshed.Refresh(entity, ref after);
+                    refreshed.Refresh(entity, ref after, context.ApplyingAt);
                 else
-                    refreshed.Refresh(entity);
+                    refreshed.Refresh(entity, context.ApplyingAt);
             }
         }
     }
@@ -131,11 +135,15 @@ public sealed partial class World
             slot++
         )
         {
-            if (indexStores[slot] is not { } store || store.KeyChanged(ref before, ref after))
+            if (KeyMoved(slot, ref before, ref after))
                 return true;
         }
         return false;
     }
+
+    // A slot with no store yet has nothing to compare, so any write may move its key.
+    bool KeyMoved(int slot, ref byte before, ref byte after) =>
+        indexStores[slot] is not { } store || store.KeyChanged(ref before, ref after);
 
     void RefreshSlots(Entity entity, int type, int first)
     {
@@ -149,7 +157,7 @@ public sealed partial class World
         if (StoreFor(slot, type, entity) is not { } store)
             return;
         indexRefreshes++;
-        store.Refresh(entity);
+        store.Refresh(entity, context.ApplyingAt);
     }
 
     IndexStore? StoreFor(int slot, int type, Entity entity)
@@ -351,7 +359,7 @@ public sealed partial class World
     {
         foreach (ref readonly var edit in edits)
         {
-            indexAt = edit.Position;
+            using var at = ApplyingAt(edit.Position);
             if (edit.Type < 0)
                 RefreshAllIndexes(edit.Entity);
             else

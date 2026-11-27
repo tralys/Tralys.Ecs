@@ -28,17 +28,19 @@ public readonly ref struct MultiIndex<TKey>
     public MultiIndex<TKey> IncludeDetached() => new(store, true);
 }
 
-internal sealed class MultiStore<TKey> : IndexStore
+internal sealed class MultiStore<TKey> : KeyedIndexStore<TKey, MultiStore<TKey>.Entry>
     where TKey : notnull
 {
-    struct Entry
+    internal struct Entry : IKeyedEntry<TKey>
     {
         public TKey Key;
         public bool Detached;
         public int Position;
-    }
 
-    static readonly EqualityComparer<TKey> Keys = EqualityComparer<TKey>.Default;
+        readonly TKey IKeyedEntry<TKey>.Key => Key;
+
+        readonly bool IKeyedEntry<TKey>.Detached => Detached;
+    }
 
     // Both lanes live as long as the key does, so a list over both sees a holder joining either.
     struct Lanes
@@ -47,13 +49,11 @@ internal sealed class MultiStore<TKey> : IndexStore
         public int Detached;
     }
 
-    readonly KeyReader<TKey> reader;
     readonly Dictionary<TKey, Lanes> lanes = [];
     readonly ListArena<Entity> lists = new();
-    readonly IndexEntries<Entry> entries = new();
 
     public MultiStore(World world, int type, IndexDeclaration declaration, KeyReader<TKey> reader)
-        : base(world, type, declaration) => this.reader = reader;
+        : base(world, type, declaration, reader) { }
 
     protected override IndexStore Blank() => new MultiStore<TKey>(world, Type, Declaration, reader);
 
@@ -70,65 +70,6 @@ internal sealed class MultiStore<TKey> : IndexStore
             ? new EntityList(lists, held.Live, includeDetached ? held.Detached : -1)
             : default;
 
-    public override void Refresh(Entity entity)
-    {
-        if (reader.TryRead(world, entity, out var key))
-            Refresh(entity, key);
-        else
-            Unkey(entity);
-    }
-
-    public override void Refresh(Entity entity, ref byte value)
-    {
-        if (reader.TryReadFrom(world, entity, ref value, out var key))
-            Refresh(entity, key);
-        else
-            Unkey(entity);
-    }
-
-    void Unkey(Entity entity)
-    {
-        var id = Own(entity);
-        if (id >= 0)
-            Drop(id);
-    }
-
-    void Refresh(Entity entity, TKey key)
-    {
-        var id = Own(entity);
-        var lane = world.IndexLane(entity);
-        if (lane < 0)
-        {
-            if (id >= 0)
-                Drop(id);
-            return;
-        }
-        var isDetached = lane == 1;
-        if (id >= 0)
-        {
-            ref readonly var entry = ref entries.Items[id];
-            if (entry.Detached == isDetached && Keys.Equals(entry.Key, key))
-                return;
-            Unlist(id);
-        }
-        else
-            id = entries.Add(entity);
-        ref var listed = ref entries.Items[id];
-        listed.Key = key;
-        listed.Detached = isDetached;
-        List(id);
-    }
-
-    public override bool KeyChanged(ref byte before, ref byte after) =>
-        reader.KeyChanged(ref before, ref after);
-
-    public override void Remove(Entity entity)
-    {
-        var id = entries.Slot(entity.Index);
-        if (id >= 0)
-            Drop(id);
-    }
-
     public override void Clear()
     {
         lanes.Clear();
@@ -136,20 +77,11 @@ internal sealed class MultiStore<TKey> : IndexStore
         entries.Clear();
     }
 
-    int Own(Entity entity)
-    {
-        var id = entries.Slot(entity.Index);
-        if (id >= 0 && entries.Owners[id] != entity)
-        {
-            Drop(id);
-            return -1;
-        }
-        return id;
-    }
-
-    void List(int id)
+    protected override void Link(int id, TKey key, bool detached, long position)
     {
         ref var entry = ref entries.Items[id];
+        entry.Key = key;
+        entry.Detached = detached;
         ref var held = ref CollectionsMarshal.GetValueRefOrAddDefault(
             lanes,
             entry.Key,
@@ -162,7 +94,7 @@ internal sealed class MultiStore<TKey> : IndexStore
         lists.Add(list, entries.Owners[id]);
     }
 
-    void Unlist(int id)
+    protected override void Unlink(int id)
     {
         ref readonly var entry = ref entries.Items[id];
         var held = lanes[entry.Key];
@@ -181,11 +113,5 @@ internal sealed class MultiStore<TKey> : IndexStore
             lists.Free(held.Detached);
             lanes.Remove(entry.Key);
         }
-    }
-
-    void Drop(int id)
-    {
-        Unlist(id);
-        entries.Free(id);
     }
 }

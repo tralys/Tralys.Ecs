@@ -70,9 +70,10 @@ internal abstract class IndexStore
         return copy;
     }
 
-    public abstract void Refresh(Entity entity);
+    // A position of 0 is a write now; playback passes the position of the call a record was made at.
+    public abstract void Refresh(Entity entity, long position);
 
-    public abstract void Refresh(Entity entity, ref byte value);
+    public abstract void Refresh(Entity entity, ref byte value, long position);
 
     public abstract bool KeyChanged(ref byte before, ref byte after);
 
@@ -83,6 +84,109 @@ internal abstract class IndexStore
     public virtual void TakeConflicts(List<IndexConflict> into) { }
 
     public virtual bool HasConflicts => false;
+}
+
+internal interface IKeyedEntry<TKey>
+{
+    TKey Key { get; }
+
+    bool Detached { get; }
+}
+
+// Every keyed index refreshes alike: an entity out of both lanes leaves, and one whose key or lane changed relinks at its position.
+internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
+    where TKey : notnull
+    where TEntry : struct, IKeyedEntry<TKey>
+{
+    protected static readonly EqualityComparer<TKey> Keys = EqualityComparer<TKey>.Default;
+
+    protected readonly KeyReader<TKey> reader;
+    protected readonly IndexEntries<TEntry> entries = new();
+
+    protected KeyedIndexStore(
+        World world,
+        int type,
+        IndexDeclaration declaration,
+        KeyReader<TKey> reader
+    )
+        : base(world, type, declaration) => this.reader = reader;
+
+    public sealed override void Refresh(Entity entity, long position)
+    {
+        if (reader.TryRead(world, entity, out var key))
+            Refresh(entity, key, position);
+        else
+            Unkey(entity);
+    }
+
+    public sealed override void Refresh(Entity entity, ref byte value, long position)
+    {
+        if (reader.TryReadFrom(world, entity, ref value, out var key))
+            Refresh(entity, key, position);
+        else
+            Unkey(entity);
+    }
+
+    void Unkey(Entity entity)
+    {
+        var id = Own(entity);
+        if (id >= 0)
+            Drop(id);
+    }
+
+    void Refresh(Entity entity, TKey key, long position)
+    {
+        var id = Own(entity);
+        var lane = world.IndexLane(entity);
+        if (lane < 0)
+        {
+            if (id >= 0)
+                Drop(id);
+            return;
+        }
+        var isDetached = lane == 1;
+        if (id >= 0)
+        {
+            ref var entry = ref entries.Items[id];
+            if (entry.Detached == isDetached && Keys.Equals(entry.Key, key))
+                return;
+            Unlink(id);
+        }
+        else
+            id = entries.Add(entity);
+        Link(id, key, isDetached, position != 0 ? position : world.IndexTick());
+    }
+
+    public sealed override bool KeyChanged(ref byte before, ref byte after) =>
+        reader.KeyChanged(ref before, ref after);
+
+    public sealed override void Remove(Entity entity)
+    {
+        var id = entries.Slot(entity.Index);
+        if (id >= 0)
+            Drop(id);
+    }
+
+    int Own(Entity entity)
+    {
+        var id = entries.Slot(entity.Index);
+        if (id >= 0 && entries.Owners[id] != entity)
+        {
+            Drop(id);
+            return -1;
+        }
+        return id;
+    }
+
+    protected void Drop(int id)
+    {
+        Unlink(id);
+        entries.Free(id);
+    }
+
+    protected abstract void Link(int id, TKey key, bool detached, long position);
+
+    protected abstract void Unlink(int id);
 }
 
 internal abstract class KeyReader<TKey>

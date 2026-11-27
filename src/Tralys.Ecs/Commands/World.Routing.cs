@@ -19,6 +19,7 @@ internal struct WriteContext
     int partitions;
     int batches;
     int batchEpoch;
+    long applyingAt;
     bool walkApplies;
     bool playing;
     bool planFrozen;
@@ -34,6 +35,16 @@ internal struct WriteContext
     public readonly bool BatchOpen => batches > 0;
 
     public readonly int BatchEpoch => batchEpoch;
+
+    // The position of the recorded call being applied; 0 outside playback, a write now.
+    public readonly long ApplyingAt => applyingAt;
+
+    public long ApplyAt(long position)
+    {
+        var previous = applyingAt;
+        applyingAt = position;
+        return previous;
+    }
 
     // A walk and a frozen plan hold every write that reshapes; observer delivery holds only component structure, creates and detaches.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -39,16 +39,20 @@ public readonly ref struct UniqueIndex<TKey>
     public UniqueIndex<TKey> IncludeDetached() => new(store, true);
 }
 
-internal sealed class UniqueStore<TKey> : IndexStore
+internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey>.Entry>
     where TKey : notnull
 {
-    struct Entry
+    internal struct Entry : IKeyedEntry<TKey>
     {
         public TKey Key;
         public bool Detached;
         public long Position;
         public int Prev;
         public int Next;
+
+        readonly TKey IKeyedEntry<TKey>.Key => Key;
+
+        readonly bool IKeyedEntry<TKey>.Detached => Detached;
     }
 
     struct Head
@@ -65,21 +69,16 @@ internal sealed class UniqueStore<TKey> : IndexStore
         public Entity Incoming;
     }
 
-    static readonly EqualityComparer<TKey> Keys = EqualityComparer<TKey>.Default;
-
-    readonly KeyReader<TKey> reader;
     readonly bool latestWins;
     readonly bool throws;
     readonly Dictionary<TKey, Head> live = [];
     Dictionary<TKey, Head>? detached;
-    readonly IndexEntries<Entry> entries = new();
     Conflict[] conflicts = [];
     int conflictCount;
 
     public UniqueStore(World world, int type, IndexDeclaration declaration, KeyReader<TKey> reader)
-        : base(world, type, declaration)
+        : base(world, type, declaration, reader)
     {
-        this.reader = reader;
         latestWins = declaration.OnConflict == ConflictPolicy.ReplaceExisting;
         throws = declaration.OnConflict == ConflictPolicy.Throw;
     }
@@ -109,65 +108,6 @@ internal sealed class UniqueStore<TKey> : IndexStore
         }
         entity = default;
         return false;
-    }
-
-    public override void Refresh(Entity entity)
-    {
-        if (reader.TryRead(world, entity, out var key))
-            Refresh(entity, key);
-        else
-            Unkey(entity);
-    }
-
-    public override void Refresh(Entity entity, ref byte value)
-    {
-        if (reader.TryReadFrom(world, entity, ref value, out var key))
-            Refresh(entity, key);
-        else
-            Unkey(entity);
-    }
-
-    void Unkey(Entity entity)
-    {
-        var id = Own(entity);
-        if (id >= 0)
-            Drop(id);
-    }
-
-    void Refresh(Entity entity, TKey key)
-    {
-        var id = Own(entity);
-        var lane = world.IndexLane(entity);
-        if (lane < 0)
-        {
-            if (id >= 0)
-                Drop(id);
-            return;
-        }
-        var isDetached = lane == 1;
-        if (id >= 0)
-        {
-            ref readonly var entry = ref entries.Items[id];
-            if (entry.Detached == isDetached && Keys.Equals(entry.Key, key))
-                return;
-            Unlink(id);
-        }
-        else
-            id = entries.Add(entity);
-        ref var linked = ref entries.Items[id];
-        linked.Key = key;
-        linked.Detached = isDetached;
-        Link(id);
-    }
-
-    public override bool KeyChanged(ref byte before, ref byte after) =>
-        reader.KeyChanged(ref before, ref after);
-
-    public override void Remove(Entity entity)
-    {
-        var id = entries.Slot(entity.Index);
-        if (id >= 0)
-            Drop(id);
     }
 
     public override void Clear()
@@ -205,26 +145,17 @@ internal sealed class UniqueStore<TKey> : IndexStore
         conflictCount = 0;
     }
 
-    int Own(Entity entity)
-    {
-        var id = entries.Slot(entity.Index);
-        if (id >= 0 && entries.Owners[id] != entity)
-        {
-            Drop(id);
-            return -1;
-        }
-        return id;
-    }
-
     Dictionary<TKey, Head> Lane(bool isDetached) => isDetached ? detached ??= [] : live;
 
     // A chain stays in write order, so its holder is the latest or earliest write whatever order a playback applied them in.
-    void Link(int id)
+    protected override void Link(int id, TKey key, bool detached, long position)
     {
         var items = entries.Items;
         ref var entry = ref items[id];
+        entry.Key = key;
+        entry.Detached = detached;
         entry.Next = -1;
-        entry.Position = world.NextIndexPosition();
+        entry.Position = position;
         var owner = entries.Owners[id];
         ref var head = ref CollectionsMarshal.GetValueRefOrAddDefault(
             Lane(entry.Detached),
@@ -264,7 +195,7 @@ internal sealed class UniqueStore<TKey> : IndexStore
             );
     }
 
-    void Unlink(int id)
+    protected override void Unlink(int id)
     {
         var items = entries.Items;
         ref readonly var entry = ref items[id];
@@ -285,12 +216,6 @@ internal sealed class UniqueStore<TKey> : IndexStore
             head.Last = entry.Prev;
         if (head.Holder == entries.Owners[id])
             head.Holder = entries.Owners[latestWins ? head.Last : head.First];
-    }
-
-    void Drop(int id)
-    {
-        Unlink(id);
-        entries.Free(id);
     }
 
     void Contest(in TKey key, bool isDetached, Entity incoming)

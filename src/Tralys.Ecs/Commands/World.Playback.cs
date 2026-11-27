@@ -397,7 +397,6 @@ public sealed partial class World
         }
         finally
         {
-            indexAt = 0;
             sideRecords.Clear();
             destroyedRoots.Clear();
             provisional.Clear();
@@ -427,7 +426,7 @@ public sealed partial class World
         foreach (var e in partitionCascades)
         {
             ref readonly var emission = ref emissions[e];
-            indexAt = IndexPositionOf(records, folds[emission.Fold].LaneRecord);
+            using var at = ApplyingAt(IndexPositionOf(records, folds[emission.Fold].LaneRecord));
             foreach (var child in hierarchy.ChildrenOf(folds[emission.Fold].Entity))
                 RefreshPartitions(child, emission.Reason);
         }
@@ -1556,7 +1555,7 @@ public sealed partial class World
         foreach (var r in sideRecords)
         {
             ref readonly var record = ref records[r];
-            indexAt = IndexPositionOf(records, r);
+            using var at = ApplyingAt(IndexPositionOf(records, r));
             Replay(log, records, r);
             var live = allocator.IsCurrent(record.Entity);
             if (!live)
@@ -1583,7 +1582,6 @@ public sealed partial class World
             }
         }
         log?.EndReplay();
-        indexAt = 0;
     }
 
     void ClearPendingIfCurrent(Entity entity)

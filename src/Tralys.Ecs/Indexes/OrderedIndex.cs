@@ -106,15 +106,19 @@ public ref struct DueEnumerator<TKey>
     public void Dispose() => snapshot.Dispose();
 }
 
-internal sealed class OrderedStore<TKey> : IndexStore
+internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TKey>.Entry>
     where TKey : notnull
 {
-    struct Entry
+    internal struct Entry : IKeyedEntry<TKey>
     {
         public TKey Key;
-        public ulong Sequence;
+        public long Sequence;
         public bool Detached;
         public int Position;
+
+        readonly TKey IKeyedEntry<TKey>.Key => Key;
+
+        readonly bool IKeyedEntry<TKey>.Detached => Detached;
     }
 
     sealed class Heap
@@ -138,17 +142,13 @@ internal sealed class OrderedStore<TKey> : IndexStore
         }
     }
 
-    static readonly EqualityComparer<TKey> Keys = EqualityComparer<TKey>.Default;
     static readonly Comparer<TKey> Order = Comparer<TKey>.Default;
 
-    readonly KeyReader<TKey> reader;
-    readonly IndexEntries<Entry> entries = new();
     readonly Heap live = new();
     readonly Heap detached = new();
-    ulong sequence;
 
     public OrderedStore(World world, int type, IndexDeclaration declaration, KeyReader<TKey> reader)
-        : base(world, type, declaration) => this.reader = reader;
+        : base(world, type, declaration, reader) { }
 
     protected override IndexStore Blank() =>
         new OrderedStore<TKey>(world, Type, Declaration, reader);
@@ -159,7 +159,6 @@ internal sealed class OrderedStore<TKey> : IndexStore
         entries.Load(source.entries);
         live.Load(source.live);
         detached.Load(source.detached);
-        sequence = source.sequence;
     }
 
     public int Count(bool includeDetached) => live.Count + (includeDetached ? detached.Count : 0);
@@ -233,89 +232,11 @@ internal sealed class OrderedStore<TKey> : IndexStore
         return count;
     }
 
-    public override void Refresh(Entity entity)
-    {
-        if (reader.TryRead(world, entity, out var key))
-            Refresh(entity, key);
-        else
-            Unkey(entity);
-    }
-
-    public override void Refresh(Entity entity, ref byte value)
-    {
-        if (reader.TryReadFrom(world, entity, ref value, out var key))
-            Refresh(entity, key);
-        else
-            Unkey(entity);
-    }
-
-    void Unkey(Entity entity)
-    {
-        var id = Own(entity);
-        if (id >= 0)
-            Drop(id);
-    }
-
-    void Refresh(Entity entity, TKey key)
-    {
-        var id = Own(entity);
-        var lane = world.IndexLane(entity);
-        if (lane < 0)
-        {
-            if (id >= 0)
-                Drop(id);
-            return;
-        }
-        var isDetached = lane == 1;
-        if (id >= 0)
-        {
-            ref readonly var entry = ref entries.Items[id];
-            if (entry.Detached == isDetached && Keys.Equals(entry.Key, key))
-                return;
-            Pull(id);
-        }
-        else
-            id = entries.Add(entity);
-        ref var pushed = ref entries.Items[id];
-        pushed.Key = key;
-        pushed.Detached = isDetached;
-        pushed.Sequence = ++sequence;
-        Push(id);
-    }
-
-    public override bool KeyChanged(ref byte before, ref byte after) =>
-        reader.KeyChanged(ref before, ref after);
-
-    public override void Remove(Entity entity)
-    {
-        var id = entries.Slot(entity.Index);
-        if (id >= 0)
-            Drop(id);
-    }
-
     public override void Clear()
     {
         live.Count = 0;
         detached.Count = 0;
         entries.Clear();
-        sequence = 0;
-    }
-
-    int Own(Entity entity)
-    {
-        var id = entries.Slot(entity.Index);
-        if (id >= 0 && entries.Owners[id] != entity)
-        {
-            Drop(id);
-            return -1;
-        }
-        return id;
-    }
-
-    void Drop(int id)
-    {
-        Pull(id);
-        entries.Free(id);
     }
 
     Heap HeapOf(int id) => entries.Items[id].Detached ? detached : live;
@@ -327,15 +248,20 @@ internal sealed class OrderedStore<TKey> : IndexStore
         return order < 0 || (order == 0 && items[a].Sequence < items[b].Sequence);
     }
 
-    void Push(int id)
+    // Equal keys come due in write order, the order of the calls that wrote them.
+    protected override void Link(int id, TKey key, bool detached, long position)
     {
+        ref var pushed = ref entries.Items[id];
+        pushed.Key = key;
+        pushed.Detached = detached;
+        pushed.Sequence = position;
         var heap = HeapOf(id);
         if (heap.Count == heap.Ids.Length)
             Array.Resize(ref heap.Ids, heap.Count * 2);
         Up(heap, heap.Count++, id);
     }
 
-    void Pull(int id)
+    protected override void Unlink(int id)
     {
         var heap = HeapOf(id);
         var at = entries.Items[id].Position;
