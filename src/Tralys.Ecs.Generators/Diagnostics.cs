@@ -309,6 +309,14 @@ static class Diagnostics
         "'{0}' is a step its owners run ({1}); reach it through them, so no path sequences the protocol by hand"
     );
 
+    public static readonly DiagnosticDescriptor AmbiguousOwner = Make(
+        "TECS0050",
+        Declarations,
+        DiagnosticSeverity.Error,
+        "Owner name does not name exactly one member",
+        "'{0}' names {1} members of '{2}' as an owner; give the owner a name of its own, so the owned step admits exactly that member"
+    );
+
     public static readonly DiagnosticDescriptor MutationThroughReadonlyReference = Make(
         "TECS0046",
         Usage,

@@ -67,7 +67,7 @@ internal abstract class SparseStorage : IMoveCount
     protected abstract void LoadValues(SparseStorage source);
 
     [OwnedBy(typeof(SparseSlot<>))]
-    [OwnedBy(typeof(World), nameof(World.Stamp))]
+    [OwnedBy(typeof(World), nameof(World.Stamp), nameof(World.StampSparse))]
     public void Stamp(int slot, ulong version)
     {
         Changed[slot] = version;

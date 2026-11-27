@@ -19,7 +19,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (!Effects.IsRuntime(start.Compilation))
+            if (!Symbols.IsRuntime(start.Compilation.Assembly))
                 start.RegisterOperationAction(Analyze, OperationKind.Invocation);
         });
     }
@@ -28,7 +28,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
     {
         var invocation = (IInvocationOperation)context.Operation;
         if (
-            invocation.TargetMethod.Name != "Create"
+            invocation.TargetMethod.Name != Symbols.Member.Create
             || !Symbols.Is(invocation.TargetMethod.ContainingType, Symbols.Commands)
         )
             return;
@@ -103,7 +103,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
             IArgumentOperation { Parent: IInvocationOperation { TargetMethod: var method } }
                 when inQuery
                     && !method.Locations.Any(l => l.IsInSource)
-                    && method.ContainingNamespace?.ToDisplayString() != "Tralys.Ecs" =>
+                    && method.ContainingNamespace?.ToDisplayString() != Symbols.RuntimeNamespace =>
                 $"passed to '{method.ContainingType.Name}.{method.Name}'",
             _ => null,
         };
@@ -112,8 +112,11 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         instance switch
         {
             IParameterReferenceOperation => true,
-            IPropertyReferenceOperation { Property.Name: "Commands", Instance.Type: { } owner } =>
-                Symbols.Is(owner, Symbols.ChunkView),
+            IPropertyReferenceOperation
+            {
+                Property.Name: Symbols.Member.Commands,
+                Instance.Type: { } owner
+            } => Symbols.Is(owner, Symbols.ChunkView),
             ILocalReferenceOperation reference when body is not null => body.Descendants()
                 .OfType<IVariableDeclaratorOperation>()
                 .FirstOrDefault(d =>

@@ -92,7 +92,7 @@ public sealed partial class World
             changes.Append(LogKind.Replaced, entity, type, reason);
     }
 
-    internal void Stamp(bool added, Archetype archetype, int tracked, int row)
+    internal void StampColumn(bool added, Archetype archetype, int tracked, int row)
     {
         if (added)
             archetype.StampAdded(tracked, row, version);
@@ -100,7 +100,7 @@ public sealed partial class World
             archetype.Stamp(tracked, row, version);
     }
 
-    internal void Stamp(bool added, SparseStorage storage, int at)
+    internal void StampSparse(bool added, SparseStorage storage, int at)
     {
         if (added)
             storage.StampAdded(at, version);

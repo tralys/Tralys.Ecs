@@ -53,8 +53,21 @@ static class ComponentModelBuilder
                 new Problem(Diagnostics.MultipleDeclarations, location, Symbols.Name(type))
             );
 
+        var facts = Symbols.Declaration(type);
         var traits = 0;
-        var storage = 0;
+        if (facts.IsTracked)
+            traits |= Traits.Tracked;
+        if (facts.IsEnableable)
+            traits |= Traits.Enableable;
+        if (facts.IsReplaceOnly)
+            traits |= Traits.ReplaceOnly;
+        if (facts.IsSingleton)
+            traits |= Traits.Singleton;
+        if (facts.ToAncestors)
+            traits |= Traits.PropagateToAncestors;
+        if (facts.ToRelationSources)
+            traits |= Traits.PropagateToRelationSources;
+        var storage = facts.Storage;
         var relationTraits = 0;
         var onTargetDestroyed = 0;
         ulong categories = 0;
@@ -63,43 +76,24 @@ static class ComponentModelBuilder
         var indexAttributes = new List<AttributeData>();
         var passthrough = new List<PassthroughModel>();
 
-        if (kind == DeclKind.Tag && Symbols.Named(declaring, "Inherited", false))
+        if (kind == DeclKind.Tag && facts.IsInherited)
             traits |= Traits.InheritedTag;
         if (kind == DeclKind.Rows)
         {
-            if (Symbols.Named(declaring, "PresenceMask", false))
+            if (Symbols.Named(declaring, Symbols.Member.PresenceMask, false))
                 traits |= Traits.PresenceMask;
-            if (Symbols.Named(declaring, "ReverseKeyIndex", false))
+            if (Symbols.Named(declaring, Symbols.Member.ReverseKeyIndex, false))
                 traits |= Traits.ReverseKeyIndex;
         }
         if (kind == DeclKind.Relation)
         {
-            relationTraits = Symbols.Named(declaring, "Traits", 0);
-            onTargetDestroyed = Symbols.Named(declaring, "OnTargetDestroyed", 0);
+            relationTraits = Symbols.Named(declaring, Symbols.Member.RelationTraits, 0);
+            onTargetDestroyed = Symbols.Named(declaring, Symbols.Member.OnTargetDestroyed, 0);
         }
 
         foreach (var attribute in type.GetAttributes())
         {
-            if (Symbols.IsAttribute(attribute, "Tralys.Ecs.TrackedAttribute"))
-                traits |= Traits.Tracked;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.EnableableAttribute"))
-                traits |= Traits.Enableable;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.ReplaceOnlyAttribute"))
-                traits |= Traits.ReplaceOnly;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.SingletonAttribute"))
-                traits |= Traits.Singleton;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.PropagateChangesAttribute"))
-            {
-                if (Symbols.Named(attribute, "ToAncestors", false))
-                    traits |= Traits.PropagateToAncestors;
-                if (Symbols.Named(attribute, "ToRelationSources", false))
-                    traits |= Traits.PropagateToRelationSources;
-            }
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.StorageAttribute"))
-                storage = attribute.ConstructorArguments.FirstOrDefault().Value is int value
-                    ? value
-                    : 0;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.AliasAttribute"))
+            if (Symbols.IsAttribute(attribute, Symbols.Alias))
             {
                 if (attribute.ConstructorArguments.FirstOrDefault().Value is string alias)
                     aliases.Add(alias);
@@ -138,7 +132,7 @@ static class ComponentModelBuilder
             var key = type.GetMembers()
                 .OfType<IFieldSymbol>()
                 .FirstOrDefault(f =>
-                    f.GetAttributes().Any(a => Symbols.IsAttribute(a, "Tralys.Ecs.RowKeyAttribute"))
+                    f.GetAttributes().Any(a => Symbols.IsAttribute(a, Symbols.RowKey))
                 );
             keyField = key?.Name;
             keyType = key is null ? null : Symbols.Full(key.Type);
@@ -165,7 +159,7 @@ static class ComponentModelBuilder
             Symbols.Name(type),
             generic,
             kind,
-            Symbols.Named(declaring, "SchemaVersion", 1),
+            Symbols.Named(declaring, Symbols.Member.SchemaVersion, 1),
             traits,
             storage,
             relationTraits,
@@ -232,7 +226,7 @@ static class ComponentModelBuilder
             var uses = new List<PassthroughModel>();
             foreach (var attribute in field.GetAttributes())
             {
-                if (Symbols.IsAttribute(attribute, "Tralys.Ecs.CaptureAttribute"))
+                if (Symbols.IsAttribute(attribute, Symbols.Capture))
                     capture = attribute.ConstructorArguments.FirstOrDefault().Value is int c
                         ? c
                         : 0;
@@ -261,12 +255,12 @@ static class ComponentModelBuilder
         var recorded = false;
         foreach (var meta in cls.GetAttributes())
         {
-            if (Symbols.IsAttribute(meta, "Tralys.Ecs.ComponentCategoryAttribute"))
+            if (Symbols.IsAttribute(meta, Symbols.ComponentCategory))
             {
-                categoryBit = Symbols.Named(meta, "Bit", 0);
+                categoryBit = Symbols.Named(meta, Symbols.Member.CategoryBit, 0);
                 recorded = true;
             }
-            else if (Symbols.IsAttribute(meta, "Tralys.Ecs.MetadataPassthroughAttribute"))
+            else if (Symbols.IsAttribute(meta, Symbols.MetadataPassthrough))
                 recorded = true;
         }
         if (!recorded)
@@ -317,7 +311,7 @@ static class ComponentModelBuilder
         return new InstanceModel(
             Symbols.Full(closed),
             Symbols.Name(closed),
-            Symbols.Named(attribute, "SchemaVersion", 1),
+            Symbols.Named(attribute, Symbols.Member.SchemaVersion, 1),
             definition,
             new([.. walker.EntityRefs]),
             new([.. walker.BufferHandles]),
@@ -330,9 +324,7 @@ static class ComponentModelBuilder
         closed
             .GetMembers()
             .OfType<IFieldSymbol>()
-            .FirstOrDefault(f =>
-                f.GetAttributes().Any(a => Symbols.IsAttribute(a, "Tralys.Ecs.RowKeyAttribute"))
-            )
+            .FirstOrDefault(f => f.GetAttributes().Any(a => Symbols.IsAttribute(a, Symbols.RowKey)))
             ?.Type
             is { } key
             ? Symbols.Full(key)

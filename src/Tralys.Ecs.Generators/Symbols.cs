@@ -58,6 +58,106 @@ static class Symbols
     public const string Schedule = "Tralys.Ecs.ScheduleAttribute";
     public const string ScheduleSet = "Tralys.Ecs.SetAttribute`1";
     public const string PlaybackPoint = "Tralys.Ecs.PlaybackPointAttribute";
+    public const string Storage = "Tralys.Ecs.StorageAttribute";
+    public const string StorageKind = "Tralys.Ecs.StorageKind";
+    public const string Enableable = "Tralys.Ecs.EnableableAttribute";
+    public const string ReplaceOnly = "Tralys.Ecs.ReplaceOnlyAttribute";
+    public const string Singleton = "Tralys.Ecs.SingletonAttribute";
+    public const string Tracked = "Tralys.Ecs.TrackedAttribute";
+    public const string PropagateChanges = "Tralys.Ecs.PropagateChangesAttribute";
+    public const string Alias = "Tralys.Ecs.AliasAttribute";
+    public const string RowKey = "Tralys.Ecs.RowKeyAttribute";
+    public const string Capture = "Tralys.Ecs.CaptureAttribute";
+    public const string CapturePolicy = "Tralys.Ecs.CapturePolicy";
+    public const string ComponentCategory = "Tralys.Ecs.ComponentCategoryAttribute";
+    public const string MetadataPassthrough = "Tralys.Ecs.MetadataPassthroughAttribute";
+    public const string UniqueIndex = "Tralys.Ecs.UniqueIndexAttribute";
+    public const string MultiIndex = "Tralys.Ecs.MultiIndexAttribute";
+    public const string OrderedIndex = "Tralys.Ecs.OrderedIndexAttribute";
+    public const string SystemConfig = "Tralys.Ecs.SystemConfig";
+    public const string SetConfig = "Tralys.Ecs.SetConfig";
+    public const string EffectAttribute = "Tralys.Ecs.Generated.EffectAttribute";
+    public const string EffectFlags = "Tralys.Ecs.Generated.Effects";
+    public const string BorrowAttribute = "Tralys.Ecs.Generated.BorrowAttribute";
+    public const string OwnedByAttribute = "Tralys.Ecs.Generated.OwnedByAttribute";
+    public const string MustDisposeAttribute = "Tralys.Ecs.Generated.MustDisposeAttribute";
+    public const string ModuleManifest = "Tralys.Ecs.Generated.ComponentModuleManifestAttribute";
+    public const string RuntimeNamespace = "Tralys.Ecs";
+
+    public static class Member
+    {
+        public const string Inherited = "Inherited";
+        public const string PresenceMask = "PresenceMask";
+        public const string ReverseKeyIndex = "ReverseKeyIndex";
+        public const string RelationTraits = "Traits";
+        public const string OnTargetDestroyed = "OnTargetDestroyed";
+        public const string SchemaVersion = "SchemaVersion";
+        public const string ToAncestors = "ToAncestors";
+        public const string ToRelationSources = "ToRelationSources";
+        public const string CategoryBit = "Bit";
+        public const string Group = "Group";
+        public const string Parallel = "Parallel";
+        public const string DepthOrdered = "DepthOrdered";
+        public const string ReadOnly = "ReadOnly";
+        public const string Optional = "Optional";
+        public const string After = "After";
+        public const string Before = "Before";
+        public const string FinalizesDestroys = "FinalizesDestroys";
+        public const string KeyFrom = "KeyFrom";
+        public const string PerParent = "PerParent";
+        public const string IndexName = "Name";
+        public const string OnConflict = "OnConflict";
+        public const string Sparse = "Sparse";
+        public const string Copy = "Copy";
+        public const string Rebase = "Rebase";
+        public const string RunIf = "RunIf";
+        public const string Create = "Create";
+        public const string Commands = "Commands";
+        public const string Execute = "Execute";
+        public const string Act = "Act";
+    }
+
+    public static readonly (string Type, string Member)[] Members =
+    [
+        (Tag, Member.Inherited),
+        (Rows, Member.PresenceMask),
+        (Rows, Member.ReverseKeyIndex),
+        (Relation, Member.RelationTraits),
+        (Relation, Member.OnTargetDestroyed),
+        (Component, Member.SchemaVersion),
+        (Tag, Member.SchemaVersion),
+        (Relation, Member.SchemaVersion),
+        (Rows, Member.SchemaVersion),
+        (Instance, Member.SchemaVersion),
+        (PropagateChanges, Member.ToAncestors),
+        (PropagateChanges, Member.ToRelationSources),
+        (ComponentCategory, Member.CategoryBit),
+        (AnyOf, Member.Group),
+        (Query, Member.Parallel),
+        (Query, Member.DepthOrdered),
+        (Part, Member.ReadOnly),
+        (Part, Member.Optional),
+        (PlaybackPoint, Member.After),
+        (PlaybackPoint, Member.Before),
+        (PlaybackPoint, Member.FinalizesDestroys),
+        (UniqueIndex, Member.KeyFrom),
+        (UniqueIndex, Member.PerParent),
+        (UniqueIndex, Member.IndexName),
+        (UniqueIndex, Member.OnConflict),
+        (MultiIndex, Member.KeyFrom),
+        (MultiIndex, Member.PerParent),
+        (OrderedIndex, Member.KeyFrom),
+        (StorageKind, Member.Sparse),
+        (CapturePolicy, Member.Copy),
+        (CapturePolicy, Member.Rebase),
+        (SystemConfig, Member.RunIf),
+        (SetConfig, Member.RunIf),
+        (Commands, Member.Create),
+        (ChunkView, Member.Commands),
+        (ChunkKernel, Member.Execute),
+        (ReducingKernel, Member.Execute),
+        (Collect, Member.Act),
+    ];
 
     public static readonly SymbolDisplayFormat Display =
         SymbolDisplayFormat.FullyQualifiedFormat.WithGlobalNamespaceStyle(
@@ -94,12 +194,7 @@ static class Symbols
             && string.CompareOrdinal(space, 0, metadataName, 0, dot) == 0;
     }
 
-    static readonly string[] IndexAttributes =
-    [
-        "Tralys.Ecs.UniqueIndexAttribute",
-        "Tralys.Ecs.MultiIndexAttribute",
-        "Tralys.Ecs.OrderedIndexAttribute",
-    ];
+    static readonly string[] IndexAttributes = [UniqueIndex, MultiIndex, OrderedIndex];
 
     public static int? IndexKindOf(AttributeData attribute)
     {
@@ -133,36 +228,64 @@ static class Symbols
     public static bool Has(ISymbol symbol, string metadataName) =>
         symbol.GetAttributes().Any(a => IsAttribute(a, metadataName));
 
-    public static bool InRuntime(ISymbol symbol) =>
-        symbol.ContainingAssembly?.GetTypeByMetadataName(Effects.Attribute) is not null;
+    public static bool InRuntime(ISymbol symbol) => IsRuntime(symbol.ContainingAssembly);
+
+    public static bool IsRuntime(IAssemblySymbol? assembly) =>
+        assembly?.GetTypeByMetadataName(EffectAttribute) is not null;
 
     /// <summary>What a query, view or system needs to know about a declared component or tag; null for any other type.</summary>
-    public static ComponentFacts? Facts(ITypeSymbol type)
+    public static ComponentFacts? Facts(ITypeSymbol type) =>
+        Declaration(type) is var facts && (facts.IsComponent || facts.IsTag) ? facts : null;
+
+    public static ComponentFacts Declaration(ITypeSymbol type)
     {
-        if (type is not INamedTypeSymbol named)
-            return null;
-        var definition = named.OriginalDefinition;
         var facts = new ComponentFacts();
-        var declared = false;
-        foreach (var attribute in definition.GetAttributes())
+        if (type is not INamedTypeSymbol named)
+            return facts;
+        foreach (var attribute in named.OriginalDefinition.GetAttributes())
         {
             if (IsAttribute(attribute, Component))
-                declared = true;
+                facts.IsComponent = true;
             else if (IsAttribute(attribute, Tag))
             {
-                declared = true;
                 facts.IsTag = true;
-                facts.IsInherited = Named(attribute, "Inherited", false);
+                facts.IsInherited = Named(attribute, Member.Inherited, false);
             }
-            else if (IsAttribute(attribute, "Tralys.Ecs.StorageAttribute"))
-                facts.IsSparse |= attribute.ConstructorArguments.FirstOrDefault().Value is 1;
-            else if (IsAttribute(attribute, "Tralys.Ecs.EnableableAttribute"))
+            else if (IsAttribute(attribute, Relation))
+                facts.IsRelation = true;
+            else if (IsAttribute(attribute, Rows))
+                facts.IsRows = true;
+            else if (IsAttribute(attribute, Storage))
+            {
+                var kind = attribute.ConstructorArguments.FirstOrDefault();
+                facts.Storage = kind.Value is int value ? value : 0;
+                facts.IsSparse = EnumMember(kind) == Member.Sparse;
+            }
+            else if (IsAttribute(attribute, Enableable))
                 facts.IsEnableable = true;
-            else if (IsAttribute(attribute, "Tralys.Ecs.ReplaceOnlyAttribute"))
+            else if (IsAttribute(attribute, ReplaceOnly))
                 facts.IsReplaceOnly = true;
+            else if (IsAttribute(attribute, Tracked))
+                facts.IsTracked = true;
+            else if (IsAttribute(attribute, Singleton))
+                facts.IsSingleton = true;
+            else if (IsAttribute(attribute, PropagateChanges))
+            {
+                facts.Propagates = true;
+                facts.ToAncestors = Named(attribute, Member.ToAncestors, false);
+                facts.ToRelationSources = Named(attribute, Member.ToRelationSources, false);
+            }
         }
-        return declared ? facts : null;
+        return facts;
     }
+
+    public static string? EnumMember(TypedConstant constant) =>
+        constant.Type is INamedTypeSymbol { TypeKind: TypeKind.Enum } type
+            ? type.GetMembers()
+                .OfType<IFieldSymbol>()
+                .FirstOrDefault(f => f.HasConstantValue && Equals(f.ConstantValue, constant.Value))
+                ?.Name
+            : null;
 
     public static bool Implements(ITypeSymbol type, string metadataName) =>
         type.AllInterfaces.Any(i => Is(i, metadataName));
@@ -324,9 +447,18 @@ static class Symbols
 
 sealed class ComponentFacts
 {
+    public bool IsComponent;
     public bool IsTag;
+    public bool IsRelation;
+    public bool IsRows;
     public bool IsSparse;
+    public int Storage;
     public bool IsEnableable;
     public bool IsInherited;
     public bool IsReplaceOnly;
+    public bool IsTracked;
+    public bool IsSingleton;
+    public bool Propagates;
+    public bool ToAncestors;
+    public bool ToRelationSources;
 }

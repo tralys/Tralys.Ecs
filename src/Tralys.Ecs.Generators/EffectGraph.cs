@@ -17,6 +17,13 @@ readonly record struct Site(
 
 sealed record Seam(string Name, Location Location);
 
+readonly record struct Callee(
+    IMethodSymbol Method,
+    IOperation? Instance,
+    IOperation[] Arguments,
+    bool Dispatch
+);
+
 sealed class EffectGraph
 {
     public readonly Compilation Compilation;
@@ -276,6 +283,8 @@ sealed class EffectGraph
 
     public IEnumerable<Site> Sites(IOperation operation)
     {
+        foreach (var callee in Callees(operation))
+            yield return Call(callee.Method, callee.Dispatch, callee.Instance?.Type);
         switch (operation)
         {
             case IInvocationOperation { TargetMethod: var target } invocation:
@@ -289,24 +298,12 @@ sealed class EffectGraph
                             yield return created;
                     break;
                 }
-                yield return Call(
-                    target,
-                    invocation.IsVirtual || target.IsAbstract,
-                    invocation.Instance?.Type
-                );
                 foreach (var argument in invocation.Arguments)
                 {
                     if (Forwarded(argument.Value) is { } stored)
                         foreach (var created in Created(stored))
                             yield return created;
                 }
-                break;
-            case IPropertyReferenceOperation property:
-                foreach (var accessor in Accessors(property))
-                    yield return Call(accessor, true, property.Instance?.Type);
-                break;
-            case IObjectCreationOperation { Constructor: { } constructor }:
-                yield return Call(constructor, false);
                 break;
             case IFieldReferenceOperation field
                 when field.Field.Type is not IFunctionPointerTypeSymbol
@@ -331,21 +328,6 @@ sealed class EffectGraph
                             pointer.Syntax.GetLocation()
                         )
                     );
-                break;
-            case IConversionOperation { OperatorMethod: { } conversion }:
-                yield return Call(conversion, false);
-                break;
-            case IUnaryOperation { OperatorMethod: { } unary }:
-                yield return Call(unary, false);
-                break;
-            case IBinaryOperation { OperatorMethod: { } binary }:
-                yield return Call(binary, false);
-                break;
-            case IIncrementOrDecrementOperation { OperatorMethod: { } step }:
-                yield return Call(step, false);
-                break;
-            case ICompoundAssignmentOperation { OperatorMethod: { } compound }:
-                yield return Call(compound, false);
                 break;
             case IForEachLoopOperation { Syntax: CommonForEachStatementSyntax syntax } loop
                 when loop.SemanticModel is { } model:
@@ -373,6 +355,61 @@ sealed class EffectGraph
             case IUsingDeclarationOperation { DeclarationGroup: var group }:
                 foreach (var dispose in Disposes(group))
                     yield return dispose;
+                break;
+        }
+    }
+
+    public static IEnumerable<Callee> Callees(IOperation operation)
+    {
+        switch (operation)
+        {
+            case IInvocationOperation
+            {
+                TargetMethod.MethodKind: not MethodKind.DelegateInvoke
+            } invocation:
+                yield return new Callee(
+                    invocation.TargetMethod,
+                    invocation.Instance,
+                    [.. invocation.Arguments.Select(a => a.Value)],
+                    invocation.IsVirtual || invocation.TargetMethod.IsAbstract
+                );
+                break;
+            case IPropertyReferenceOperation property:
+                foreach (var accessor in Accessors(property))
+                    yield return new Callee(
+                        accessor,
+                        property.Instance,
+                        [.. property.Arguments.Select(a => a.Value)],
+                        true
+                    );
+                break;
+            case IObjectCreationOperation { Constructor: { } constructor } creation:
+                yield return new Callee(
+                    constructor,
+                    null,
+                    [.. creation.Arguments.Select(a => a.Value)],
+                    false
+                );
+                break;
+            case IUnaryOperation { OperatorMethod: { } unary } operand:
+                yield return new Callee(unary, null, [operand.Operand], false);
+                break;
+            case IBinaryOperation { OperatorMethod: { } binary } operands:
+                yield return new Callee(
+                    binary,
+                    null,
+                    [operands.LeftOperand, operands.RightOperand],
+                    false
+                );
+                break;
+            case IConversionOperation { OperatorMethod: { } conversion } converted:
+                yield return new Callee(conversion, null, [converted.Operand], false);
+                break;
+            case IIncrementOrDecrementOperation { OperatorMethod: { } step } stepped:
+                yield return new Callee(step, null, [stepped.Target], false);
+                break;
+            case ICompoundAssignmentOperation { OperatorMethod: { } compound } assigned:
+                yield return new Callee(compound, null, [assigned.Target, assigned.Value], false);
                 break;
         }
     }

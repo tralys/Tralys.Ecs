@@ -26,7 +26,7 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (!Effects.IsRuntime(start.Compilation))
+            if (!Symbols.IsRuntime(start.Compilation.Assembly))
                 start.RegisterSymbolAction(Analyze, SymbolKind.NamedType);
         });
     }
@@ -65,59 +65,27 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
                 );
         }
 
-        var replaceOnly = false;
-        var tracked = false;
-        var relation = false;
-        var propagates = false;
-        var directed = false;
-        var tag = false;
-        var rows = false;
-        var inherited = false;
-        var enableable = false;
-        var sparse = false;
+        var facts = Symbols.Declaration(type);
         foreach (var attribute in type.GetAttributes())
         {
-            if (Symbols.IsAttribute(attribute, "Tralys.Ecs.ReplaceOnlyAttribute"))
-                replaceOnly = true;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.TrackedAttribute"))
-                tracked = true;
-            else if (Symbols.IsAttribute(attribute, Symbols.Relation))
-                relation = true;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.PropagateChangesAttribute"))
-            {
-                propagates = true;
-                directed =
-                    Symbols.Named(attribute, "ToAncestors", false)
-                    || Symbols.Named(attribute, "ToRelationSources", false);
-            }
-            else if (Symbols.IsAttribute(attribute, Symbols.Tag))
-            {
-                tag = true;
-                inherited = Symbols.Named(attribute, "Inherited", false);
-            }
-            else if (Symbols.IsAttribute(attribute, Symbols.Rows))
-                rows = true;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.EnableableAttribute"))
-                enableable = true;
-            else if (Symbols.IsAttribute(attribute, "Tralys.Ecs.StorageAttribute"))
-                sparse = attribute.ConstructorArguments.FirstOrDefault().Value is 1;
-            else if (Symbols.IndexKindOf(attribute) is not null)
+            if (Symbols.IndexKindOf(attribute) is not null)
                 CheckIndex(context, type, attribute, location);
         }
-        if (replaceOnly && propagates)
+        if (facts.IsReplaceOnly && facts.Propagates)
             context.ReportDiagnostic(
                 Diagnostic.Create(Diagnostics.ReplaceOnlyPropagates, location, Symbols.Name(type))
             );
         string? invalid =
-            enableable && sparse
+            facts.IsEnableable && facts.IsSparse
                 ? "is enableable and sparse, but a sparse set has no per-row enable bit; drop [Enableable] or [Storage(StorageKind.Sparse)]"
-            : propagates && (rows || relation)
-                ? $"has [PropagateChanges], which only a component's writes raise; drop it from the {(rows ? "rows" : "relation")} type"
-            : propagates && !directed
+            : facts.Propagates && (facts.IsRows || facts.IsRelation)
+                ? $"has [PropagateChanges], which only a component's writes raise; drop it from the {(facts.IsRows ? "rows" : "relation")} type"
+            : facts.Propagates && !(facts.ToAncestors || facts.ToRelationSources)
                 ? "has [PropagateChanges] with no direction; set ToAncestors, ToRelationSources or both"
-            : tag && inherited && !enableable
+            : facts.IsTag && facts.IsInherited && !facts.IsEnableable
                 ? "sets Inherited, which only an enableable tag uses; add [Enableable] or drop Inherited"
-            : tracked && (relation || (tag && (sparse || !enableable)))
+            : facts.IsTracked
+            && (facts.IsRelation || (facts.IsTag && (facts.IsSparse || !facts.IsEnableable)))
                 ? "is [Tracked], but a relation, a sparse tag or a tag that is not enableable has no change stamps; drop [Tracked] and watch it with Relation or Presence"
             : null;
         if (invalid is not null)
@@ -129,11 +97,11 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
                     invalid
                 )
             );
-        if (rows)
+        if (facts.IsRows)
             return;
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
         {
-            if (Symbols.Has(field, "Tralys.Ecs.RowKeyAttribute"))
+            if (Symbols.Has(field, Symbols.RowKey))
                 context.ReportDiagnostic(
                     Diagnostic.Create(
                         Diagnostics.InvalidDeclaration,
@@ -183,17 +151,21 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
         {
             var capture = field
                 .GetAttributes()
-                .FirstOrDefault(a => Symbols.IsAttribute(a, "Tralys.Ecs.CaptureAttribute"));
-            if (capture?.ConstructorArguments.FirstOrDefault().Value is not int policy)
+                .FirstOrDefault(a => Symbols.IsAttribute(a, Symbols.Capture));
+            if (
+                capture is null
+                || Symbols.EnumMember(capture.ConstructorArguments.FirstOrDefault())
+                    is not { } policy
+            )
                 continue;
             var problem =
                 !declared
                     ? "a capture policy applies only to fields of a declared component, row or relation, so here it has no effect"
                 : field.IsFixedSizeBuffer
                     ? "a fixed buffer cannot carry a capture policy; wrap it in an inline array"
-                : policy != 0 && Symbols.Has(field, "Tralys.Ecs.RowKeyAttribute")
+                : policy != Symbols.Member.Copy && Symbols.Has(field, Symbols.RowKey)
                     ? "a row key must be captured as it is, or restored rows would collide"
-                : policy == 2 && !field.Type.IsUnmanagedType
+                : policy == Symbols.Member.Rebase && !field.Type.IsUnmanagedType
                     ? "a Rebase field must be unmanaged, since the rebaser rewrites its bytes"
                 : null;
             if (problem is not null)
@@ -217,7 +189,7 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
     )
     {
         var fields = IndexModelBuilder.Fields(attribute, out var kind);
-        var keyFrom = Symbols.Named<string?>(attribute, "KeyFrom", null);
+        var keyFrom = Symbols.Named<string?>(attribute, Symbols.Member.KeyFrom, null);
 
         var keys = new List<ITypeSymbol>();
         if (keyFrom is not null)

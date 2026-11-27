@@ -72,8 +72,8 @@ static class ViewEmitter
                 new ViewPart(
                     Symbols.Full(part),
                     part.Name,
-                    Symbols.Named(attribute, "ReadOnly", false),
-                    Symbols.Named(attribute, "Optional", false),
+                    Symbols.Named(attribute, Symbols.Member.ReadOnly, false),
+                    Symbols.Named(attribute, Symbols.Member.Optional, false),
                     facts.IsTag,
                     !facts.IsTag && !facts.IsReplaceOnly
                 )

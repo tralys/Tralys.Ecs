@@ -1422,7 +1422,7 @@ public sealed partial class World
                 var at = storage.AddFrom(entity, ref incoming);
                 slot.SparseCount++;
                 if (state.Tracked && storage.Stamped)
-                    Stamp(StampsAdded(in state), storage, at);
+                    StampSparse(StampsAdded(in state), storage, at);
                 return ref storage.RowRef(at);
             }
             case StorageClass.SparseTag:
@@ -1458,7 +1458,7 @@ public sealed partial class World
                 && state.Tracked
                 && storage.Stamped
             )
-                Stamp(StampsAdded(in state), storage, at);
+                StampSparse(StampsAdded(in state), storage, at);
             return ref current;
         }
         var archetype = slot.Placed;
@@ -1480,7 +1480,7 @@ public sealed partial class World
             archetype.SetEnabled(enable, row, state.Enable);
         var stamps = state.Tracked ? written || flips : state.FlipTracked && flips;
         if (stamps && typeSlot.Tracked >= 0)
-            Stamp(StampsAdded(in state), archetype, typeSlot.Tracked, row);
+            StampColumn(StampsAdded(in state), archetype, typeSlot.Tracked, row);
         if (flips && layout.InheritedSlot[type] > 0 && hierarchy.HasChildren(entity))
             RefreshChildren(entity);
         return ref cell;

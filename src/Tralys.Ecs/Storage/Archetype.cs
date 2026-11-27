@@ -246,7 +246,7 @@ internal sealed class Archetype
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [OwnedBy(typeof(TrackedSpan<>))]
-    [OwnedBy(typeof(World), nameof(World.Stamp))]
+    [OwnedBy(typeof(World), nameof(World.Stamp), nameof(World.StampColumn))]
     public void Stamp(int trackedSlot, int row, ulong version)
     {
         stamps[(row * trackedCount) + trackedSlot].Changed = version;

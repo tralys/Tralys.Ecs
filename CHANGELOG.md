@@ -67,6 +67,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   call that adds it.
 - `ChunkEnumerator` is `[MustDispose]`, so TECS0032 reports one that is neither disposed nor handed on.
 - Generated `ref` queries release each written row through one runtime call; rebuild with the matching generator.
+- TECS0019 counts a runtime type as reaching a world when a public method returns or hands out through `out` or `ref` a
+  type that does, in place of a fixed list of handle types, and follows user-defined `++`, `--` and compound assignment
+  operators as calls.
 
 ### Removed
 

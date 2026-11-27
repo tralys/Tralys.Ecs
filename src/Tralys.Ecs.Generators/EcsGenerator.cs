@@ -58,12 +58,7 @@ public sealed class EcsGenerator : IIncrementalGenerator
                     .. c
                         .SourceModule.ReferencedAssemblySymbols.Where(a =>
                             a.GetAttributes()
-                                .Any(x =>
-                                    Symbols.IsAttribute(
-                                        x,
-                                        "Tralys.Ecs.Generated.ComponentModuleManifestAttribute"
-                                    )
-                                )
+                                .Any(x => Symbols.IsAttribute(x, Symbols.ModuleManifest))
                         )
                         .Select(a => ModuleEmitter.Namespace(a.Name))
                         .OrderBy(n => n, StringComparer.Ordinal),

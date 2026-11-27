@@ -21,7 +21,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (!Effects.IsRuntime(start.Compilation))
+            if (!Symbols.IsRuntime(start.Compilation.Assembly))
                 start.RegisterOperationAction(Analyze, OperationKind.Invocation);
         });
     }
@@ -45,8 +45,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
     }
 
     static string? Consequence(ITypeSymbol type) =>
-        Symbols.Attribute(type.OriginalDefinition, "Tralys.Ecs.Generated.MustDisposeAttribute")
-            is { } attribute
+        Symbols.Attribute(type.OriginalDefinition, Symbols.MustDisposeAttribute) is { } attribute
         && attribute.ConstructorArguments.Length == 1
             ? attribute.ConstructorArguments[0].Value as string
             : null;

@@ -24,10 +24,10 @@ public sealed class RunConditionAnalyzer : DiagnosticAnalyzer
     {
         var invocation = (IInvocationOperation)context.Operation;
         if (
-            invocation.TargetMethod.Name != "RunIf"
+            invocation.TargetMethod.Name != Symbols.Member.RunIf
             || !(
-                Symbols.Is(invocation.TargetMethod.ContainingType, "Tralys.Ecs.SystemConfig")
-                || Symbols.Is(invocation.TargetMethod.ContainingType, "Tralys.Ecs.SetConfig")
+                Symbols.Is(invocation.TargetMethod.ContainingType, Symbols.SystemConfig)
+                || Symbols.Is(invocation.TargetMethod.ContainingType, Symbols.SetConfig)
             )
             || invocation.Arguments.Length != 1
         )

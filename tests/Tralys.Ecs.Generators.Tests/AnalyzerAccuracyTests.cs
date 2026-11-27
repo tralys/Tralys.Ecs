@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
@@ -649,7 +650,35 @@ public sealed class AnalyzerAccuracyTests
 
         await Assert
             .That(flagged)
-            .IsEquivalentTo(["World.Restamp", "Outsider.Write", "Outsider.Defer", "Outsider.Read"]);
+            .IsEquivalentTo([
+                "TECS0049 World.Restamp",
+                "TECS0049 Outsider.Write",
+                "TECS0049 Outsider.Defer",
+                "TECS0049 Outsider.Read",
+            ]);
+    }
+
+    [Test]
+    public async Task An_owner_name_that_names_overloads_is_rejected()
+    {
+        var flagged = await RuntimeOwnership(
+            """
+            internal sealed class Store
+            {
+                [OwnedBy(typeof(World), nameof(World.Stamp))]
+                internal void Write() { }
+            }
+
+            public sealed class World
+            {
+                internal void Stamp(Store store) => store.Write();
+
+                internal void Stamp(Store store, int round) => store.Write();
+            }
+            """
+        );
+
+        await Assert.That(flagged).IsEquivalentTo(["TECS0050 Store.Write"]);
     }
 
     [Test]
@@ -794,6 +823,9 @@ public sealed class AnalyzerAccuracyTests
             $$"""
             namespace Tralys.Ecs.Generated
             {
+                [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Field)]
+                internal sealed class EffectAttribute : System.Attribute;
+
                 [System.AttributeUsage(System.AttributeTargets.Method, AllowMultiple = true)]
                 internal sealed class OwnedByAttribute : System.Attribute
                 {
@@ -818,8 +850,22 @@ public sealed class AnalyzerAccuracyTests
         return
         [
             .. diagnostics
-                .Select(d => model.GetEnclosingSymbol(d.Location.SourceSpan.Start))
-                .Select(caller => $"{caller?.ContainingType.Name}.{caller?.Name}"),
+                .Select(d =>
+                    (
+                        d.Id,
+                        Member: model.GetDeclaredSymbol(
+                            model
+                                .SyntaxTree.GetRoot()
+                                .FindNode(d.Location.SourceSpan)
+                                .AncestorsAndSelf()
+                                .OfType<MemberDeclarationSyntax>()
+                                .First()
+                        )
+                    )
+                )
+                .Select(found =>
+                    $"{found.Id} {found.Member?.ContainingType.Name}.{found.Member?.Name}"
+                ),
         ];
     }
 

@@ -9,15 +9,6 @@ readonly record struct Move(int Storage, string Label);
 
 sealed class WorldReach(Compilation compilation)
 {
-    static readonly string[] Handles =
-    [
-        Symbols.World,
-        Symbols.WorldEntity,
-        Symbols.ViewLookup,
-        Symbols.RowsHandle,
-        Symbols.ObserverContext,
-    ];
-
     readonly Dictionary<ITypeSymbol, bool> holds = new(SymbolEqualityComparer.Default);
     readonly Dictionary<ITypeSymbol, bool> statics = new(SymbolEqualityComparer.Default);
     readonly ConcurrentDictionary<IAssemblySymbol, bool> sees = new(SymbolEqualityComparer.Default);
@@ -32,43 +23,21 @@ sealed class WorldReach(Compilation compilation)
 
     public Move Of(IOperation operation)
     {
-        switch (operation)
-        {
-            case IInvocationOperation
+        if (
+            operation is IInvocationOperation
             {
                 TargetMethod: { MethodKind: MethodKind.DelegateInvoke } invoke
-            }:
-                return new Move(Effects.Moves, EffectGraph.Name(invoke));
-            case IInvocationOperation invocation:
-                return Call(
-                    invocation.TargetMethod,
-                    invocation.Instance,
-                    [.. invocation.Arguments.Select(a => a.Value)]
-                );
-            case IPropertyReferenceOperation property:
-                var move = default(Move);
-                foreach (var accessor in EffectGraph.Accessors(property))
-                {
-                    var call = Call(
-                        accessor,
-                        property.Instance,
-                        [.. property.Arguments.Select(a => a.Value)]
-                    );
-                    if (call.Storage != 0)
-                        move = call with { Storage = call.Storage | move.Storage };
-                }
-                return move;
-            case IObjectCreationOperation { Constructor: { } constructor } creation:
-                return Call(constructor, null, [.. creation.Arguments.Select(a => a.Value)]);
-            case IUnaryOperation { OperatorMethod: { } unary } operand:
-                return Call(unary, null, [operand.Operand]);
-            case IBinaryOperation { OperatorMethod: { } binary } operands:
-                return Call(binary, null, [operands.LeftOperand, operands.RightOperand]);
-            case IConversionOperation { OperatorMethod: { } conversion } converted:
-                return Call(conversion, null, [converted.Operand]);
-            default:
-                return default;
+            }
+        )
+            return new Move(Effects.Moves, EffectGraph.Name(invoke));
+        var move = default(Move);
+        foreach (var callee in EffectGraph.Callees(operation))
+        {
+            var call = Call(callee.Method, callee.Instance, callee.Arguments);
+            if (call.Storage != 0)
+                move = call with { Storage = call.Storage | move.Storage };
         }
+        return move;
     }
 
     // Only the runtime, whose build verifies them, and the generator write [Effect], so a declared one is trusted.
@@ -154,12 +123,8 @@ sealed class WorldReach(Compilation compilation)
         && sees.GetOrAdd(
             assembly,
             static a =>
-                a.GetTypeByMetadataName(Effects.Attribute) is not null
-                || a.Modules.Any(m =>
-                    m.ReferencedAssemblySymbols.Any(r =>
-                        r.GetTypeByMetadataName(Effects.Attribute) is not null
-                    )
-                )
+                Symbols.IsRuntime(a)
+                || a.Modules.Any(m => m.ReferencedAssemblySymbols.Any(Symbols.IsRuntime))
         );
 
     // A property read is a read: a getter that changed structure would break every caller, not only a borrow.
@@ -251,8 +216,7 @@ sealed class WorldReach(Compilation compilation)
             IArrayTypeSymbol array => Search(array.ElementType, seen),
             ITypeParameterSymbol parameter => parameter.ConstraintTypes.Any(c => Search(c, seen)),
             INamedTypeSymbol { TypeKind: TypeKind.Delegate } => true,
-            INamedTypeSymbol named => Handles.Any(handle => Symbols.Is(named, handle))
-                || Symbols.Implements(named, Symbols.EntityView)
+            INamedTypeSymbol named => Symbols.Implements(named, Symbols.EntityView)
                 || named.TypeArguments.Any(argument => Search(argument, seen))
                 || (
                     Symbols.InRuntime(named)
@@ -275,7 +239,16 @@ sealed class WorldReach(Compilation compilation)
                     continue;
                 var reaches = member switch
                 {
-                    IMethodSymbol method => (Effects.Declared(method) & Effects.Moves) is > 0,
+                    IMethodSymbol method => (Effects.Declared(method) & Effects.Moves) is > 0
+                        || (
+                            method.MethodKind == MethodKind.Ordinary
+                            && (
+                                Search(method.ReturnType, seen)
+                                || method.Parameters.Any(p =>
+                                    p.RefKind is RefKind.Out or RefKind.Ref && Search(p.Type, seen)
+                                )
+                            )
+                        ),
                     IFieldSymbol field => Search(field.Type, seen),
                     IPropertySymbol property => Search(property.Type, seen),
                     _ => false,

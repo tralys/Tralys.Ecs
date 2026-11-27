@@ -86,8 +86,8 @@ static class LayoutKey
                 var name = attribute.AttributeClass?.ToDisplayString();
                 if (
                     name
-                    is "Tralys.Ecs.CaptureAttribute"
-                        or "Tralys.Ecs.RowKeyAttribute"
+                    is Symbols.Capture
+                        or Symbols.RowKey
                         or "System.Runtime.InteropServices.FieldOffsetAttribute"
                 )
                     text.Append('[').Append(attribute).Append(']');

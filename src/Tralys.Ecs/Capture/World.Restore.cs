@@ -362,7 +362,7 @@ internal sealed class Restorer
             world.allocator.Slots[entity.Index].SparseCount++;
             world.ClaimSingleton(entity, record.Type);
             if (tracked)
-                world.Stamp(added: true, storage, at);
+                world.StampSparse(added: true, storage, at);
             world.Report(
                 ComponentChange.Added,
                 entity,

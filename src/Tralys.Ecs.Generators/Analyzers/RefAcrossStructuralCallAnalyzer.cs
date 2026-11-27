@@ -24,7 +24,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (Effects.IsRuntime(start.Compilation))
+            if (Symbols.IsRuntime(start.Compilation.Assembly))
                 return;
             var reach = new WorldReach(start.Compilation);
             start.RegisterOperationBlockAction(block => Analyze(block, reach));
@@ -110,7 +110,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 || Symbols.Is(contract, Symbols.ReducingKernel)
             )
             && contract
-                .GetMembers("Execute")
+                .GetMembers(Symbols.Member.Execute)
                 .Any(member =>
                     SymbolEqualityComparer.Default.Equals(
                         method.ContainingType.FindImplementationForInterfaceMember(member),

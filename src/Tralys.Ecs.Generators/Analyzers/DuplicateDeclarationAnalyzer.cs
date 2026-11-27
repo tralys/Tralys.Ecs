@@ -84,10 +84,7 @@ public sealed class DuplicateDeclarationAnalyzer : DiagnosticAnalyzer
             foreach (var attribute in assembly.GetAttributes())
             {
                 if (
-                    !Symbols.IsAttribute(
-                        attribute,
-                        "Tralys.Ecs.Generated.ComponentModuleManifestAttribute"
-                    )
+                    !Symbols.IsAttribute(attribute, Symbols.ModuleManifest)
                     || attribute.ConstructorArguments.Length != 1
                 )
                     continue;

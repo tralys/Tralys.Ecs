@@ -81,7 +81,7 @@ public sealed class CallerInfoAnalyzer : DiagnosticAnalyzer
             : null;
 
     static bool IsEcsApi(INamedTypeSymbol type) =>
-        type.ContainingNamespace?.ToDisplayString() == "Tralys.Ecs"
+        type.ContainingNamespace?.ToDisplayString() == Symbols.RuntimeNamespace
         || Symbols.Has(type, Symbols.View);
 
     static string? CallerKind(IParameterSymbol parameter)

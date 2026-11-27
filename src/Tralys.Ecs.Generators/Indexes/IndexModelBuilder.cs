@@ -108,10 +108,10 @@ static class IndexModelBuilder
     {
         keys = [];
         var fields = Fields(attribute, out var kind);
-        var keyFrom = Symbols.Named<string?>(attribute, "KeyFrom", null);
-        var perParent = Symbols.Named(attribute, "PerParent", false);
+        var keyFrom = Symbols.Named<string?>(attribute, Symbols.Member.KeyFrom, null);
+        var perParent = Symbols.Named(attribute, Symbols.Member.PerParent, false);
         name =
-            Symbols.Named<string?>(attribute, "Name", null)
+            Symbols.Named<string?>(attribute, Symbols.Member.IndexName, null)
             ?? "By" + (keyFrom ?? string.Concat(fields));
         problem = null;
         if (keyFrom is not null && fields.Count > 0)
@@ -186,7 +186,7 @@ static class IndexModelBuilder
             name,
             new([.. fields]),
             keyFrom,
-            Symbols.Named(attribute, "OnConflict", 0),
+            Symbols.Named(attribute, Symbols.Member.OnConflict, 0),
             perParent,
             keyType,
             expression,

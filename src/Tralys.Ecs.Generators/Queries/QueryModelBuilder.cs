@@ -51,8 +51,8 @@ static class QueryModelBuilder
         )
             Fail("another query in the type has the same name");
 
-        var parallel = !collect && Symbols.Named(attribute, "Parallel", false);
-        var depthOrdered = !collect && Symbols.Named(attribute, "DepthOrdered", false);
+        var parallel = !collect && Symbols.Named(attribute, Symbols.Member.Parallel, false);
+        var depthOrdered = !collect && Symbols.Named(attribute, Symbols.Member.DepthOrdered, false);
         if (parallel && depthOrdered)
             Fail(
                 "a depth-ordered query runs serially, parent before child, so it cannot be parallel"
@@ -146,7 +146,7 @@ static class QueryModelBuilder
                     new TermModel(
                         Symbols.Full(type),
                         kind,
-                        kind == TermKind.AnyOf ? Symbols.Named(use, "Group", 0) : -1
+                        kind == TermKind.AnyOf ? Symbols.Named(use, Symbols.Member.Group, 0) : -1
                     )
                 );
             }
@@ -170,7 +170,7 @@ static class QueryModelBuilder
         var actArgs = new List<ActArgModel>();
         if (collect)
         {
-            act = Symbols.Named<string?>(attribute, "Act", null);
+            act = Symbols.Named<string?>(attribute, Symbols.Member.Act, null);
             Act(host, act, parameters, actArgs, out actStatic, Fail);
         }
 

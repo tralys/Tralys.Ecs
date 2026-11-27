@@ -71,9 +71,9 @@ static class ScheduleEmitter
             else if (Symbols.IsAttribute(attribute, Symbols.PlaybackPoint))
             {
                 var name = attribute.ConstructorArguments.FirstOrDefault().Value as string ?? "";
-                var after = Symbols.Named<ITypeSymbol?>(attribute, "After", null);
-                var before = Symbols.Named<ITypeSymbol?>(attribute, "Before", null);
-                var finalizes = Symbols.Named(attribute, "FinalizesDestroys", false);
+                var after = Symbols.Named<ITypeSymbol?>(attribute, Symbols.Member.After, null);
+                var before = Symbols.Named<ITypeSymbol?>(attribute, Symbols.Member.Before, null);
+                var finalizes = Symbols.Named(attribute, Symbols.Member.FinalizesDestroys, false);
                 var problem =
                     points.Exists(p => p.Name == name) ? "is declared twice"
                     : finalizes && points.Exists(p => p.FinalizesDestroys)

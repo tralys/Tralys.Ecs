@@ -19,7 +19,7 @@ public sealed class ReadonlyReceiverAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (Effects.IsRuntime(start.Compilation))
+            if (Symbols.IsRuntime(start.Compilation.Assembly))
                 return;
             start.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
             start.RegisterOperationAction(

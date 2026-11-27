@@ -18,7 +18,7 @@ public sealed class EffectClosureAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationAction(compilation =>
         {
-            if (Effects.IsRuntime(compilation.Compilation))
+            if (Symbols.IsRuntime(compilation.Compilation.Assembly))
                 Runtime(compilation, new EffectGraph(compilation.Compilation));
         });
     }

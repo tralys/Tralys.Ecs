@@ -10,10 +10,8 @@ namespace Tralys.Ecs.Generators.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class OwnedByAnalyzer : DiagnosticAnalyzer
 {
-    const string Attribute = "Tralys.Ecs.Generated.OwnedByAttribute";
-
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-        [Diagnostics.OwnedElsewhere];
+        [Diagnostics.OwnedElsewhere, Diagnostics.AmbiguousOwner];
 
     public override void Initialize(AnalysisContext context)
     {
@@ -21,39 +19,81 @@ public sealed class OwnedByAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
+            var assembly = start.Compilation.Assembly;
             if (
-                start.Compilation.GetTypeByMetadataName(Attribute) is not { } owned
-                || !SymbolEqualityComparer.Default.Equals(
-                    owned.ContainingAssembly,
-                    start.Compilation.Assembly
-                )
+                !Symbols.IsRuntime(assembly)
+                || assembly.GetTypeByMetadataName(Symbols.OwnedByAttribute) is not { } owned
             )
                 return;
+            start.RegisterSymbolAction(symbol => CheckOwners(symbol, owned), SymbolKind.Method);
             start.RegisterOperationAction(
                 operation => Analyze(operation, owned),
                 OperationKind.Invocation,
                 OperationKind.MethodReference,
-                OperationKind.PropertyReference
+                OperationKind.PropertyReference,
+                OperationKind.ObjectCreation,
+                OperationKind.Unary,
+                OperationKind.Binary,
+                OperationKind.Conversion,
+                OperationKind.Increment,
+                OperationKind.Decrement,
+                OperationKind.CompoundAssignment
             );
         });
     }
 
+    static void CheckOwners(SymbolAnalysisContext context, INamedTypeSymbol owned)
+    {
+        foreach (var mark in Marks(context.Symbol, owned))
+        {
+            var (owners, members) = Read(mark);
+            foreach (var owner in owners)
+            {
+                foreach (var member in members)
+                {
+                    var count = owner
+                        .GetMembers(member)
+                        .Count(m =>
+                            m
+                                is IMethodSymbol { MethodKind: MethodKind.Ordinary }
+                                    or IPropertySymbol
+                        );
+                    if (count == 1)
+                        continue;
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                            Diagnostics.AmbiguousOwner,
+                            mark.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken)
+                                .GetLocation()
+                                ?? context.Symbol.Locations.FirstOrDefault()
+                                ?? Location.None,
+                            member,
+                            count,
+                            owner.Name
+                        )
+                    );
+                }
+            }
+        }
+    }
+
     static void Analyze(OperationAnalysisContext context, INamedTypeSymbol owned)
     {
-        var method = context.Operation switch
-        {
-            IInvocationOperation invocation => invocation.TargetMethod,
-            IMethodReferenceOperation reference => reference.Method,
-            IPropertyReferenceOperation property => property.Property.GetMethod,
-            _ => null,
-        };
-        if (method is null)
-            return;
+        if (context.Operation is IMethodReferenceOperation reference)
+            Check(context, owned, reference.Method);
+        else
+            foreach (var callee in EffectGraph.Callees(context.Operation))
+                Check(context, owned, callee.Method);
+    }
+
+    static void Check(
+        OperationAnalysisContext context,
+        INamedTypeSymbol owned,
+        IMethodSymbol method
+    )
+    {
         var definition = (method.ReducedFrom ?? method).OriginalDefinition;
-        var marks = definition
-            .GetAttributes()
-            .Where(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, owned))
-            .ToList();
+        var marks = Marks(definition, owned);
         if (marks.Count == 0)
             return;
         var caller = MemberOf(context.ContainingSymbol);
@@ -68,6 +108,13 @@ public sealed class OwnedByAnalyzer : DiagnosticAnalyzer
             )
         );
     }
+
+    static List<AttributeData> Marks(ISymbol symbol, INamedTypeSymbol owned) =>
+        [
+            .. symbol
+                .GetAttributes()
+                .Where(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, owned)),
+        ];
 
     static ISymbol MemberOf(ISymbol symbol)
     {
