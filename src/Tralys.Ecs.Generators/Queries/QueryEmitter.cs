@@ -308,7 +308,7 @@ static class QueryEmitter
                     break;
                 case ParamKind.Ref or ParamKind.OptionalRef when !p.Sparse:
                     writer.Line(
-                        $"var __t{n} = {Ecs}Generated.Plumbing.{(p.StampOnly ? "StampOnly" : "Tracked")}<{p.Type}>(in __chunk, {p.Term});"
+                        $"var __t{n} = {Ecs}Generated.Plumbing.Tracked<{p.Type}>(in __chunk, {p.Term});"
                     );
                     break;
                 case ParamKind.In or ParamKind.Optional or ParamKind.Ref or ParamKind.OptionalRef:
@@ -334,6 +334,51 @@ static class QueryEmitter
         var reduces = model.Accumulator is not null;
         if (reduces)
             writer.Line("var __a = __acc;");
+        var hoisted = new List<string>();
+        var guards = new List<string>();
+        var before = new List<string>();
+        var after = new List<string>();
+        var args = new List<string>();
+        for (var n = 0; n < parameters.Length; n++)
+            Row(parameters[n], n, hoisted, guards, before, after, args);
+        var guarded = after.Count > 0;
+        if (guarded)
+        {
+            foreach (var line in hoisted)
+                writer.Line(line);
+            writer.Line("var __at = -1;");
+            using (writer.Block("try"))
+                Rows(writer, model, guards, before, after, args, reduces, guarded);
+            // One guard per chunk, not a try per row: a try per row made generated loops about 45% slower.
+            using (writer.Block("catch"))
+            {
+                using (writer.Block("if (__at >= 0)"))
+                {
+                    writer.Line("var __i = __at;");
+                    foreach (var line in after)
+                        writer.Line(line);
+                }
+                writer.Line("throw;");
+            }
+        }
+        else
+            Rows(writer, model, guards, before, after, args, reduces, guarded);
+        if (reduces)
+            writer.Line("__acc = __a;");
+    }
+
+    static void Rows(
+        CodeWriter writer,
+        QueryModel model,
+        List<string> guards,
+        List<string> before,
+        List<string> after,
+        List<string> args,
+        bool reduces,
+        bool guarded
+    )
+    {
+        var parameters = model.Params.Items;
         using (
             writer.Block(
                 $"for (var __bits = {Ecs}Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)"
@@ -346,12 +391,6 @@ static class QueryEmitter
             writer.Line($"if (!{Ecs}Generated.Plumbing.Visits(in __chunk, __i)) continue;");
             if (parameters.Any(IsValue))
                 writer.Line($"var __p = {Ecs}Generated.Plumbing.Pending(in __chunk, __i);");
-            var guards = new List<string>();
-            var before = new List<string>();
-            var after = new List<string>();
-            var args = new List<string>();
-            for (var n = 0; n < parameters.Length; n++)
-                Row(parameters[n], n, guards, before, after, args);
             foreach (var line in guards.Concat(before))
                 writer.Line(line);
 
@@ -359,17 +398,13 @@ static class QueryEmitter
             var call = $"{target}.{model.Method}({string.Join(", ", args)})";
             if (model.IsCollect)
             {
-                writer.Line($"var __hit = {call};");
-                foreach (var line in after)
-                    writer.Line(line);
+                Call(writer, $"var __hit = {call};", after, guarded);
                 writer.Line("if (__hit)");
                 writer.Line($"    {Ecs}Generated.Plumbing.Collect(in __chunk, __i);");
             }
             else if (model.ReturnsBool)
             {
-                writer.Line($"var __go = {call};");
-                foreach (var line in after)
-                    writer.Line(line);
+                Call(writer, $"var __go = {call};", after, guarded);
                 using (writer.Block("if (!__go)"))
                 {
                     if (reduces)
@@ -379,19 +414,25 @@ static class QueryEmitter
                 }
             }
             else
-            {
-                writer.Line(call + ";");
-                foreach (var line in after)
-                    writer.Line(line);
-            }
+                Call(writer, call + ";", after, guarded);
         }
-        if (reduces)
-            writer.Line("__acc = __a;");
+    }
+
+    static void Call(CodeWriter writer, string statement, List<string> after, bool guarded)
+    {
+        if (guarded)
+            writer.Line("__at = __i;");
+        writer.Line(statement);
+        if (guarded)
+            writer.Line("__at = -1;");
+        foreach (var line in after)
+            writer.Line(line);
     }
 
     static void Row(
         ParamModel p,
         int n,
+        List<string> hoisted,
         List<string> guards,
         List<string> before,
         List<string> after,
@@ -399,6 +440,24 @@ static class QueryEmitter
     )
     {
         var value = p.Modifier.Length > 0 ? p.Modifier + " " : "";
+        // A released row's locals outlive the loop body, so the catch can release the row the body threw in.
+        var released = p.Kind is ParamKind.Ref or ParamKind.OptionalRef;
+        string Local(string type, string name, string init, string initial)
+        {
+            if (!released)
+                return $"var {name} = {init};";
+            hoisted.Add($"{type} {name} = {initial};");
+            return $"{name} = {init};";
+        }
+        string RefLocal(string name, string init)
+        {
+            if (!released)
+                return $"ref var {name} = ref {init};";
+            hoisted.Add(
+                $"scoped ref {p.Type} {name} = ref global::System.Runtime.CompilerServices.Unsafe.NullRef<{p.Type}>();"
+            );
+            return $"{name} = ref {init};";
+        }
         switch (p.Kind)
         {
             case ParamKind.Entity:
@@ -436,17 +495,20 @@ static class QueryEmitter
         var overlay = $"var __e{n} = __p ? {P}.Overlay(in __chunk, {p.Term}, __i) : -1;";
         string Overlaid(string outs) =>
             $"{P}.Overlaid<{p.Type}>(in __chunk, {p.Term}, __i, {outs})";
-        var find =
-            $"ref var __v{n} = ref __e{n} > 0 ? ref {Overlaid($"out __o{n}, out __slot{n}")} : ref {P}.Find(in __s{n}, __entities[__i], out __slot{n});";
         var stored = $"__e{n} > 0 || (__e{n} < 0 && __slot{n} >= 0)";
         if (p.Sparse)
         {
             var into = p.Kind is ParamKind.In or ParamKind.Ref ? guards : before;
             into.Add(overlay);
-            into.Add($"var __o{n} = false;");
-            into.Add($"var __slot{n} = -1;");
-            into.Add(find);
-            into.Add($"var __h{n} = {stored};");
+            into.Add(Local("bool", $"__o{n}", "false", "false"));
+            into.Add(Local("int", $"__slot{n}", "-1", "-1"));
+            into.Add(
+                RefLocal(
+                    $"__v{n}",
+                    $"__e{n} > 0 ? ref {Overlaid($"out __o{n}, out __slot{n}")} : ref {P}.Find(in __s{n}, __entities[__i], out __slot{n})"
+                )
+            );
+            into.Add(Local("bool", $"__h{n}", stored, "false"));
         }
         switch (p.Kind)
         {
@@ -463,25 +525,41 @@ static class QueryEmitter
                 return;
             case ParamKind.Ref when p.Sparse:
                 guards.Add($"if (!__h{n}) continue;");
-                before.Add($"var __b{n} = !__o{n} && {P}.Compares(in __s{n}) ? __v{n} : default;");
+                before.Add(
+                    Local(
+                        p.Type,
+                        $"__b{n}",
+                        $"{P}.Compares(in __s{n}) ? __v{n} : default",
+                        "default"
+                    )
+                );
                 args.Add($"ref __v{n}");
                 after.Add(
-                    $"if (!__o{n} && {P}.Compares(in __s{n})) {P}.Release(in __s{n}, __slot{n}, in __b{n});"
+                    $"if ({Owed($"__s{n}", n)}) {P}.Release(in __s{n}, __slot{n}, ref __v{n}, __o{n}, __entities[__i], in __b{n});"
                 );
                 return;
             case ParamKind.Ref:
-            {
-                var (gate, release) = Release(p, n);
                 before.Add(overlay);
-                before.Add($"var __o{n} = false;");
+                before.Add(Local("bool", $"__o{n}", "false", "false"));
                 before.Add(
-                    $"ref var __v{n} = ref __e{n} > 0 ? ref {Overlaid($"out __o{n}, out _")} : ref {P}.Unstamped(in __t{n}, __i);"
+                    RefLocal(
+                        $"__v{n}",
+                        $"__e{n} > 0 ? ref {Overlaid($"out __o{n}, out _")} : ref {P}.Unstamped(in __t{n}, __i)"
+                    )
                 );
-                before.Add($"var __b{n} = !__o{n} && {Gate(gate, n)} ? __v{n} : default;");
+                before.Add(
+                    Local(
+                        p.Type,
+                        $"__b{n}",
+                        $"{P}.Compares(in __t{n}) ? __v{n} : default",
+                        "default"
+                    )
+                );
                 args.Add($"ref __v{n}");
-                after.Add($"if (!__o{n} && {Gate(gate, n)}{release}");
+                after.Add(
+                    $"if ({Owed($"__t{n}", n)}) {P}.Release(in __t{n}, __i, ref __v{n}, __o{n}, in __b{n});"
+                );
                 return;
-            }
             case ParamKind.Optional when p.Sparse:
                 args.Add($"__h{n} ? {P}.Optional<{p.Type}>(in __v{n}) : default");
                 return;
@@ -493,47 +571,57 @@ static class QueryEmitter
                 return;
             case ParamKind.OptionalRef when p.Sparse:
                 before.Add(
-                    $"var __b{n} = __h{n} && !__o{n} && {P}.Compares(in __s{n}) ? __v{n} : default;"
+                    Local(
+                        p.Type,
+                        $"__b{n}",
+                        $"__h{n} && {P}.Compares(in __s{n}) ? __v{n} : default",
+                        "default"
+                    )
                 );
                 args.Add($"__h{n} ? {P}.OptionalRef<{p.Type}>(ref __v{n}) : default");
                 after.Add(
-                    $"if (__h{n} && !__o{n} && {P}.Compares(in __s{n})) {P}.Release(in __s{n}, __slot{n}, in __b{n});"
+                    $"if (__h{n} && {Owed($"__s{n}", n)}) {P}.Release(in __s{n}, __slot{n}, ref __v{n}, __o{n}, __entities[__i], in __b{n});"
                 );
                 return;
             case ParamKind.OptionalRef:
             {
-                var (gate, release) = Release(p, n);
                 before.Add(overlay);
-                before.Add($"var __o{n} = false;");
+                before.Add(Local("bool", $"__o{n}", "false", "false"));
                 before.Add(
-                    $"var __h{n} = __e{n} > 0 || (__e{n} < 0 && {P}.HasRow(in __chunk, {p.Term}, __i));"
+                    Local(
+                        "bool",
+                        $"__h{n}",
+                        $"__e{n} > 0 || (__e{n} < 0 && {P}.HasRow(in __chunk, {p.Term}, __i))",
+                        "false"
+                    )
                 );
                 before.Add(
-                    $"ref var __v{n} = ref __e{n} > 0 ? ref {Overlaid($"out __o{n}, out _")} : ref (__h{n} ? ref {P}.Unstamped(in __t{n}, __i) : ref global::System.Runtime.CompilerServices.Unsafe.NullRef<{p.Type}>());"
+                    RefLocal(
+                        $"__v{n}",
+                        $"__e{n} > 0 ? ref {Overlaid($"out __o{n}, out _")} : ref (__h{n} ? ref {P}.Unstamped(in __t{n}, __i) : ref global::System.Runtime.CompilerServices.Unsafe.NullRef<{p.Type}>())"
+                    )
                 );
                 before.Add(
-                    $"var __b{n} = __h{n} && !__o{n} && {Gate(gate, n)} ? __v{n} : default;"
+                    Local(
+                        p.Type,
+                        $"__b{n}",
+                        $"__h{n} && {P}.Compares(in __t{n}) ? __v{n} : default",
+                        "default"
+                    )
                 );
                 args.Add($"__h{n} ? {P}.OptionalRef<{p.Type}>(ref __v{n}) : default");
-                after.Add($"if (__h{n} && !__o{n} && {Gate(gate, n)}{release}");
+                after.Add(
+                    $"if (__h{n} && {Owed($"__t{n}", n)}) {P}.Release(in __t{n}, __i, ref __v{n}, __o{n}, in __b{n});"
+                );
                 return;
             }
         }
     }
 
+    // The no-op test stays in the row loop, so an unchanged row makes no call.
+    static string Owed(string term, int n) =>
+        $"{Ecs}Generated.Plumbing.Compares(in {term}) && (__o{n} || !{Ecs}Generated.Plumbing.Same(in __b{n}, in __v{n}))";
+
     static bool IsValue(ParamModel p) =>
         p.Kind is ParamKind.In or ParamKind.Ref or ParamKind.Optional or ParamKind.OptionalRef;
-
-    static string Gate(string gate, int n) =>
-        gate == "Tracks" ? $"__t{n}.Tracks" : $"{Ecs}Generated.Plumbing.Compares(in __t{n})";
-
-    // Indexes stay current under Untracked() too, so their release gates on Compares, not Tracks.
-    // The compare stays in the row loop so an unchanged row makes no call; the call does the index, buffer and stamp work.
-    static (string Gate, string Release) Release(ParamModel p, int n) =>
-        p.StampOnly
-            ? ("Tracks", $") {Ecs}Generated.Plumbing.StampIfChanged(in __t{n}, __i, in __b{n});")
-            : (
-                "Compares",
-                $" && !{Ecs}Generated.Plumbing.Same(in __b{n}, in __v{n})) {Ecs}Generated.Plumbing.Changed(in __t{n}, __i, in __b{n});"
-            );
 }

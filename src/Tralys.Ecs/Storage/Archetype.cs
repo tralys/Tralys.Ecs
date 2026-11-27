@@ -247,17 +247,10 @@ internal sealed class Archetype
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Stamp(int trackedSlot, int row, ulong version)
     {
-        StampOnly(trackedSlot, row, version);
-        if (propagator is not null && propagates[trackedSlot])
-            propagator.Propagate(Entities[row], TrackedTypes[trackedSlot], version);
-    }
-
-    // The caller has ruled out propagation; a call here would make inlined row loops spill.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void StampOnly(int trackedSlot, int row, ulong version)
-    {
         stamps[(row * trackedCount) + trackedSlot].Changed = version;
         RaiseMax(trackedSlot, row, version);
+        if (propagator is not null && propagates[trackedSlot])
+            propagator.Propagate(Entities[row], TrackedTypes[trackedSlot], version);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

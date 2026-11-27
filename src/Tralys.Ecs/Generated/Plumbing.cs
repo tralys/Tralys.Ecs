@@ -75,8 +75,8 @@ public static class Plumbing
     public static int Overlay(in ChunkView chunk, int term, int row) => chunk.Overlay(term, row);
 
     /// <summary>Value term <paramref name="term"/> of a row <see cref="Overlay"/> reports present. When <paramref name="recorded"/>, the
-    /// value lives in the recorded change, whose apply stamps it, so the row is not released; otherwise it is in storage, at sparse
-    /// <paramref name="slot"/>, or -1 for a column.</summary>
+    /// value lives in the recorded change, whose apply stamps it; otherwise it is in storage, at sparse <paramref name="slot"/>, or -1 for a
+    /// column.</summary>
     public static ref T Overlaid<T>(
         in ChunkView chunk,
         int term,
@@ -89,15 +89,10 @@ public static class Plumbing
     /// <summary>The column of value term <paramref name="term"/>, or an empty span when the archetype lacks it.</summary>
     public static Span<T> Column<T>(in ChunkView chunk, int term) => chunk.Column<T>(term);
 
-    /// <summary>The column of value term <paramref name="term"/> for writing; pass each written row that is no longer <see cref="Same{T}"/> to <see cref="Changed{T}"/>.</summary>
+    /// <summary>The column of value term <paramref name="term"/> for writing; pass each written row that is no longer <see cref="Same{T}"/>
+    /// to <see cref="Release{T}(in TrackedSpan{T}, int, ref T, bool, in T)"/>.</summary>
     public static TrackedSpan<T> Tracked<T>(in ChunkView chunk, int term)
         where T : struct, IMutableComponent => chunk.Tracked<T>(term);
-
-    /// <summary>Value term <paramref name="term"/> of a type with no index, no propagated changes and no buffers, for
-    /// <see cref="StampIfChanged{T}"/>.</summary>
-    /// <exception cref="InvalidOperationException">The type is indexed, propagates changes or owns buffers.</exception>
-    public static TrackedSpan<T> StampOnly<T>(in ChunkView chunk, int term)
-        where T : struct, IMutableComponent => chunk.StampOnly<T>(term);
 
     /// <summary>Whether value term <paramref name="term"/> is present and enabled on <paramref name="row"/>.</summary>
     public static bool HasRow(in ChunkView chunk, int term, int row) => chunk.HasRow(term, row);
@@ -109,17 +104,13 @@ public static class Plumbing
     /// <summary>Adds <paramref name="row"/>'s entity to the snapshot of a collect-then-act run.</summary>
     public static void Collect(in ChunkView chunk, int row) => chunk.Collect(row);
 
-    /// <summary>Whether <see cref="Changed{T}"/> has work to do: the row is stamped, or the type is indexed or owns buffers.</summary>
-    public static bool Compares<T>(in TrackedSpan<T> span)
-        where T : struct, IMutableComponent => span.Compares;
-
     /// <summary>A writable ref to <paramref name="row"/>'s value that stamps nothing until the row is released.</summary>
     public static ref T Unstamped<T>(in TrackedSpan<T> span, int row)
         where T : struct, IMutableComponent => ref span.Unstamped(row);
 
-    /// <summary>Stamps <paramref name="row"/> if it differs from <paramref name="before"/>, and nothing else.</summary>
-    public static void StampIfChanged<T>(in TrackedSpan<T> span, int row, in T before)
-        where T : struct, IMutableComponent => span.StampIfChanged(row, in before);
+    /// <summary>Whether a release of the span's rows has work to do: the row is stamped, or the type is indexed or owns buffers.</summary>
+    public static bool Compares<T>(in TrackedSpan<T> span)
+        where T : struct, IMutableComponent => span.Compares;
 
     /// <summary>True when <paramref name="current"/> holds the same bytes as <paramref name="before"/>; a type holding references never
     /// does.</summary>
@@ -137,22 +128,37 @@ public static class Plumbing
             )
         );
 
-    /// <summary>For a <paramref name="row"/> that no longer matches <paramref name="before"/>: stamps it, moves its index entries and
-    /// frees replaced buffers.</summary>
-    public static void Changed<T>(in TrackedSpan<T> span, int row, in T before)
-        where T : struct, IMutableComponent => span.Changed(row, in before);
+    /// <summary>If <paramref name="row"/>'s value differs from <paramref name="before"/>, frees replaced buffers, stamps it and moves its
+    /// index entries; a <paramref name="recorded"/> value, held by a waiting change, is marked for that change's apply instead.</summary>
+    public static void Release<T>(
+        in TrackedSpan<T> span,
+        int row,
+        ref T value,
+        bool recorded,
+        in T before
+    )
+        where T : struct, IMutableComponent => span.Release(row, ref value, recorded, in before);
 
     /// <summary>The entity's value, or a null ref with <paramref name="slot"/> -1 when it has none.</summary>
     public static ref T Find<T>(in SparseTerm<T> term, Entity entity, out int slot)
         where T : struct, IComponent => ref term.FindSlot(entity, out slot);
 
-    /// <summary>Whether <see cref="Release{T}(in SparseTerm{T}, int, in T)"/> has work to do: writes are stamped, or the type is indexed or owns buffers.</summary>
+    /// <summary>Whether a release of the term's values has work to do: writes are stamped, or the type is indexed or owns buffers.</summary>
     public static bool Compares<T>(in SparseTerm<T> term)
         where T : struct, IComponent => term.Compares;
 
-    /// <summary>If the value in <paramref name="slot"/> differs from <paramref name="before"/>, stamps it, moves its index entries and frees replaced buffers.</summary>
-    public static void Release<T>(in SparseTerm<T> term, int slot, in T before)
-        where T : struct, IComponent => term.Release(slot, in before);
+    /// <summary>If the value in <paramref name="slot"/> differs from <paramref name="before"/>, frees replaced buffers, stamps it and moves
+    /// its index entries; a <paramref name="recorded"/> value of <paramref name="entity"/>, held by a waiting change, is marked for that
+    /// change's apply instead.</summary>
+    public static void Release<T>(
+        in SparseTerm<T> term,
+        int slot,
+        ref T value,
+        bool recorded,
+        Entity entity,
+        in T before
+    )
+        where T : struct, IComponent => term.Release(slot, ref value, recorded, entity, in before);
 
     /// <summary>An optional term over <paramref name="value"/>; a null ref makes it empty.</summary>
     public static Optional<T> Optional<T>(ref readonly T value)

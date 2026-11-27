@@ -107,7 +107,7 @@ public ref struct ChunkView
         where T : struct, IMutableComponent
     {
         CheckDeclaredWrite<T>();
-        return Tracked<T>(ColumnOf<T>(), archetype.TrackedSlot(ComponentType<T>.Index), true);
+        return Tracked<T>(ColumnOf<T>(), archetype.TrackedSlot(ComponentType<T>.Index));
     }
 
     /// <summary>Writes that stamp nothing; consumers never see them as changes. Not for indexed or buffer-owning types, whose writes must be
@@ -146,23 +146,7 @@ public ref struct ChunkView
     }
 
     internal readonly TrackedSpan<T> Tracked<T>(int term)
-        where T : struct, IMutableComponent =>
-        Tracked<T>(Column<T>(term), match.Tracked[term], true);
-
-    internal readonly TrackedSpan<T> StampOnly<T>(int term)
-        where T : struct, IMutableComponent
-    {
-        var type = query.shape.Types[term];
-        var layout = world.layout;
-        if (
-            layout.IndexBase[type] >= 0
-            || layout.PropagatesToAncestors[type]
-            || layout.PropagatesToSources[type]
-            || layout.OwnsBuffers[type]
-        )
-            ThrowNotStampOnly(typeof(T).Name);
-        return Tracked<T>(Column<T>(term), match.Tracked[term], false);
-    }
+        where T : struct, IMutableComponent => Tracked<T>(Column<T>(term), match.Tracked[term]);
 
     internal readonly bool HasRow(int term, int row)
     {
@@ -219,7 +203,7 @@ public ref struct ChunkView
         return archetype.Values<T>(column).AsSpan(start, Count);
     }
 
-    readonly TrackedSpan<T> Tracked<T>(Span<T> values, int tracked, bool maintainsIndexes)
+    readonly TrackedSpan<T> Tracked<T>(Span<T> values, int tracked)
         where T : struct, IMutableComponent =>
         new(
             values,
@@ -228,7 +212,7 @@ public ref struct ChunkView
             tracking || buffer is null ? tracked : -1,
             version,
             buffer is null ? world : null,
-            maintainsIndexes ? IndexesOf(ComponentType<T>.Index) : null,
+            IndexesOf(ComponentType<T>.Index),
             BuffersOf(ComponentType<T>.Index),
             buffer
         );
@@ -253,11 +237,6 @@ public ref struct ChunkView
     readonly World? IndexesOf(int type) => world.layout.IndexBase[type] >= 0 ? world : null;
 
     readonly World? BuffersOf(int type) => world.layout.OwnsBuffers[type] ? world : null;
-
-    static void ThrowNotStampOnly(string name) =>
-        throw new InvalidOperationException(
-            $"{name} is indexed or propagates changes, but this query was generated for a type that does neither; rebuild it."
-        );
 
     readonly void CheckDeclaredWrite<T>()
         where T : struct
@@ -299,7 +278,7 @@ public readonly ref struct ChunkContext
 /// <summary>A chunk's column of <typeparamref name="T"/>. The indexer reads; <see cref="Edit"/> writes one row and, on dispose, stamps it
 /// and moves its index entries only if its value changed.</summary>
 [Borrow]
-public readonly ref struct TrackedSpan<T>
+public readonly ref struct TrackedSpan<T> : IReleaseSlot<T>
     where T : struct, IMutableComponent
 {
     readonly Span<T> values;
@@ -354,43 +333,56 @@ public readonly ref struct TrackedSpan<T>
 
     internal ref T Unstamped(int row) => ref values[row];
 
-    internal void StampIfChanged(int row, in T before)
+    internal void Release(int row, ref T value, bool recorded, in T before)
     {
-        if (
-            !ComponentOpsOf<T>.Equals(
-                ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
-                ref Unsafe.As<T, byte>(ref values[row])
-            )
-        )
-            archetype.StampOnly(tracked, start + row, Version);
+        if (!recorded)
+        {
+            WriteScope.Release(ref Unsafe.AsRef(in this), row, in before);
+            return;
+        }
+        var slot = new RecordedSlot<T>(
+            ref value,
+            archetype.Entities[start + row],
+            ComponentType<T>.Index,
+            tracked >= 0 ? serial : null,
+            indexes,
+            buffers,
+            buffer
+        );
+        WriteScope.Release(ref slot, 0, in before);
     }
 
-    internal void Release(int row, in T before)
-    {
-        if (
-            !ComponentOpsOf<T>.Equals(
-                ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
-                ref Unsafe.As<T, byte>(ref values[row])
-            )
-        )
-            Changed(row, in before);
-    }
+    bool IReleaseSlot<T>.Compares => Compares;
 
-    // A partitioned run records the index move for the join.
-    internal void Changed(int row, in T before)
+    bool IReleaseSlot<T>.Stale => false;
+
+    ref T IReleaseSlot<T>.At(int row) => ref values[row];
+
+    void IReleaseSlot<T>.ReleaseBuffers(int row, in T before) =>
+        buffers?.ReleaseBuffers(
+            ComponentType<T>.Index,
+            in before,
+            in values[row],
+            buffer is not null
+        );
+
+    void IReleaseSlot<T>.Stamp(int row)
     {
-        ref var value = ref values[row];
-        buffers?.ReleaseBuffers(ComponentType<T>.Index, in before, in value, buffer is not null);
         if (Tracks)
             archetype.Stamp(tracked, start + row, Version);
+    }
+
+    void IReleaseSlot<T>.Notify(int row, in T before) { }
+
+    // A partitioned run records the index move for the join.
+    void IReleaseSlot<T>.Reindex(int row, in T before) =>
         indexes?.IndexWritten(
             archetype.Entities[start + row],
             ComponentType<T>.Index,
             buffer,
             in before,
-            in value
+            in values[row]
         );
-    }
 }
 
 /// <summary>A write to one row of a <see cref="TrackedSpan{T}"/>.</summary>
@@ -420,8 +412,7 @@ public ref struct ColumnEdit<T>
         if (disposed)
             return;
         disposed = true;
-        if (span.Compares)
-            span.Release(row, in before);
+        span.Release(row, ref span.Unstamped(row), false, in before);
     }
 }
 
@@ -480,22 +471,33 @@ public readonly ref struct SparseTerm<T>
         return ref storage.Values[at];
     }
 
-    internal void Release(int slot, in T before)
+    internal void Release(int slot, ref T value, bool recorded, Entity entity, in T before)
     {
-        if (storage is null)
-            return;
-        ref var value = ref storage.Values[slot];
-        if (
-            ComponentOpsOf<T>.Equals(
-                ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
-                ref Unsafe.As<T, byte>(ref value)
-            )
-        )
-            return;
-        buffers?.ReleaseBuffers(storage.Type, in before, in value, buffer is not null);
-        if (Tracks)
-            storage.Stamp(slot, serial?.version ?? version);
-        indexes?.IndexWritten(storage.Owners[slot], storage.Type, buffer, in before, in value);
+        if (recorded)
+        {
+            var recordedSlot = new RecordedSlot<T>(
+                ref value,
+                entity,
+                ComponentType<T>.Index,
+                version != 0 ? serial : null,
+                indexes,
+                buffers,
+                buffer
+            );
+            WriteScope.Release(ref recordedSlot, 0, in before);
+        }
+        else if (storage is not null)
+        {
+            var stored = new SparseSlot<T>(
+                storage,
+                Tracks,
+                serial?.version ?? version,
+                indexes,
+                buffers,
+                buffer
+            );
+            WriteScope.Release(ref stored, slot, in before);
+        }
     }
 }
 
@@ -539,8 +541,8 @@ public ref struct SparseEdit<T>
         if (disposed)
             return;
         disposed = true;
-        if (slot >= 0 && term.Compares)
-            term.Release(slot, in before);
+        if (slot >= 0)
+            term.Release(slot, ref value, false, default, in before);
     }
 }
 

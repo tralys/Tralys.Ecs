@@ -613,37 +613,52 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         ref var incoming = ref Unsafe.As<byte, TRow>(ref row);
         var at = Upsert(entity, incoming.RowKey, out var block, out var added, reason);
         ref var stored = ref block.Rows[at];
-        if (
-            added
-            || !ComponentOpsOf<TRow>.Equals(
-                ref Unsafe.As<TRow, byte>(ref stored),
-                ref Unsafe.As<TRow, byte>(ref incoming)
-            )
-        )
+        if (added)
         {
-            if (!added && ownsBuffers)
-                world.FreeReplacedBuffers(
-                    Type,
-                    ref Unsafe.As<TRow, byte>(ref stored),
-                    ref Unsafe.As<TRow, byte>(ref incoming)
-                );
             stored = incoming;
-            if (added)
-                NotifyAdded(block, at, reason);
-            else
-                Stamp(block, at);
+            NotifyAdded(block, at, reason);
+            return;
         }
+        var before = stored;
+        stored = incoming;
+        Release(block, at, in before);
     }
 
-    public void Changed(Block block, int at, in TRow before)
+    public bool Release(Block block, int at, in TRow before)
     {
-        if (ownsBuffers)
-            world.FreeReplacedBuffers(
-                Type,
-                ref Unsafe.As<TRow, byte>(ref Unsafe.AsRef(in before)),
-                ref Unsafe.As<TRow, byte>(ref block.Rows[at])
-            );
-        Stamp(block, at);
+        var slot = new Slot(this, block);
+        return WriteScope.Release(ref slot, at, in before);
+    }
+
+    public void Refuse(Block block, int at, in TRow before)
+    {
+        var slot = new Slot(this, block);
+        WriteScope.Refuse(ref slot, at, in before);
+    }
+
+    internal readonly ref struct Slot(RowStore<TKey, TRow> store, Block block) : IReleaseSlot<TRow>
+    {
+        public bool Compares => true;
+
+        public bool Stale => false;
+
+        public ref TRow At(int row) => ref block.Rows[row];
+
+        public void ReleaseBuffers(int row, in TRow before)
+        {
+            if (store.ownsBuffers)
+                store.world.FreeReplacedBuffers(
+                    store.Type,
+                    ref Unsafe.As<TRow, byte>(ref Unsafe.AsRef(in before)),
+                    ref Unsafe.As<TRow, byte>(ref block.Rows[row])
+                );
+        }
+
+        public void Stamp(int row) => store.Stamp(block, row);
+
+        public void Notify(int row, in TRow before) { }
+
+        public void Reindex(int row, in TRow before) { }
     }
 
     public override void ApplyRemove(World world, Entity entity, ref byte row)

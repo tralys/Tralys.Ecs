@@ -105,7 +105,7 @@ public sealed partial class World
         public int Target;
     }
 
-    struct TypeState
+    internal struct TypeState
     {
         public int Type;
         public bool Before;
@@ -496,7 +496,20 @@ public sealed partial class World
     void ApplyWalk(Exception? fault)
     {
         if (stage.IsEmpty)
+        {
+            if (
+                fault is not null
+                && hasIndexes
+                && contested.Count > 0
+                && TakeConflicts() is { } conflict
+            )
+                throw new AggregateException(
+                    "The query body threw, and the rows it had written collide in a unique index.",
+                    fault,
+                    conflict
+                );
             return;
+        }
         version++;
         try
         {
@@ -1283,15 +1296,17 @@ public sealed partial class World
         if (!hasIndexes)
             return;
         // Folds are in record order and the loop above is not; the order picks which entity a shared unique key goes to.
+        var edits = 0;
         for (var f = 0; f < foldCount; f++)
         {
             if (!folds[f].Cancelled)
-                RefreshFoldIndexes(records, in folds[f]);
+                edits = AddFoldIndexEdits(records, in folds[f], edits);
         }
+        JoinIndexEdits(indexEdits.AsSpan(0, edits));
     }
 
-    // Runs once the slot is no longer pending, so the index reads stored values rather than the overlay.
-    void RefreshFoldIndexes(Span<CommandRecord> records, in EntityFold fold)
+    // Joined once the slot is no longer pending, so the index reads stored values rather than the overlay.
+    int AddFoldIndexEdits(Span<CommandRecord> records, in EntityFold fold, int count)
     {
         var moved =
             fold.Created
@@ -1300,17 +1315,20 @@ public sealed partial class World
         var lane = moved ? fold.LaneRecord : -1;
         for (var s = fold.FirstState; s >= 0; s = states[s].Next)
         {
-            indexAt = Math.Max(
-                IndexPositionOf(records, states[s].ChangedBy),
-                IndexPositionOf(records, lane)
-            );
-            RefreshIndexes(fold.Entity, states[s].Type);
+            if (layout.IndexBase[states[s].Type] >= 0)
+                count = AddIndexEdit(
+                    count,
+                    fold.Entity,
+                    states[s].Type,
+                    Math.Max(
+                        IndexPositionOf(records, states[s].ChangedBy),
+                        IndexPositionOf(records, lane)
+                    )
+                );
         }
         if (moved || fold.Partition >= 0)
-        {
-            indexAt = IndexPositionOf(records, lane);
-            RefreshAllIndexes(fold.Entity);
-        }
+            count = AddIndexEdit(count, fold.Entity, -1, IndexPositionOf(records, lane));
+        return count;
     }
 
     Archetype TargetOf(ref EntityFold fold)
@@ -1433,12 +1451,13 @@ public sealed partial class World
             var storage = StoredSparse(type);
             var at = storage.SlotOf(entity.Index);
             ref var current = ref storage.RowRef(at);
-            if (!Unsafe.IsNullRef(ref incoming) && Overwrites(ref state, ref current, ref incoming))
-            {
-                storage.WriteFrom(at, ref incoming);
-                if (state.Tracked && storage.Stamped)
-                    Stamp(StampsAdded(in state), storage, at);
-            }
+            if (
+                !Unsafe.IsNullRef(ref incoming)
+                && Overwrites(ref state, ref current, ref incoming)
+                && state.Tracked
+                && storage.Stamped
+            )
+                Stamp(StampsAdded(in state), storage, at);
             return ref current;
         }
         var archetype = slot.Placed;
@@ -1453,10 +1472,7 @@ public sealed partial class World
             && !Unsafe.IsNullRef(ref incoming)
             && Overwrites(ref state, ref cell, ref incoming)
         )
-        {
-            registry[type].Column.Store(archetype.Columns[typeSlot.Column], row, ref incoming);
             written = true;
-        }
         var enable = typeSlot.Enable;
         var flips = enable >= 0 && archetype.IsEnabled(enable, row) != state.Enable;
         if (flips)
@@ -1468,20 +1484,8 @@ public sealed partial class World
         return ref cell;
     }
 
-    // Equal values write nothing; an overwrite captures a replace-only change and frees the buffers it drops before the write.
-    unsafe bool Overwrites(ref TypeState state, ref byte cell, ref byte incoming)
-    {
-        if (state.Added)
-            return true;
-        var type = state.Type;
-        if (registry[type].Ops.ValuesEqual(ref cell, ref incoming))
-            return false;
-        if (layout.ReplaceOnly[type])
-            Replaced(ref state, ref cell, ref incoming);
-        if (layout.OwnsBuffers[type])
-            FreeReplacedBuffers(type, ref cell, ref incoming);
-        return true;
-    }
+    bool Overwrites(ref TypeState state, ref byte cell, ref byte incoming) =>
+        registry[state.Type].Column.Overwrite(this, ref state, ref cell, ref incoming);
 
     static TypeState Adding(int type, bool tracked) =>
         new()
@@ -1724,7 +1728,7 @@ public sealed partial class World
         }
     }
 
-    void Replaced(ref TypeState state, ref byte oldValue, ref byte newValue)
+    internal void Replaced(ref TypeState state, ref byte oldValue, ref byte newValue)
     {
         state.Replaced = true;
         (state.ReplacedOld, state.ReplacedNew) = observers.CaptureReplace(

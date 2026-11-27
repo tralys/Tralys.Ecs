@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace Tralys.Ecs;
 
@@ -642,7 +643,7 @@ public sealed class CachedQuery
 
     /// <summary>Runs <paramref name="kernel"/> over every matched chunk through the world's executor. The body may not change the world
     /// directly: structural changes go through <see cref="ChunkView.Commands"/>, value writes through the chunk's columns. When a chunk
-    /// throws, every command and index edit the run recorded is dropped; column writes already made stay.</summary>
+    /// throws, every command the run recorded is dropped; column writes already made stay, and indexes follow them.</summary>
     public void RunParallel<TKernel>(ref TKernel kernel)
         where TKernel : struct, IChunkKernel
     {
@@ -658,22 +659,20 @@ public sealed class CachedQuery
             Buffers = RentWorkers(executor.WorkerCount),
             Since = since,
         };
-        var completed = false;
-        IndexConflictException? conflict;
         world.parallelDepth++;
         world.iterationDepth++;
+        Exception? fault = null;
         try
         {
             executor.Run(ref job, items);
-            completed = true;
         }
-        finally
+        catch (Exception error)
         {
-            conflict = EndPartitioned(completed);
-            Finish(completed, runVersion);
+            fault = error;
         }
-        if (conflict is not null)
-            throw conflict;
+        var conflict = EndPartitioned(fault is null);
+        Finish(fault is null, runVersion);
+        ThrowPartitioned(fault, conflict);
     }
 
     /// <summary>Folds matched chunks through the world's executor and combines the partials in chunk order, so the result does not depend on the workers. The body may not change the world directly.</summary>
@@ -697,22 +696,20 @@ public sealed class CachedQuery
             Since = since,
             Partials = slots,
         };
-        var completed = false;
-        IndexConflictException? conflict;
         world.parallelDepth++;
         world.iterationDepth++;
+        Exception? fault = null;
         try
         {
             executor.Run(ref job, items);
-            completed = true;
         }
-        finally
+        catch (Exception error)
         {
-            conflict = EndPartitioned(completed);
-            Finish(completed, runVersion);
+            fault = error;
         }
-        if (conflict is not null)
-            throw conflict;
+        var conflict = EndPartitioned(fault is null);
+        Finish(fault is null, runVersion);
+        ThrowPartitioned(fault, conflict);
         var result = TAccumulator.Identity;
         for (var i = 0; i < items; i++)
             result = TAccumulator.Combine(result, slots[i]);
@@ -728,13 +725,28 @@ public sealed class CachedQuery
         return workerBuffers;
     }
 
+    static void ThrowPartitioned(Exception? fault, IndexConflictException? conflict)
+    {
+        if (fault is not null && conflict is not null)
+            throw new AggregateException(
+                "A parallel body threw, and the rows written before it collide in a unique index.",
+                fault,
+                conflict
+            );
+        if (fault is not null)
+            ExceptionDispatchInfo.Throw(fault);
+        if (conflict is not null)
+            throw conflict;
+    }
+
+    // Index edits join even after a fault: the columns already hold what the finished chunks wrote.
     IndexConflictException? EndPartitioned(bool completed)
     {
         world.parallelDepth--;
         if (world.iterationDepth > 0)
             world.iterationDepth--;
         var rented = workerBuffers.AsSpan(0, rentedWorkers);
-        var conflict = completed ? world.ApplyIndexEdits(rented) : null;
+        var conflict = world.ApplyIndexEdits(rented);
         foreach (var buffer in rented)
         {
             world.chunksVisited += buffer.chunksVisited;

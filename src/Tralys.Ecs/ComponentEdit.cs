@@ -10,18 +10,13 @@ public ref struct ComponentEdit<T>
     where T : struct, IMutableComponent
 {
     World? world;
-    readonly ref T value;
+    StoredSlot<T> slot;
     readonly T original;
-    readonly ValueLocation location;
-    readonly Entity entity;
-    readonly bool track;
-    readonly bool indexed;
+    readonly SparseStorage? sparse;
     readonly int structural;
     readonly int sparseMoves;
     readonly PayloadStore? payloads;
     readonly int payloadResets;
-    readonly int indexRefreshes;
-    readonly bool owns;
 
     internal ComponentEdit(
         World world,
@@ -31,24 +26,23 @@ public ref struct ComponentEdit<T>
     )
     {
         this.world = world;
-        this.value = ref value;
-        this.location = location;
-        this.entity = entity;
-        track = location.IsTracked || location.Kind == LocationKind.Overlay;
-        indexed = world.hasIndexes && world.layout.IndexBase[ComponentType<T>.Index] >= 0;
-        owns = world.layout.OwnsBuffers[ComponentType<T>.Index];
-        original =
-            (track || indexed || owns) && !RuntimeHelpers.IsReferenceOrContainsReferences<T>()
-                ? value
-                : default;
+        slot = new StoredSlot<T>(
+            world,
+            entity,
+            ComponentType<T>.Index,
+            ref value,
+            in location,
+            watchesRefreshes: true
+        );
+        original = WriteScope.Before<T, StoredSlot<T>>(ref slot, 0);
         structural = world.structuralCount;
+        sparse = location.Sparse;
         sparseMoves = location.Sparse?.Moves ?? 0;
         if (location.Kind == LocationKind.Overlay)
         {
             payloads = world.stage.Payloads<T>(ComponentType<T>.Index);
             payloadResets = payloads.Resets;
         }
-        indexRefreshes = world.indexRefreshes;
     }
 
     /// <summary>The component by <c>ref</c>; writes land at once.</summary>
@@ -57,6 +51,7 @@ public ref struct ComponentEdit<T>
     {
         get
         {
+            ref var value = ref slot.At(0);
             if (Unsafe.IsNullRef(ref value))
                 Optional<T>.ThrowEmpty();
             CheckMoves();
@@ -70,7 +65,7 @@ public ref struct ComponentEdit<T>
             world is not null
             && (
                 world.structuralCount != structural
-                || (location.Sparse is { } storage && storage.Moves != sparseMoves)
+                || (sparse is not null && sparse.Moves != sparseMoves)
                 || (payloads is not null && payloads.Resets != payloadResets)
             )
         )
@@ -80,7 +75,7 @@ public ref struct ComponentEdit<T>
     }
 
     /// <summary>False for an edit of a component the entity lacks or holds disabled, from <c>FindEdit</c>, or for <c>default</c>.</summary>
-    public readonly bool HasValue => !Unsafe.IsNullRef(ref value);
+    public readonly bool HasValue => !Unsafe.IsNullRef(ref slot.At(0));
 
     /// <summary>Stamps the row, unless an untracked scope is open now, and moves its index entries if the value changed; a second dispose
     /// does nothing.</summary>
@@ -93,32 +88,8 @@ public ref struct ComponentEdit<T>
         CheckMoves();
         var target = world;
         world = null;
-        if (!track && !indexed && !owns)
-            return;
-        var copy = original;
-        var changed = !ComponentOpsOf<T>.Equals(
-            ref Unsafe.As<T, byte>(ref copy),
-            ref Unsafe.As<T, byte>(ref value)
-        );
-        if (owns && changed)
-            target.ReleaseBuffers(ComponentType<T>.Index, in copy, in value, parallel: false);
-        var refreshedMeanwhile = indexed && target.indexRefreshes != indexRefreshes;
-        if (!changed && !refreshedMeanwhile)
-            return;
-        if (track && changed)
-        {
-            if (location.Kind == LocationKind.Overlay)
-                target.EditedRecorded(entity, ComponentType<T>.Index);
-            else
-                target.Stamp(location);
-        }
-        if (indexed)
-        {
-            if (refreshedMeanwhile)
-                target.RefreshIndexes(entity, ComponentType<T>.Index);
-            else
-                target.RefreshChangedIndexes(entity, ComponentType<T>.Index, in copy, in value);
+        WriteScope.Release(ref slot, 0, in original);
+        if (slot.Indexed)
             target.ThrowIndexConflicts();
-        }
     }
 }

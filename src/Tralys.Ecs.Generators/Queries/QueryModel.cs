@@ -48,8 +48,7 @@ sealed record ParamModel(
     int Term,
     bool Sparse,
     string Modifier,
-    bool RefStruct,
-    bool StampOnly
+    bool RefStruct
 );
 
 sealed record TermModel(string Type, TermKind Kind, int Group, bool Sparse);

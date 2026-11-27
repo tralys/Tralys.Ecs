@@ -1,1 +1,3 @@
 #nullable enable
+static Tralys.Ecs.Generated.Plumbing.Release<T>(in Tralys.Ecs.SparseTerm<T> term, int slot, ref T value, bool recorded, Tralys.Ecs.Entity entity, in T before) -> void
+static Tralys.Ecs.Generated.Plumbing.Release<T>(in Tralys.Ecs.TrackedSpan<T> span, int row, ref T value, bool recorded, in T before) -> void

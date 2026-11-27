@@ -1387,7 +1387,6 @@ static Tralys.Ecs.Generated.BufferOps.For<THandle>() -> Tralys.Ecs.Generated.Buf
 static Tralys.Ecs.Generated.IndexFactory.Multi<TComponent, TKey, TKeyer>() -> Tralys.Ecs.Generated.IndexFactory
 static Tralys.Ecs.Generated.IndexFactory.Ordered<TComponent, TKey, TKeyer>() -> Tralys.Ecs.Generated.IndexFactory
 static Tralys.Ecs.Generated.IndexFactory.Unique<TComponent, TKey, TKeyer>() -> Tralys.Ecs.Generated.IndexFactory
-static Tralys.Ecs.Generated.Plumbing.Changed<T>(in Tralys.Ecs.TrackedSpan<T> span, int row, in T before) -> void
 static Tralys.Ecs.Generated.Plumbing.Collect(in Tralys.Ecs.ChunkView chunk, int row) -> void
 static Tralys.Ecs.Generated.Plumbing.Column<T>(in Tralys.Ecs.ChunkView chunk, int term) -> System.Span<T>
 static Tralys.Ecs.Generated.Plumbing.Compares<T>(in Tralys.Ecs.SparseTerm<T> term) -> bool
@@ -1404,15 +1403,12 @@ static Tralys.Ecs.Generated.Plumbing.Overlaid<T>(in Tralys.Ecs.ChunkView chunk, 
 static Tralys.Ecs.Generated.Plumbing.Overlay(in Tralys.Ecs.ChunkView chunk, int term, int row) -> int
 static Tralys.Ecs.Generated.Plumbing.ParentTerm<T>(in Tralys.Ecs.ChunkView chunk, Tralys.Ecs.Entity entity) -> Tralys.Ecs.Parent<T>
 static Tralys.Ecs.Generated.Plumbing.Pending(in Tralys.Ecs.ChunkView chunk, int row) -> bool
-static Tralys.Ecs.Generated.Plumbing.Release<T>(in Tralys.Ecs.SparseTerm<T> term, int slot, in T before) -> void
 static Tralys.Ecs.Generated.Plumbing.RowMask(in Tralys.Ecs.ChunkView chunk) -> ulong
 static Tralys.Ecs.Generated.Plumbing.Rows<TKey, TRow>(Tralys.Ecs.Commands commands, Tralys.Ecs.Entity entity) -> Tralys.Ecs.CommandRows<TKey, TRow>
 static Tralys.Ecs.Generated.Plumbing.Rows<TKey, TRow>(Tralys.Ecs.World! world, Tralys.Ecs.Entity entity) -> Tralys.Ecs.Rows<TKey, TRow>
 static Tralys.Ecs.Generated.Plumbing.Rows<TKey, TRow>(Tralys.Ecs.WorldEntity entity) -> Tralys.Ecs.Rows<TKey, TRow>
 static Tralys.Ecs.Generated.Plumbing.Same<T>(in T before, in T current) -> bool
 static Tralys.Ecs.Generated.Plumbing.Sparse<T>(in Tralys.Ecs.ChunkView chunk, int term) -> Tralys.Ecs.SparseTerm<T>
-static Tralys.Ecs.Generated.Plumbing.StampIfChanged<T>(in Tralys.Ecs.TrackedSpan<T> span, int row, in T before) -> void
-static Tralys.Ecs.Generated.Plumbing.StampOnly<T>(in Tralys.Ecs.ChunkView chunk, int term) -> Tralys.Ecs.TrackedSpan<T>
 static Tralys.Ecs.Generated.Plumbing.Tracked<T>(in Tralys.Ecs.ChunkView chunk, int term) -> Tralys.Ecs.TrackedSpan<T>
 static Tralys.Ecs.Generated.Plumbing.UniqueIndexOf<TComponent, TKey>(Tralys.Ecs.World! world, int ordinal) -> Tralys.Ecs.UniqueIndex<TKey>
 static Tralys.Ecs.Generated.Plumbing.Unstamped<T>(in Tralys.Ecs.TrackedSpan<T> span, int row) -> T

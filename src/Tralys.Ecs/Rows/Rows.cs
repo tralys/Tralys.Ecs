@@ -412,7 +412,7 @@ public ref struct RowEdit<TKey, TRow>
     /// <summary>Stamps the row if its value changed and, for a row the edit added, notifies add observers; for a waiting write both
     /// happen when it applies. A second dispose does nothing.</summary>
     /// <exception cref="InvalidOperationException">The entity's rows were released or moved while the edit was open, its waiting write
-    /// applied while it was open, or the edit changed the row's key.</exception>
+    /// applied while it was open, or the edit changed the row's key, which restores the row as it was opened.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
     public void Dispose()
     {
@@ -423,7 +423,10 @@ public ref struct RowEdit<TKey, TRow>
         {
             CheckWaiting(waiting);
             if (!EqualityComparer<TKey>.Default.Equals(original.RowKey, waiting[at].RowKey))
-                throw new InvalidOperationException("An edit cannot change its row's key.");
+            {
+                waiting[at] = original;
+                throw KeyChanged();
+            }
             return;
         }
         if (block is not { } held)
@@ -432,24 +435,29 @@ public ref struct RowEdit<TKey, TRow>
         try
         {
             CheckMoves(held);
-            var copy = original;
-            if (!EqualityComparer<TKey>.Default.Equals(copy.RowKey, held.Rows[at].RowKey))
-                throw new InvalidOperationException("An edit cannot change its row's key.");
-            if (
-                !ComponentOpsOf<TRow>.Equals(
-                    ref Unsafe.As<TRow, byte>(ref copy),
-                    ref Unsafe.As<TRow, byte>(ref held.Rows[at])
-                )
-            )
-                rows.Changed(held, at, in copy);
+            var keyChanged = !EqualityComparer<TKey>.Default.Equals(
+                original.RowKey,
+                held.Rows[at].RowKey
+            );
+            if (keyChanged)
+                rows.Refuse(held, at, in original);
+            else
+                rows.Release(held, at, in original);
             if (added)
                 rows.NotifyAdded(held, at, default);
+            if (keyChanged)
+                throw KeyChanged();
         }
         finally
         {
             rows.EndEdit(held, generation);
         }
     }
+
+    static InvalidOperationException KeyChanged() =>
+        new(
+            "An edit cannot change its row's key; the row keeps the value it had when the edit opened."
+        );
 }
 
 public sealed partial class World

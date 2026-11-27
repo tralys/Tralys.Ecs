@@ -141,30 +141,6 @@ static class Symbols
     public static bool InRuntime(ISymbol symbol) =>
         symbol.ContainingAssembly?.GetTypeByMetadataName(Effects.Attribute) is not null;
 
-    static bool HoldsBuffer(ITypeSymbol type, int depth)
-    {
-        if (depth > 8)
-            return false;
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
-        {
-            if (field.IsStatic)
-                continue;
-            if (Is(field.Type, "Tralys.Ecs.BufferHandle`1"))
-                return true;
-            if (
-                field.Type
-                    is INamedTypeSymbol
-                    {
-                        TypeKind: TypeKind.Struct,
-                        SpecialType: SpecialType.None
-                    } inner
-                && HoldsBuffer(inner, depth + 1)
-            )
-                return true;
-        }
-        return false;
-    }
-
     /// <summary>What a query, view or system needs to know about a declared component or tag; null for any other type.</summary>
     public static ComponentFacts? Facts(ITypeSymbol type)
     {
@@ -189,12 +165,7 @@ static class Symbols
                 facts.IsEnableable = true;
             else if (IsAttribute(attribute, "Tralys.Ecs.ReplaceOnlyAttribute"))
                 facts.IsReplaceOnly = true;
-            else if (IndexKindOf(attribute) is not null)
-                facts.IsIndexed = true;
-            else if (IsAttribute(attribute, "Tralys.Ecs.PropagateChangesAttribute"))
-                facts.PropagatesChanges = true;
         }
-        facts.OwnsBuffers = declared && HoldsBuffer(definition, 0);
         return declared ? facts : null;
     }
 
@@ -363,9 +334,4 @@ sealed class ComponentFacts
     public bool IsEnableable;
     public bool IsInherited;
     public bool IsReplaceOnly;
-    public bool IsIndexed;
-    public bool PropagatesChanges;
-    public bool OwnsBuffers;
-
-    public bool WritesOnlyStamp => !IsIndexed && !PropagatesChanges && !OwnsBuffers;
 }

@@ -72,11 +72,74 @@ internal sealed class RelationStore<R> : RelationStore
         public R Payload;
     }
 
-    struct Node
+    internal struct Node
     {
         public Entity Entity;
         public int List;
         public ulong RelatedVersion;
+    }
+
+    internal readonly ref struct PayloadSlot : IReleaseSlot<R>
+    {
+        readonly World world;
+        readonly int type;
+        readonly ref Node node;
+        readonly ref R payload;
+        readonly Entity source;
+        readonly Entity target;
+        readonly LifecycleReason reason;
+
+        public PayloadSlot(
+            World world,
+            int type,
+            ref Node node,
+            ref R payload,
+            Entity source,
+            Entity target,
+            LifecycleReason reason
+        )
+        {
+            this.world = world;
+            this.type = type;
+            this.node = ref node;
+            this.payload = ref payload;
+            this.source = source;
+            this.target = target;
+            this.reason = reason;
+        }
+
+        public bool Compares => true;
+
+        public bool Stale => false;
+
+        public ref R At(int row) => ref payload;
+
+        public void ReleaseBuffers(int row, in R before)
+        {
+            if (world.layout.OwnsBuffers[type])
+                world.FreeReplacedBuffers(
+                    type,
+                    ref Unsafe.As<R, byte>(ref Unsafe.AsRef(in before)),
+                    ref Unsafe.As<R, byte>(ref payload)
+                );
+        }
+
+        public void Stamp(int row) => Versions.Max(ref node.RelatedVersion, world.version);
+
+        public void Notify(int row, in R before)
+        {
+            world.changes.Append(LogKind.RelationChanged, source, type, reason, target.Bits);
+            world.observers.QueueRelationChanged(
+                source,
+                target,
+                type,
+                ref Unsafe.As<R, byte>(ref Unsafe.AsRef(in before)),
+                ref Unsafe.As<R, byte>(ref payload),
+                reason
+            );
+        }
+
+        public void Reindex(int row, in R before) { }
     }
 
     readonly ComponentDescriptor descriptor;
@@ -202,32 +265,10 @@ internal sealed class RelationStore<R> : RelationStore
         {
             ref var node = ref Find(sources, sourceMap, source);
             ref var stored = ref edges.At(node.List, at).Payload;
-            var incoming = payload;
-            if (
-                ComponentOpsOf<R>.Equals(
-                    ref Unsafe.As<R, byte>(ref stored),
-                    ref Unsafe.As<R, byte>(ref incoming)
-                )
-            )
-                return;
-            var departing = stored;
-            if (world.layout.OwnsBuffers[Type])
-                world.FreeReplacedBuffers(
-                    Type,
-                    ref Unsafe.As<R, byte>(ref stored),
-                    ref Unsafe.As<R, byte>(ref incoming)
-                );
-            stored = incoming;
-            Versions.Max(ref node.RelatedVersion, world.version);
-            world.changes.Append(LogKind.RelationChanged, source, Type, reason, target.Bits);
-            world.observers.QueueRelationChanged(
-                source,
-                target,
-                Type,
-                ref Unsafe.As<R, byte>(ref departing),
-                ref Unsafe.As<R, byte>(ref incoming),
-                reason
-            );
+            var slot = new PayloadSlot(world, Type, ref node, ref stored, source, target, reason);
+            var before = stored;
+            stored = payload;
+            WriteScope.Release(ref slot, 0, in before);
             return;
         }
         if (Exclusive)

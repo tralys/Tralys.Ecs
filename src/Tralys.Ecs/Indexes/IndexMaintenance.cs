@@ -5,9 +5,12 @@ namespace Tralys.Ecs;
 internal struct IndexEdit
 {
     public Entity Entity;
+
+    // -1 refreshes every index of the entity.
     public int Type;
     public int ChunkIndex;
     public int Sequence;
+    public long Position;
 }
 
 public sealed partial class World
@@ -333,14 +336,38 @@ public sealed partial class World
         IndexConflictException? conflict;
         try
         {
-            foreach (ref readonly var edit in edits)
-                RefreshIndexes(edit.Entity, edit.Type);
+            JoinIndexEdits(edits);
         }
         finally
         {
             conflict = EndIndexBatch();
         }
         return conflict;
+    }
+
+    void JoinIndexEdits(ReadOnlySpan<IndexEdit> edits)
+    {
+        foreach (ref readonly var edit in edits)
+        {
+            indexAt = edit.Position;
+            if (edit.Type < 0)
+                RefreshAllIndexes(edit.Entity);
+            else
+                RefreshIndexes(edit.Entity, edit.Type);
+        }
+    }
+
+    int AddIndexEdit(int count, Entity entity, int type, long position)
+    {
+        if (count == indexEdits.Length)
+            Array.Resize(ref indexEdits, Math.Max(16, count * 2));
+        indexEdits[count] = new IndexEdit
+        {
+            Entity = entity,
+            Type = type,
+            Position = position,
+        };
+        return count + 1;
     }
 
     void ClearIndexes()

@@ -240,9 +240,8 @@ static class QueryModelBuilder
             ParamKind kind,
             int termIndex = -1,
             bool sparse = false,
-            string modifier = "",
-            bool stampOnly = false
-        ) => new(p.Name, kind, full, termIndex, sparse, modifier, refStruct, stampOnly);
+            string modifier = ""
+        ) => new(p.Name, kind, full, termIndex, sparse, modifier, refStruct);
 
         Problem Invalid(string why) => new(Diagnostics.InvalidQueryParameter, null, "", why);
 
@@ -308,16 +307,7 @@ static class QueryModelBuilder
                 );
                 return null;
             }
-            return new ParamModel(
-                p.Name,
-                hierarchyKind,
-                Symbols.Full(inner),
-                -1,
-                false,
-                "",
-                false,
-                false
-            );
+            return new ParamModel(p.Name, hierarchyKind, Symbols.Full(inner), -1, false, "", false);
         }
         var optional =
             Symbols.Is(type, Symbols.Optional) ? ParamKind.Optional
@@ -358,8 +348,7 @@ static class QueryModelBuilder
                 nextTerm,
                 innerFacts.IsSparse,
                 "",
-                false,
-                write && innerFacts.WritesOnlyStamp
+                false
             );
         }
         if (p.RefKind == RefKind.Ref && Symbols.Implements(type, Symbols.Reduction))
@@ -393,7 +382,7 @@ static class QueryModelBuilder
                 return null;
             }
             term = new TermModel(full, TermKind.Write, -1, facts.IsSparse);
-            return Make(ParamKind.Ref, nextTerm, facts.IsSparse, stampOnly: facts.WritesOnlyStamp);
+            return Make(ParamKind.Ref, nextTerm, facts.IsSparse);
         }
         term = new TermModel(full, TermKind.Read, -1, facts.IsSparse);
         return Make(

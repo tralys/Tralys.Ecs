@@ -92,6 +92,13 @@ internal abstract class ColumnOps(int size, bool managed)
 
     public abstract void Store(Array destination, int row, ref byte value);
 
+    public abstract bool Overwrite(
+        World world,
+        ref World.TypeState state,
+        ref byte cell,
+        ref byte incoming
+    );
+
     public abstract void Write(World world, Entity entity, int type, ReadOnlySpan<byte> value);
 
     public abstract void Visit<TVisitor>(
@@ -150,6 +157,25 @@ internal sealed class ColumnOps<T>()
 
     public override void Store(Array destination, int row, ref byte value) =>
         Unsafe.As<T[]>(destination)[row] = Unsafe.As<byte, T>(ref value);
+
+    public override bool Overwrite(
+        World world,
+        ref World.TypeState state,
+        ref byte cell,
+        ref byte incoming
+    )
+    {
+        ref var current = ref Unsafe.As<byte, T>(ref cell);
+        if (state.Added)
+        {
+            current = Unsafe.As<byte, T>(ref incoming);
+            return true;
+        }
+        var slot = new PlaybackSlot<T>(world, ref state, ref current);
+        var before = current;
+        current = Unsafe.As<byte, T>(ref incoming);
+        return WriteScope.Release(ref slot, 0, in before);
+    }
 
     public override void Write(World world, Entity entity, int type, ReadOnlySpan<byte> value) =>
         world.Write(entity, type, value.IsEmpty ? default : MemoryMarshal.Read<T>(value));

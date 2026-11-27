@@ -285,7 +285,7 @@ public sealed partial class World
         if (Records(slot, location, structural: false))
             RecordSet(entity, type, value);
         else
-            Overwrite(entity, ref slot, type, ref current, location, value);
+            Overwrite(entity, type, ref current, location, value);
         ThrowIndexConflicts();
     }
 
@@ -304,7 +304,7 @@ public sealed partial class World
                 AddNew(entity, ref slot, type, value);
                 return;
         }
-        Overwrite(entity, ref slot, type, ref current, location, value);
+        Overwrite(entity, type, ref current, location, value);
         if (kind == WriteKind.Enable)
             Toggle(entity, ref slot, type, true);
     }
@@ -319,7 +319,7 @@ public sealed partial class World
         var type = registry.IndexOf<T>();
         ref var current = ref Prepare<T>(entity, type, ref slot, out var location, out var kind);
         if (kind == WriteKind.Overwrite)
-            Overwrite(entity, ref slot, type, ref current, location, value);
+            Overwrite(entity, type, ref current, location, value);
         else
             RecordSet(entity, type, value);
         ThrowIndexConflicts();
@@ -361,76 +361,30 @@ public sealed partial class World
         return ref current;
     }
 
-    void Overwrite<T>(
-        Entity entity,
-        ref EntitySlot slot,
-        int type,
-        ref T current,
-        in ValueLocation location,
-        in T value
-    )
+    void Overwrite<T>(Entity entity, int type, ref T current, in ValueLocation location, in T value)
         where T : struct
     {
-        var indexed = hasIndexes && layout.IndexBase[type] >= 0;
-        switch (location.Kind)
-        {
-            case LocationKind.Overlay:
-            {
-                if (
-                    !ComponentOpsOf<T>.Equals(
-                        ref Unsafe.As<T, byte>(ref current),
-                        ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in value))
-                    )
-                )
-                    EditedRecorded(entity, type);
-                var pending = indexed ? current : default;
-                FreeReplacedBuffers(type, ref current, in value);
-                current = value;
-                if (indexed)
-                    RefreshChangedIndexes(entity, type, in pending, in current);
-                return;
-            }
-            case LocationKind.Tag:
-                return;
-        }
-        if (
-            ComponentOpsOf<T>.Equals(
-                ref Unsafe.As<T, byte>(ref current),
-                ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in value))
-            )
-        )
+        if (location.Kind == LocationKind.Tag)
             return;
-        var previous = indexed ? current : default;
-        // The hot path holds only for a plain value; a replace-only capture or a buffer free is the applier's.
-        if (!layout.ReplaceOnly[type] && !layout.OwnsBuffers[type])
-        {
-            current = value;
-            Stamp(location);
-        }
-        else
-        {
-            var state = Kept(type, !location.Disabled, !location.Disabled, Tracking);
-            ApplyValue(
-                entity,
-                ref slot,
-                ref state,
-                ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in value))
-            );
-            Report(in state, entity, ref Unsafe.NullRef<byte>(), ref Unsafe.NullRef<byte>());
-        }
-        if (indexed)
-            RefreshChangedIndexes(entity, type, in previous, in current);
+        var slot = new StoredSlot<T>(this, entity, type, ref current, in location);
+        var before = WriteScope.Before<T, StoredSlot<T>>(ref slot, 0);
+        current = value;
+        WriteScope.Release(ref slot, 0, in before);
     }
 
-    void FreeReplacedBuffers<T>(int type, ref T current, in T value)
-        where T : struct
+    internal void ReportReplaced(
+        Entity entity,
+        int type,
+        bool enabled,
+        ref byte before,
+        ref byte value
+    )
     {
-        if (layout.OwnsBuffers[type])
-            FreeReplacedBuffers(
-                type,
-                ref Unsafe.As<T, byte>(ref current),
-                ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in value))
-            );
+        var (old, replacement) = observers.CaptureReplace(type, ref before, ref value);
+        var change = ComponentChange.Of(true, enabled, true, enabled, replaced: true);
+        Log(change, entity, type, default);
+        if (change.HearReplace)
+            observers.QueueCapturedReplace(entity, type, old, replacement);
     }
 
     /// <summary>Adds the tag, or enables it when disabled; no-op when present. Inside a query walk either waits until the walk closes, and
