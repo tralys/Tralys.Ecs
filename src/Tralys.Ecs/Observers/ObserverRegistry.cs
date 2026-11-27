@@ -468,21 +468,6 @@ public sealed class ObserverRegistry
             );
     }
 
-    internal void QueueReplace(Entity entity, int type, ref byte oldValue, ref byte newValue)
-    {
-        if (byType[type] is { WantsReplace: true } observers)
-            Enqueue(
-                new ObserverEvent
-                {
-                    Kind = EventKind.Replace,
-                    Entity = entity,
-                    Type = type,
-                    Old = observers.Values.Capture(ref oldValue),
-                    New = observers.Values.Capture(ref newValue),
-                }
-            );
-    }
-
     internal (int Old, int New) CaptureReplace(int type, ref byte oldValue, ref byte newValue) =>
         byType[type] is { WantsReplace: true } observers
             ? (observers.Values.Capture(ref oldValue), observers.Values.Capture(ref newValue))

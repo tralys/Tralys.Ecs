@@ -54,6 +54,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `ScheduleBuilder.Add` whose `configure` threw left a half-configured system behind, and a retry was rejected.
 - A playback, or the close of a walk or `EntityBatch`, stamped a component whose only value change was written under
   `Untracked()` when recorded enable flips on it cancelled out; flips that cancel now leave it unstamped.
+- A playback, walk or batch stamped a component whose tracked writes left its value as it was when its only enable flip was
+  written under `Untracked()`; a value write and an enable flip now each stamp only under a tracked record of their own
+  kind, as immediate writes do.
 
 ### Changed
 

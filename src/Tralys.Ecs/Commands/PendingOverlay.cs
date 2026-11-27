@@ -52,27 +52,38 @@ internal sealed class PendingOverlay
         return true;
     }
 
-    public void Set(uint entity, int type, bool present, int payload)
+    // A flip with no entry yet leaves the value in storage and overlays only the bit.
+    public void Apply(uint entity, int type, CommandKind kind, int payload)
     {
-        var at = IndexOf(entity, type, out var head);
-        if (at < 0)
-        {
-            if (count == entries.Length)
-                Array.Resize(ref entries, count * 2);
-            at = count++;
-            entries[at] = new Entry { Type = type, Next = head };
-            heads[entity] = at;
-        }
-        if (!entries[at].Present || !present)
-            entries[at].Enabled = present;
-        entries[at].Present = present;
-        entries[at].Payload = payload;
+        var at = EntryOf(entity, type, kind is CommandKind.Enable or CommandKind.Disable);
+        ComponentChange.Transition(kind, ref entries[at].Present, ref entries[at].Enabled);
+        if (kind is CommandKind.Set or CommandKind.Remove)
+            entries[at].Payload = payload;
     }
 
     public void Mark(uint entity, int lifecycle, bool on)
     {
-        Set(entity, lifecycle, on, -1);
+        entries[EntryOf(entity, lifecycle, false)].Present = on;
         HasLifecycle = true;
+    }
+
+    int EntryOf(uint entity, int type, bool stored)
+    {
+        var at = IndexOf(entity, type, out var head);
+        if (at >= 0)
+            return at;
+        if (count == entries.Length)
+            Array.Resize(ref entries, count * 2);
+        at = count++;
+        entries[at] = new Entry
+        {
+            Type = type,
+            Present = stored,
+            Payload = stored ? Stored : -1,
+            Next = head,
+        };
+        heads[entity] = at;
+        return at;
     }
 
     public bool Marked(uint entity, int lifecycle, bool unmarked) =>
@@ -88,21 +99,6 @@ internal sealed class PendingOverlay
                     yield return entity;
             }
         }
-    }
-
-    public void SetEnabled(uint entity, int type, bool enabled)
-    {
-        var at = IndexOf(entity, type, out _);
-        if (at >= 0)
-            entries[at].Enabled = enabled;
-    }
-
-    // A flip with no entry yet leaves the value in storage and overlays only the bit.
-    public void Flip(uint entity, int type, bool enabled)
-    {
-        if (IndexOf(entity, type, out _) < 0)
-            Set(entity, type, true, Stored);
-        SetEnabled(entity, type, enabled);
     }
 
     public void Drop(uint entity)

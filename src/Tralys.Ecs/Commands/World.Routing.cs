@@ -185,15 +185,8 @@ public sealed partial class World
         ref var slot = ref allocator.Slots[index];
         switch (kind)
         {
-            case CommandKind.Set:
-                overlay.Set(index, type, true, payload);
-                overlay.SetEnabled(index, type, true);
-                break;
-            case CommandKind.Remove:
-                overlay.Set(index, type, false, -1);
-                break;
-            case CommandKind.Enable or CommandKind.Disable:
-                overlay.Flip(index, type, kind == CommandKind.Enable);
+            case CommandKind.Set or CommandKind.Remove or CommandKind.Enable or CommandKind.Disable:
+                overlay.Apply(index, type, kind, payload);
                 break;
             case CommandKind.Destroy or CommandKind.CancelDestroy:
                 overlay.Mark(index, PendingOverlay.Destroying, kind == CommandKind.Destroy);

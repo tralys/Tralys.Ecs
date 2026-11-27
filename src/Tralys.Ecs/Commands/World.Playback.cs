@@ -117,7 +117,7 @@ public sealed partial class World
         public bool Enable;
         public bool Tracked;
 
-        // Kept apart from Tracked: flips that cancel must not make an untracked value write stamp.
+        // A tracked record flipped the enable bit; Tracked is a tracked value write, so each stamps only its own change.
         public bool FlipTracked;
 
         // A tracked record brought it into presence, so its stamp counts as an add; a later tracked write alone stamps a change.
@@ -761,15 +761,21 @@ public sealed partial class World
                     var tracked = !record.Untracked;
                     if (!state.Present)
                     {
-                        state.Present = true;
                         state.Added = true;
                         state.AddedBy = r;
                         state.Unchecked = buffersById[record.Buffer].parallel;
                         state.AddTracked = tracked;
                     }
                     else if (!state.Enable)
+                    {
                         state.AddTracked |= tracked;
-                    state.Enable = true;
+                        state.FlipTracked |= tracked;
+                    }
+                    ComponentChange.Transition(
+                        CommandKind.Set,
+                        ref state.Present,
+                        ref state.Enable
+                    );
                     if (changes)
                         state.ChangedBy = r;
                     if (state.HasValue && layout.OwnsBuffers[record.Type])
@@ -804,7 +810,11 @@ public sealed partial class World
                         state.RemovedBy = r;
                     state.RemoveTracked |= !record.Untracked;
                     state.ChangedBy = r;
-                    state.Present = false;
+                    ComponentChange.Transition(
+                        CommandKind.Remove,
+                        ref state.Present,
+                        ref state.Enable
+                    );
                     state.HasValue = false;
                     state.Added = false;
                     break;
@@ -825,7 +835,7 @@ public sealed partial class World
                     state.FlipTracked |= !record.Untracked;
                     if (enable)
                         state.AddTracked |= !record.Untracked;
-                    state.Enable = enable;
+                    ComponentChange.Transition(record.Kind, ref state.Present, ref state.Enable);
                     state.ChangedBy = r;
                     break;
                 }
@@ -1421,7 +1431,10 @@ public sealed partial class World
                 var storage = SparseFor(type);
                 var at = storage.AddFrom(entity, ref incoming);
                 slot.SparseCount++;
-                if (state.Tracked && storage.Stamped)
+                if (
+                    ComponentChange.Stamps(true, false, state.Tracked, state.FlipTracked)
+                    && storage.Stamped
+                )
                     StampSparse(StampsAdded(in state), storage, at);
                 return ref storage.RowRef(at);
             }
@@ -1452,10 +1465,10 @@ public sealed partial class World
             var storage = StoredSparse(type);
             var at = storage.SlotOf(entity.Index);
             ref var current = ref storage.RowRef(at);
+            var overwritten =
+                !Unsafe.IsNullRef(ref incoming) && Overwrites(ref state, ref current, ref incoming);
             if (
-                !Unsafe.IsNullRef(ref incoming)
-                && Overwrites(ref state, ref current, ref incoming)
-                && state.Tracked
+                ComponentChange.Stamps(overwritten, false, state.Tracked, state.FlipTracked)
                 && storage.Stamped
             )
                 StampSparse(StampsAdded(in state), storage, at);
@@ -1478,8 +1491,10 @@ public sealed partial class World
         var flips = enable >= 0 && archetype.IsEnabled(enable, row) != state.Enable;
         if (flips)
             archetype.SetEnabled(enable, row, state.Enable);
-        var stamps = state.Tracked ? written || flips : state.FlipTracked && flips;
-        if (stamps && typeSlot.Tracked >= 0)
+        if (
+            ComponentChange.Stamps(written, flips, state.Tracked, state.FlipTracked)
+            && typeSlot.Tracked >= 0
+        )
             StampColumn(StampsAdded(in state), archetype, typeSlot.Tracked, row);
         if (flips && layout.InheritedSlot[type] > 0 && hierarchy.HasChildren(entity))
             RefreshChildren(entity);
@@ -1510,7 +1525,7 @@ public sealed partial class World
             EnableBefore = enabledBefore,
             Present = true,
             Enable = enabled,
-            Tracked = tracked,
+            FlipTracked = tracked,
             AddTracked = tracked,
             ReplacedOld = -1,
             ReplacedNew = -1,
@@ -1526,23 +1541,6 @@ public sealed partial class World
             ReplacedOld = -1,
             ReplacedNew = -1,
         };
-
-    void Report(in TypeState state, Entity entity, ref byte old, ref byte value)
-    {
-        var change = ChangeOf(in state);
-        Log(change, entity, state.Type, default);
-        if (change.HearRemove)
-            observers.QueueRemove(entity, state.Type, ref Bytes(ref old), default);
-        if (change.HearAdd)
-            observers.QueueAdd(entity, state.Type, ref Bytes(ref value), default);
-        if (change.HearReplace)
-            observers.QueueCapturedReplace(
-                entity,
-                state.Type,
-                state.ReplacedOld,
-                state.ReplacedNew
-            );
-    }
 
     static bool StampsAdded(in TypeState state) =>
         state.AddTracked && ChangeOf(in state).StampAdded;
@@ -1789,22 +1787,18 @@ public sealed partial class World
                     }
                     Replay(log, records, state.ChangedBy);
                     LogAfterRemoval(change, entity, state.Type, default);
-                    if (change.HearRemove)
-                        observers.QueueCapturedRemove(entity, state.Type, state.Old, default);
-                    if (change.HearAdd && observers.For(state.Type) is { WantsAdd: true })
-                        observers.QueueAdd(
-                            entity,
-                            state.Type,
-                            ref Bytes(ref StoredValue(entity, state.Type)),
-                            default
-                        );
-                    if (change.HearReplace)
-                        observers.QueueCapturedReplace(
-                            entity,
-                            state.Type,
-                            state.ReplacedOld,
-                            state.ReplacedNew
-                        );
+                    Hear(
+                        change,
+                        entity,
+                        state.Type,
+                        default,
+                        state.Old,
+                        state.ReplacedOld,
+                        state.ReplacedNew,
+                        ref change.HearAdd && observers.For(state.Type) is { WantsAdd: true }
+                            ? ref StoredValue(entity, state.Type)
+                            : ref Unsafe.NullRef<byte>()
+                    );
                     break;
                 }
                 case EmissionKind.Detached:

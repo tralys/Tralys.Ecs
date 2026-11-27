@@ -381,11 +381,11 @@ public sealed partial class World
         ref byte value
     )
     {
-        var (old, replacement) = observers.CaptureReplace(type, ref before, ref value);
         var change = ComponentChange.Of(true, enabled, true, enabled, replaced: true);
-        Log(change, entity, type, default);
-        if (change.HearReplace)
-            observers.QueueCapturedReplace(entity, type, old, replacement);
+        var (old, replacement) = change.HearReplace
+            ? observers.CaptureReplace(type, ref before, ref value)
+            : (-1, -1);
+        Report(change, entity, type, default, -1, old, replacement, ref Unsafe.NullRef<byte>());
     }
 
     /// <summary>Adds the tag, or enables it when disabled; no-op when present. Inside a query walk either waits until the walk closes, and
@@ -426,11 +426,17 @@ public sealed partial class World
     }
 
     // The entity's archetype already holds a column or signature tag; a sparse type is added to its storage here.
-    void AddStored(Entity entity, ref EntitySlot slot, int type, ref byte value)
+    internal void AddStored(
+        Entity entity,
+        ref EntitySlot slot,
+        int type,
+        ref byte value,
+        LifecycleReason reason = default
+    )
     {
         var state = Adding(type, Tracking);
         ref var stored = ref ApplyState(entity, ref slot, ref state, ref value);
-        Report(in state, entity, ref Unsafe.NullRef<byte>(), ref stored);
+        Report(ChangeOf(in state), entity, type, reason, -1, -1, -1, ref stored);
     }
 
     // The value rides with the recorded presence change, so playback reports the two as one net change.
@@ -539,9 +545,11 @@ public sealed partial class World
             || slot.Placed.EnableSlot(type) is not (var enable and >= 0)
             || slot.Placed.IsEnabled(enable, slot.Row);
         var state = Removing(type, enabled, Tracking);
+        var change = ChangeOf(in state);
         ref var departing = ref StoredValue(entity, type);
         Vacating(type, ref departing);
-        Report(in state, entity, ref departing, ref Unsafe.NullRef<byte>());
+        var departed = Departed(change, type, ref departing);
+        Report(change, entity, type, default, departed, -1, -1, ref Unsafe.NullRef<byte>());
         if (column)
             MoveTo(entity, ref slot, WithoutType(slot.Placed, type));
         ApplyState(entity, ref slot, ref state, ref Unsafe.NullRef<byte>());
@@ -559,7 +567,6 @@ public sealed partial class World
             FreeBuffers(type, ref value);
     }
 
-    // A destroyed entity's components leave without log entries; observers still hear each present one go.
     internal void Departing(
         Entity entity,
         int type,
@@ -569,13 +576,9 @@ public sealed partial class World
     )
     {
         Vacating(type, ref value);
-        if (present)
-            observers.QueueRemove(
-                entity,
-                type,
-                ref Unsafe.IsNullRef(ref value) ? ref ZeroBytes.Value : ref value,
-                reason
-            );
+        var change = ComponentChange.Destroyed(present);
+        var departed = Departed(change, type, ref value);
+        Hear(change, entity, type, reason, departed, -1, -1, ref Unsafe.NullRef<byte>());
     }
 
     /// <summary>Enables or disables the entity's stored <typeparamref name="T"/>, stamping it if the state changes; disabling one the
@@ -629,8 +632,9 @@ public sealed partial class World
     void Flip(Entity entity, ref EntitySlot slot, int type, bool enabled)
     {
         var state = Kept(type, !enabled, enabled, Tracking);
+        var change = ChangeOf(in state);
         ref var value = ref ApplyValue(entity, ref slot, ref state, ref Unsafe.NullRef<byte>());
-        Report(in state, entity, ref value, ref value);
+        Report(change, entity, type, default, Departed(change, type, ref value), -1, -1, ref value);
         RefreshIndexes(entity, type);
     }
 
@@ -790,7 +794,7 @@ public sealed partial class World
     [OwnedBy(typeof(StoredSlot<>))]
     internal void Stamp(in ValueLocation location)
     {
-        if (!Tracking || !location.IsTracked)
+        if (!location.IsTracked || !ComponentChange.Stamps(true, false, Tracking, false))
             return;
         if (location is { Kind: LocationKind.Column, Archetype: { } archetype })
             archetype.Stamp(location.Tracked, location.Row, version);

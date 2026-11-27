@@ -69,8 +69,6 @@ public sealed partial class World
 
 internal sealed class Restorer
 {
-    static readonly LogKinds RestoreReports = LogKinds.Of(LogKind.Added, LogKind.Disabled);
-
     readonly World world;
     readonly CaptureImage image;
     readonly RestoreOptions options;
@@ -284,8 +282,6 @@ internal sealed class Restorer
         var attached = page.Detached
             ? world.ArchetypeFor(world.root.Signature.WithAll(page.Types, false))
             : detached;
-        var hearAdds = world.observers.AnyAdd;
-        var logged = hearAdds || world.changes.WantsAny(RestoreReports);
         for (var r = 0; r < page.Locals.Length; r++)
         {
             var entity = Created[page.Locals[r]];
@@ -317,80 +313,39 @@ internal sealed class Restorer
                     row,
                     page.Enabled[(r * page.EnableTypes.Length) + e]
                 );
-            if (target.HasSingleton)
-            {
-                foreach (var type in page.Types)
-                    world.ClaimSingleton(entity, type);
-            }
-            if (world.Tracking)
-                target.StampAddedAll(row, world.version);
-            if (!logged)
-                continue;
-            foreach (var type in page.Types)
-            {
-                if (!hearAdds && !world.changes.Wants(type, RestoreReports))
-                    continue;
-                var enable = target.EnableSlot(type);
-                var column = target.ColumnSlot(type);
-                world.Report(
-                    ComponentChange.Of(
-                        false,
-                        false,
-                        true,
-                        enable < 0 || target.IsEnabled(enable, row)
-                    ),
-                    entity,
-                    type,
-                    Reason,
-                    ref Unsafe.NullRef<byte>(),
-                    ref column >= 0 ? ref target.RowRef(column, row) : ref Unsafe.NullRef<byte>()
-                );
-            }
+            world.Spawned(entity, target, row, page.Types, Reason);
         }
     }
 
     void RestoreSparse(SparseRecord record, Array values)
     {
-        var storage = world.SparseFor(record.Type);
         var size = registry[record.Type].Column.Size;
-        var tracked = world.Tracking && storage.Stamped;
         for (var k = 0; k < record.Locals.Length; k++)
         {
             var entity = Created[record.Locals[k]];
-            var at = storage.AddFrom(entity, ref RowBytes.At(values, k, size));
-            Patch(record.Type, ref storage.RowRef(at), entity, -1);
-            world.allocator.Slots[entity.Index].SparseCount++;
-            world.ClaimSingleton(entity, record.Type);
-            if (tracked)
-                world.StampSparse(added: true, storage, at);
-            world.Report(
-                ComponentChange.Added,
+            ref var value = ref RowBytes.At(values, k, size);
+            Patch(record.Type, ref value, entity, -1);
+            world.AddStored(
                 entity,
+                ref world.allocator.Slots[entity.Index],
                 record.Type,
-                Reason,
-                ref Unsafe.NullRef<byte>(),
-                ref storage.RowRef(at)
+                ref value,
+                Reason
             );
         }
     }
 
     void RestoreTags(TagRecord record)
     {
-        ref var tags = ref world.sparseTags[world.layout.SparseTagSlot[record.Type]];
-        tags ??= new SparseTagStorage(record.Type);
         foreach (var local in record.Locals)
         {
             var entity = Created[local];
-            if (tags.Set(entity.Index, true))
-                world.allocator.Slots[entity.Index].SparseCount++;
-            world.ClaimSingleton(entity, record.Type);
-            world.Report(
-                ComponentChange.Added,
+            world.AddStored(
                 entity,
+                ref world.allocator.Slots[entity.Index],
                 record.Type,
-                Reason,
                 ref Unsafe.NullRef<byte>(),
-                ref Unsafe.NullRef<byte>()
+                Reason
             );
         }
     }

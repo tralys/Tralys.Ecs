@@ -11,7 +11,8 @@ public sealed partial class World
 
     bool planFrozen;
 
-    static readonly LogKinds SpawnReports = LogKinds.Of(LogKind.Added);
+    static readonly LogKinds SpawnLogs =
+        ComponentChange.Added.Logged | ComponentChange.Of(false, false, true, false).Logged;
 
     readonly List<BundleInfo?> bundles = [];
 
@@ -94,31 +95,53 @@ public sealed partial class World
         bundle.Write(ref writer);
         foreach (var type in info.SparseTags)
             AddStored(entity, ref slot, type, ref Unsafe.NullRef<byte>());
-        foreach (var type in info.Singletons)
-            ClaimSingleton(entity, type);
-        if (Tracking)
-            archetype.StampAddedAll(row, version);
-        if (observers.AnyAdd || changes.WantsAny(SpawnReports))
-        {
-            foreach (var type in info.SignatureTypes)
-            {
-                if (!observers.AnyAdd && !changes.Wants(type, SpawnReports))
-                    continue;
-                var column = archetype.ColumnSlot(type);
-                Report(
-                    ComponentChange.Added,
-                    entity,
-                    type,
-                    default,
-                    ref Unsafe.NullRef<byte>(),
-                    ref column >= 0 ? ref archetype.RowRef(column, row) : ref Unsafe.NullRef<byte>()
-                );
-            }
-        }
+        Spawned(entity, archetype, row, info.SignatureTypes, default);
         foreach (var type in info.IndexedTypes)
             RefreshIndexes(entity, type);
         ThrowIndexConflicts();
         return entity;
+    }
+
+    // A filled row's columns land whole: it claims their singletons, stamps them added and reports each, enabled or not, as added.
+    internal void Spawned(
+        Entity entity,
+        Archetype archetype,
+        int row,
+        int[] types,
+        LifecycleReason reason
+    )
+    {
+        if (archetype.HasSingleton)
+        {
+            foreach (var type in types)
+                ClaimSingleton(entity, type);
+        }
+        if (ComponentChange.Stamps(true, false, Tracking, false))
+            archetype.StampAddedAll(row, version);
+        if (!observers.AnyAdd && !changes.WantsAny(SpawnLogs))
+            return;
+        foreach (var type in types)
+        {
+            if (!observers.AnyAdd && !changes.Wants(type, SpawnLogs))
+                continue;
+            var enable = archetype.EnableSlot(type);
+            var column = archetype.ColumnSlot(type);
+            Report(
+                ComponentChange.Of(
+                    false,
+                    false,
+                    true,
+                    enable < 0 || archetype.IsEnabled(enable, row)
+                ),
+                entity,
+                type,
+                reason,
+                -1,
+                -1,
+                -1,
+                ref column >= 0 ? ref archetype.RowRef(column, row) : ref Unsafe.NullRef<byte>()
+            );
+        }
     }
 
     internal BundleInfo BundleFor<TBundle>()

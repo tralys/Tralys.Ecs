@@ -1,6 +1,7 @@
 namespace Tralys.Ecs;
 
-// The one decision every add, remove, flip and replace makes: the log follows storage, observers follow presence (stored and enabled).
+// The one decision every component write makes: the log follows storage, observers follow presence (stored and enabled), and a write
+// stamps what a tracked record changed.
 internal readonly struct ComponentChange
 {
     public readonly bool LogRemoved;
@@ -36,6 +37,8 @@ internal readonly struct ComponentChange
         StampAdded = LogAdded || HearAdd;
     }
 
+    ComponentChange(bool hearRemove) => HearRemove = hearRemove;
+
     public static ComponentChange Of(
         bool storedBefore,
         bool enabledBefore,
@@ -46,6 +49,42 @@ internal readonly struct ComponentChange
     ) => new(storedBefore, enabledBefore, storedAfter, enabledAfter, readded, replaced);
 
     public static readonly ComponentChange Added = Of(false, false, true, true);
+
+    // A destroyed entity's components leave without log entries; observers still hear each present one go.
+    public static ComponentChange Destroyed(bool present) => new(hearRemove: present);
+
+    public LogKinds Logged =>
+        new(
+            Bit(LogRemoved, LogKind.Removed)
+                | Bit(LogAdded, LogKind.Added)
+                | Bit(LogEnabled, LogKind.Enabled)
+                | Bit(LogDisabled, LogKind.Disabled)
+                | Bit(LogReplaced, LogKind.Replaced)
+        );
+
+    static uint Bit(bool logged, LogKind kind) => logged ? 1u << (int)kind : 0;
+
+    // Each change stamps only under a tracked record of its own kind: an untracked write beside a tracked flip leaves no stamp.
+    public static bool Stamps(bool written, bool flipped, bool trackedWrite, bool trackedFlip) =>
+        (written && trackedWrite) || (flipped && trackedFlip);
+
+    public static void Transition(CommandKind kind, ref bool present, ref bool enabled)
+    {
+        switch (kind)
+        {
+            case CommandKind.Set:
+                present = true;
+                enabled = true;
+                break;
+            case CommandKind.Remove:
+                present = false;
+                enabled = false;
+                break;
+            case CommandKind.Enable or CommandKind.Disable when present:
+                enabled = kind == CommandKind.Enable;
+                break;
+        }
+    }
 }
 
 public sealed partial class World
@@ -55,18 +94,37 @@ public sealed partial class World
         Entity entity,
         int type,
         LifecycleReason reason,
-        ref byte old,
-        ref byte value
+        int departed,
+        int replacedOld,
+        int replacedNew,
+        ref byte added
     )
     {
         Log(change, entity, type, reason);
-        if (change.HearRemove)
-            observers.QueueRemove(entity, type, ref Bytes(ref old), reason);
-        if (change.HearAdd)
-            observers.QueueAdd(entity, type, ref Bytes(ref value), reason);
-        if (change.HearReplace)
-            observers.QueueReplace(entity, type, ref Bytes(ref old), ref Bytes(ref value));
+        Hear(change, entity, type, reason, departed, replacedOld, replacedNew, ref added);
     }
+
+    internal void Hear(
+        in ComponentChange change,
+        Entity entity,
+        int type,
+        LifecycleReason reason,
+        int departed,
+        int replacedOld,
+        int replacedNew,
+        ref byte added
+    )
+    {
+        if (change.HearRemove)
+            observers.QueueCapturedRemove(entity, type, departed, reason);
+        if (change.HearAdd)
+            observers.QueueAdd(entity, type, ref Bytes(ref added), reason);
+        if (change.HearReplace)
+            observers.QueueCapturedReplace(entity, type, replacedOld, replacedNew);
+    }
+
+    int Departed(in ComponentChange change, int type, ref byte value) =>
+        change.HearRemove ? observers.CaptureDeparting(type, ref Bytes(ref value)) : -1;
 
     internal void Log(in ComponentChange change, Entity entity, int type, LifecycleReason reason)
     {
