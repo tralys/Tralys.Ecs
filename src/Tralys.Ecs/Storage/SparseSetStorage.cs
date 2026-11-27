@@ -71,6 +71,7 @@ internal abstract class SparseStorage : IMoveCount
         propagator?.Propagate(Owners[slot], Type, version);
     }
 
+    [OwnedBy(typeof(World), nameof(World.StampSparse))]
     public void StampAdded(int slot, ulong version)
     {
         Added[slot] = Changed[slot] = version;

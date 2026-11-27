@@ -149,17 +149,34 @@ public sealed partial class World
             changes.Append(LogKind.Replaced, entity, type, reason);
     }
 
-    internal void StampColumn(bool added, Archetype archetype, int tracked, int row)
+    internal void StampColumn(
+        in TypeState state,
+        bool written,
+        bool flipped,
+        Archetype archetype,
+        int tracked,
+        int row
+    )
     {
-        if (added)
+        if (
+            tracked < 0
+            || !ComponentChange.Stamps(written, flipped, state.Tracked, state.FlipTracked)
+        )
+            return;
+        if (StampsAdded(in state))
             archetype.StampAdded(tracked, row, version);
         else
             archetype.Stamp(tracked, row, version);
     }
 
-    internal void StampSparse(bool added, SparseStorage storage, int at)
+    internal void StampSparse(in TypeState state, bool written, SparseStorage storage, int at)
     {
-        if (added)
+        if (
+            !storage.Stamped
+            || !ComponentChange.Stamps(written, false, state.Tracked, state.FlipTracked)
+        )
+            return;
+        if (StampsAdded(in state))
             storage.StampAdded(at, version);
         else
             storage.Stamp(at, version);

@@ -1404,11 +1404,7 @@ public sealed partial class World
                 var storage = SparseFor(type);
                 var at = storage.AddFrom(entity, ref incoming);
                 slot.SparseCount++;
-                if (
-                    ComponentChange.Stamps(true, false, state.Tracked, state.FlipTracked)
-                    && storage.Stamped
-                )
-                    StampSparse(StampsAdded(in state), storage, at);
+                StampSparse(in state, true, storage, at);
                 return ref storage.RowRef(at);
             }
             case StorageClass.SparseTag:
@@ -1440,11 +1436,7 @@ public sealed partial class World
             ref var current = ref storage.RowRef(at);
             var overwritten =
                 !Unsafe.IsNullRef(ref incoming) && Overwrites(ref state, ref current, ref incoming);
-            if (
-                ComponentChange.Stamps(overwritten, false, state.Tracked, state.FlipTracked)
-                && storage.Stamped
-            )
-                StampSparse(StampsAdded(in state), storage, at);
+            StampSparse(in state, overwritten, storage, at);
             return ref current;
         }
         var archetype = slot.Placed;
@@ -1464,11 +1456,7 @@ public sealed partial class World
         var flips = enable >= 0 && archetype.IsEnabled(enable, row) != state.Enable;
         if (flips)
             archetype.SetEnabled(enable, row, state.Enable);
-        if (
-            ComponentChange.Stamps(written, flips, state.Tracked, state.FlipTracked)
-            && typeSlot.Tracked >= 0
-        )
-            StampColumn(StampsAdded(in state), archetype, typeSlot.Tracked, row);
+        StampColumn(in state, written, flips, archetype, typeSlot.Tracked, row);
         if (
             flips
             && Archetype.IsInheritedTag(layout.InheritedSlot[type])

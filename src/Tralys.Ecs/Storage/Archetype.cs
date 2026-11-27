@@ -262,6 +262,7 @@ internal sealed class Archetype
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [OwnedBy(typeof(World), nameof(World.StampColumn))]
     public void StampAdded(int trackedSlot, int row, ulong version)
     {
         stamps[(row * trackedCount) + trackedSlot] = new RowStamp
@@ -275,6 +276,7 @@ internal sealed class Archetype
     }
 
     // Propagation reads no stamps, so it runs after the loop and keeps a call out of the loop body.
+    [OwnedBy(typeof(World), nameof(World.Spawned))]
     public void StampAddedAll(int row, ulong version)
     {
         for (var t = 0; t < trackedCount; t++)
