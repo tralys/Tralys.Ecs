@@ -1504,6 +1504,20 @@ public sealed partial class World
     bool Overwrites(ref TypeState state, ref byte cell, ref byte incoming) =>
         registry[state.Type].Column.Overwrite(this, ref state, ref cell, ref incoming);
 
+    internal bool OverwriteFolded<T>(ref TypeState state, ref T current, in T incoming)
+        where T : struct
+    {
+        if (state.Added)
+        {
+            current = incoming;
+            return true;
+        }
+        var slot = new PlaybackSlot<T>(this, ref state, ref current);
+        var before = current;
+        current = incoming;
+        return WriteScope.Release(ref slot, 0, in before);
+    }
+
     static TypeState Adding(int type, bool tracked) =>
         new()
         {
@@ -1746,17 +1760,6 @@ public sealed partial class World
                     );
                 break;
         }
-    }
-
-    [OwnedBy(typeof(PlaybackSlot<>))]
-    internal void Replaced(ref TypeState state, ref byte oldValue, ref byte newValue)
-    {
-        state.Replaced = true;
-        (state.ReplacedOld, state.ReplacedNew) = observers.CaptureReplace(
-            state.Type,
-            ref oldValue,
-            ref newValue
-        );
     }
 
     void Emit(Span<CommandRecord> records)

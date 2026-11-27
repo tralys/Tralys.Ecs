@@ -3,3 +3,7 @@ static Tralys.Ecs.Generated.Plumbing.Release<T>(in Tralys.Ecs.SparseTerm<T> term
 static Tralys.Ecs.Generated.Plumbing.Release<T>(in Tralys.Ecs.TrackedSpan<T> span, int row, ref T value, bool recorded, in T before) -> void
 Tralys.Ecs.ICaptureBoundary.Include(Tralys.Ecs.WorldReader world, Tralys.Ecs.Entity candidate) -> bool
 Tralys.Ecs.IExternalRefTranslator.Translate(Tralys.Ecs.WorldReader world, Tralys.Ecs.Entity outside) -> Tralys.Ecs.ExternalRef
+static Tralys.Ecs.Generated.Plumbing.Before<T>(in Tralys.Ecs.SparseTerm<T> term, in T value) -> T
+static Tralys.Ecs.Generated.Plumbing.Before<T>(in Tralys.Ecs.TrackedSpan<T> span, in T value) -> T
+static Tralys.Ecs.Generated.Plumbing.Owes<T>(in Tralys.Ecs.SparseTerm<T> term, in T before, in T value) -> bool
+static Tralys.Ecs.Generated.Plumbing.Owes<T>(in Tralys.Ecs.TrackedSpan<T> span, in T before, in T value) -> bool

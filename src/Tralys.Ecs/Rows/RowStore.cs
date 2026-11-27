@@ -337,17 +337,6 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Compact(block);
     }
 
-    [OwnedBy(typeof(RowStore<,>.Slot))]
-    public void Stamp(Block block, int at)
-    {
-        Serial();
-        if (tracked && world.Tracking)
-        {
-            block.Changed[at] = world.version;
-            Raise(block, world.version);
-        }
-    }
-
     void Raise(Block block, ulong stamp)
     {
         if (stamp <= block.MaxChanged)
@@ -614,27 +603,36 @@ internal sealed class RowStore<TKey, TRow> : RowStore
 
     internal readonly ref struct Slot(RowStore<TKey, TRow> store, Block block) : IReleaseSlot<TRow>
     {
-        public bool Compares => true;
+        bool IReleaseSlot<TRow>.Compares => true;
 
-        public bool Stale => false;
+        bool IReleaseSlot<TRow>.Stale => false;
 
-        public ref TRow At(int row) => ref block.Rows[row];
+        ref TRow IReleaseSlot<TRow>.At(int row) => ref block.Rows[row];
 
-        public void ReleaseBuffers(int row, in TRow before)
+        void IReleaseSlot<TRow>.ReleaseBuffers(int row, in TRow before)
         {
             if (store.ownsBuffers)
-                store.world.FreeReplacedBuffers(
+                store.world.ReleaseBuffers(
                     store.Type,
-                    ref Unsafe.As<TRow, byte>(ref Unsafe.AsRef(in before)),
-                    ref Unsafe.As<TRow, byte>(ref block.Rows[row])
+                    in before,
+                    in block.Rows[row],
+                    parallel: false
                 );
         }
 
-        public void Stamp(int row) => store.Stamp(block, row);
+        void IReleaseSlot<TRow>.Stamp(int row)
+        {
+            store.Serial();
+            if (store.tracked && store.world.Tracking)
+            {
+                block.Changed[row] = store.world.version;
+                store.Raise(block, store.world.version);
+            }
+        }
 
-        public void Notify(int row, in TRow before) { }
+        void IReleaseSlot<TRow>.Notify(int row, in TRow before) { }
 
-        public void Reindex(int row, in TRow before) { }
+        void IReleaseSlot<TRow>.Reindex(int row, in TRow before) { }
     }
 
     public override void ApplyRemove(World world, Entity entity, ref byte row)

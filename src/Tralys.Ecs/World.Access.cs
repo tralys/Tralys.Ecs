@@ -152,15 +152,18 @@ public sealed partial class World
             return new Optional<T>(ref Read<T>(entity));
         var type = registry.IndexOf<T>();
         ref var value = ref Locate<T>(entity, type, out var location);
-        IMoveCount? storage = location.Kind switch
+        return new Optional<T>(ref value, BorrowCheck.Of(MovesOf<T>(in location, type)));
+    }
+
+    internal IMoveCount? MovesOf<T>(in ValueLocation location, int type)
+        where T : struct =>
+        location.Kind switch
         {
             LocationKind.Column => this,
             LocationKind.Sparse => location.Sparse,
             LocationKind.Overlay => stage.Payloads<T>(type),
             _ => null,
         };
-        return new Optional<T>(ref value, BorrowCheck.Of(storage));
-    }
 
     /// <summary>A scoped write of the present component: the row is stamped on dispose only if its value changed.</summary>
     /// <exception cref="InvalidOperationException">The entity lacks <typeparamref name="T"/>, holds it disabled, or does not
@@ -366,26 +369,10 @@ public sealed partial class World
     {
         if (location.Kind == LocationKind.Tag)
             return;
-        var slot = new StoredSlot<T>(this, entity, type, ref current, in location);
-        var before = WriteScope.Before<T, StoredSlot<T>>(ref slot, 0);
+        var slot = new ComponentSlot<T>(this, entity, type, ref current, in location);
+        var before = WriteScope.Before<T, ComponentSlot<T>>(ref slot, 0);
         current = value;
         WriteScope.Release(ref slot, 0, in before);
-    }
-
-    [OwnedBy(typeof(StoredSlot<>))]
-    internal void ReportReplaced(
-        Entity entity,
-        int type,
-        bool enabled,
-        ref byte before,
-        ref byte value
-    )
-    {
-        var change = ComponentChange.Of(true, enabled, true, enabled, replaced: true);
-        var (old, replacement) = change.HearReplace
-            ? observers.CaptureReplace(type, ref before, ref value)
-            : (-1, -1);
-        Report(change, entity, type, default, -1, old, replacement, ref Unsafe.NullRef<byte>());
     }
 
     /// <summary>Adds the tag, or enables it when disabled; no-op when present. Inside a query walk either waits until the walk closes, and
@@ -789,17 +776,6 @@ public sealed partial class World
                 return ref TagValue<T>.Value;
         }
         return ref Unsafe.NullRef<T>();
-    }
-
-    [OwnedBy(typeof(StoredSlot<>))]
-    internal void Stamp(in ValueLocation location)
-    {
-        if (!location.IsTracked || !ComponentChange.Stamps(true, false, Tracking, false))
-            return;
-        if (location is { Kind: LocationKind.Column, Archetype: { } archetype })
-            archetype.Stamp(location.Tracked, location.Row, version);
-        else if (location is { Kind: LocationKind.Sparse, Sparse: { } storage })
-            storage.Stamp(location.Row, version);
     }
 
     internal ulong StampOf<T>(Entity entity, bool added)

@@ -526,12 +526,7 @@ static class QueryEmitter
             case ParamKind.Ref when p.Sparse:
                 guards.Add($"if (!__h{n}) continue;");
                 before.Add(
-                    Local(
-                        p.Type,
-                        $"__b{n}",
-                        $"{P}.Compares(in __s{n}) ? __v{n} : default",
-                        "default"
-                    )
+                    Local(p.Type, $"__b{n}", $"{P}.Before(in __s{n}, in __v{n})", "default")
                 );
                 args.Add($"ref __v{n}");
                 after.Add(
@@ -548,12 +543,7 @@ static class QueryEmitter
                     )
                 );
                 before.Add(
-                    Local(
-                        p.Type,
-                        $"__b{n}",
-                        $"{P}.Compares(in __t{n}) ? __v{n} : default",
-                        "default"
-                    )
+                    Local(p.Type, $"__b{n}", $"{P}.Before(in __t{n}, in __v{n})", "default")
                 );
                 args.Add($"ref __v{n}");
                 after.Add(
@@ -574,7 +564,7 @@ static class QueryEmitter
                     Local(
                         p.Type,
                         $"__b{n}",
-                        $"__h{n} && {P}.Compares(in __s{n}) ? __v{n} : default",
+                        $"__h{n} ? {P}.Before(in __s{n}, in __v{n}) : default",
                         "default"
                     )
                 );
@@ -605,7 +595,7 @@ static class QueryEmitter
                     Local(
                         p.Type,
                         $"__b{n}",
-                        $"__h{n} && {P}.Compares(in __t{n}) ? __v{n} : default",
+                        $"__h{n} ? {P}.Before(in __t{n}, in __v{n}) : default",
                         "default"
                     )
                 );
@@ -620,7 +610,7 @@ static class QueryEmitter
 
     // The no-op test stays in the row loop, so an unchanged row makes no call.
     static string Owed(string term, int n) =>
-        $"{Ecs}Generated.Plumbing.Compares(in {term}) && (__o{n} || !{Ecs}Generated.Plumbing.Same(in __b{n}, in __v{n}))";
+        $"{Ecs}Generated.Plumbing.Owes(in {term}, in __b{n}, in __v{n})";
 
     static bool IsValue(ParamModel p) =>
         p.Kind is ParamKind.In or ParamKind.Ref or ParamKind.Optional or ParamKind.OptionalRef;

@@ -72,11 +72,11 @@ partial class CargoQueries
                     var __e0 = __p ? global::Tralys.Ecs.Generated.Plumbing.Overlay(in __chunk, 0, __i) : -1;
                     __o0 = false;
                     __v0 = ref __e0 > 0 ? ref global::Tralys.Ecs.Generated.Plumbing.Overlaid<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0, __i, out __o0, out _) : ref global::Tralys.Ecs.Generated.Plumbing.Unstamped(in __t0, __i);
-                    __b0 = global::Tralys.Ecs.Generated.Plumbing.Compares(in __t0) ? __v0 : default;
+                    __b0 = global::Tralys.Ecs.Generated.Plumbing.Before(in __t0, in __v0);
                     __at = __i;
                     CargoQueries.Lighten(ref __v0);
                     __at = -1;
-                    if (global::Tralys.Ecs.Generated.Plumbing.Compares(in __t0) && (__o0 || !global::Tralys.Ecs.Generated.Plumbing.Same(in __b0, in __v0))) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, __o0, in __b0);
+                    if (global::Tralys.Ecs.Generated.Plumbing.Owes(in __t0, in __b0, in __v0)) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, __o0, in __b0);
                 }
             }
             catch
@@ -84,7 +84,7 @@ partial class CargoQueries
                 if (__at >= 0)
                 {
                     var __i = __at;
-                    if (global::Tralys.Ecs.Generated.Plumbing.Compares(in __t0) && (__o0 || !global::Tralys.Ecs.Generated.Plumbing.Same(in __b0, in __v0))) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, __o0, in __b0);
+                    if (global::Tralys.Ecs.Generated.Plumbing.Owes(in __t0, in __b0, in __v0)) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, __o0, in __b0);
                 }
                 throw;
             }

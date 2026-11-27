@@ -222,7 +222,7 @@ public sealed partial class World
     internal void StageSet<T>(Entity entity, int type, in T value)
         where T : struct => Stage(CommandKind.Set, entity, type, stage.PayloadFor(type, value));
 
-    [OwnedBy(typeof(StoredSlot<>), typeof(RecordedSlot<>))]
+    [OwnedBy(typeof(ComponentSlot<>))]
     internal void EditedRecorded(Entity entity, int type)
     {
         if (Tracking)

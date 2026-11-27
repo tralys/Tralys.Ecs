@@ -109,25 +109,21 @@ internal sealed class RelationStore<R> : RelationStore
             this.reason = reason;
         }
 
-        public bool Compares => true;
+        bool IReleaseSlot<R>.Compares => true;
 
-        public bool Stale => false;
+        bool IReleaseSlot<R>.Stale => false;
 
-        public ref R At(int row) => ref payload;
+        ref R IReleaseSlot<R>.At(int row) => ref payload;
 
-        public void ReleaseBuffers(int row, in R before)
+        void IReleaseSlot<R>.ReleaseBuffers(int row, in R before)
         {
             if (world.layout.OwnsBuffers[type])
-                world.FreeReplacedBuffers(
-                    type,
-                    ref Unsafe.As<R, byte>(ref Unsafe.AsRef(in before)),
-                    ref Unsafe.As<R, byte>(ref payload)
-                );
+                world.ReleaseBuffers(type, in before, in payload, parallel: false);
         }
 
-        public void Stamp(int row) => Versions.Max(ref node.RelatedVersion, world.version);
+        void IReleaseSlot<R>.Stamp(int row) => Versions.Max(ref node.RelatedVersion, world.version);
 
-        public void Notify(int row, in R before)
+        void IReleaseSlot<R>.Notify(int row, in R before)
         {
             world.changes.Append(LogKind.RelationChanged, source, type, reason, target.Bits);
             world.observers.QueueRelationChanged(
@@ -140,7 +136,7 @@ internal sealed class RelationStore<R> : RelationStore
             );
         }
 
-        public void Reindex(int row, in R before) { }
+        void IReleaseSlot<R>.Reindex(int row, in R before) { }
     }
 
     readonly ComponentDescriptor descriptor;

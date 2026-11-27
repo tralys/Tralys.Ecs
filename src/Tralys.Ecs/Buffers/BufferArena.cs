@@ -303,7 +303,6 @@ public sealed partial class World
             ops[i].Free(this, ref Unsafe.Add(ref value, offsets[i]));
     }
 
-    [OwnedBy(typeof(RowStore<,>.Slot), typeof(RelationStore<>.PayloadSlot))]
     [OwnedBy(typeof(World), nameof(ReleaseBuffers), nameof(FreeSuperseded))]
     internal void FreeReplacedBuffers(int type, ref byte before, ref byte after)
     {
@@ -320,11 +319,10 @@ public sealed partial class World
 
     // A parallel body can neither allocate nor free (freeing would race the arena), so a handle may only move between fields there.
     [OwnedBy(
-        typeof(StoredSlot<>),
-        typeof(RecordedSlot<>),
-        typeof(SparseSlot<>),
+        typeof(ComponentSlot<>),
         typeof(PlaybackSlot<>),
-        typeof(TrackedSpan<>)
+        typeof(RowStore<,>.Slot),
+        typeof(RelationStore<>.PayloadSlot)
     )]
     internal void ReleaseBuffers<T>(int type, in T before, in T after, bool parallel)
         where T : struct

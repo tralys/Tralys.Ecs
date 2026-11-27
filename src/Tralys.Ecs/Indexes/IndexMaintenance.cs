@@ -78,7 +78,6 @@ public sealed partial class World
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    [OwnedBy(typeof(StoredSlot<>))]
     [OwnedBy(typeof(World), nameof(IndexWritten))]
     internal void RefreshChangedIndexes<T>(Entity entity, int type, in T before, in T after)
         where T : struct
@@ -257,7 +256,7 @@ public sealed partial class World
         return slot.Detached ? 1 : 0;
     }
 
-    [OwnedBy(typeof(TrackedSpan<>), typeof(SparseSlot<>), typeof(RecordedSlot<>))]
+    [OwnedBy(typeof(ComponentSlot<>))]
     internal void IndexWritten<T>(
         Entity entity,
         int type,

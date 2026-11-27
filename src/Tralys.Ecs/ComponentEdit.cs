@@ -10,13 +10,9 @@ public ref struct ComponentEdit<T>
     where T : struct, IMutableComponent
 {
     World? world;
-    StoredSlot<T> slot;
+    ComponentSlot<T> slot;
     readonly T original;
-    readonly SparseStorage? sparse;
-    readonly int structural;
-    readonly int sparseMoves;
-    readonly PayloadStore? payloads;
-    readonly int payloadResets;
+    readonly BorrowCheck moves;
 
     internal ComponentEdit(
         World world,
@@ -26,23 +22,17 @@ public ref struct ComponentEdit<T>
     )
     {
         this.world = world;
-        slot = new StoredSlot<T>(
+        var type = ComponentType<T>.Index;
+        slot = new ComponentSlot<T>(
             world,
             entity,
-            ComponentType<T>.Index,
+            type,
             ref value,
             in location,
             watchesRefreshes: true
         );
-        original = WriteScope.Before<T, StoredSlot<T>>(ref slot, 0);
-        structural = world.structuralCount;
-        sparse = location.Sparse;
-        sparseMoves = location.Sparse?.Moves ?? 0;
-        if (location.Kind == LocationKind.Overlay)
-        {
-            payloads = world.stage.Payloads<T>(ComponentType<T>.Index);
-            payloadResets = payloads.Resets;
-        }
+        original = WriteScope.Before<T, ComponentSlot<T>>(ref slot, 0);
+        moves = BorrowCheck.Of(world.MovesOf<T>(in location, type));
     }
 
     /// <summary>The component by <c>ref</c>; writes land at once.</summary>
@@ -51,7 +41,7 @@ public ref struct ComponentEdit<T>
     {
         get
         {
-            ref var value = ref slot.At(0);
+            ref var value = ref slot.Value;
             if (Unsafe.IsNullRef(ref value))
                 Optional<T>.ThrowEmpty();
             CheckMoves();
@@ -61,21 +51,14 @@ public ref struct ComponentEdit<T>
 
     readonly void CheckMoves()
     {
-        if (
-            world is not null
-            && (
-                world.structuralCount != structural
-                || (sparse is not null && sparse.Moves != sparseMoves)
-                || (payloads is not null && payloads.Resets != payloadResets)
-            )
-        )
+        if (world is not null && moves.Moved)
             throw new InvalidOperationException(
                 "A structural change ran while this edit was open, so its ref may point at another entity's row."
             );
     }
 
     /// <summary>False for an edit of a component the entity lacks or holds disabled, from <c>FindEdit</c>, or for <c>default</c>.</summary>
-    public readonly bool HasValue => !Unsafe.IsNullRef(ref slot.At(0));
+    public readonly bool HasValue => !Unsafe.IsNullRef(ref slot.Value);
 
     /// <summary>Stamps the row, unless an untracked scope is open now, and moves its index entries if the value changed; a second dispose
     /// does nothing.</summary>

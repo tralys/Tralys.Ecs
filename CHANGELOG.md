@@ -74,6 +74,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   type that does, in place of a fixed list of handle types, and follows user-defined `++`, `--` and compound assignment
   operators as calls.
 - `ICaptureBoundary.Include` and `IExternalRefTranslator.Translate` take a `WorldReader`, as their `[Effect(None)]` says.
+- `TrackedSpan.Edit` and `SparseTerm.Edit` write through the value a row's entity recorded, as generated `ref` terms do,
+  rather than the stored one a recorded change would overwrite.
+- A `ComponentEdit` of a sparse or recorded value stays valid across a structural change that leaves its storage in place;
+  only a move of the storage it points into invalidates it.
+- Generated `ref` queries ask `Plumbing.Before` and `Plumbing.Owes` what a release compares and whether it is owed, the
+  rule the release itself applies; rebuild with the matching generator.
 - An `[Effect]` outside the runtime, generated code included, must equal what its body can reach (TECS0047), so a
   declaration cannot hide a move from TECS0019. Every runtime method whose body can reach an effect declares it, so
   `CachedQuery`'s runs, `SystemBase.Run`, the edit disposals and the kernel, executor, visitor and fault-sink seams now
@@ -83,6 +89,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `Plumbing.Changed`, `Plumbing.StampIfChanged`, `Plumbing.StampOnly` and the three-argument sparse `Plumbing.Release`,
   which only generated code called.
+- `Plumbing.Compares` and `Plumbing.Same`, which only generated code called.
 
 ## [0.2.0] - 2026-11-27
 

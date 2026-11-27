@@ -25,27 +25,48 @@ internal static class WriteScope
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T Before<T, TSlot>(scoped ref TSlot slot, int row)
         where T : struct
-        where TSlot : IReleaseSlot<T>, allows ref struct => slot.Compares ? slot.At(row) : default;
+        where TSlot : IReleaseSlot<T>, allows ref struct => Before(slot.Compares, in slot.At(row));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T Before<T>(bool compares, scoped in T value)
+        where T : struct => compares ? value : default;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool Owes<T>(
+        bool compares,
+        bool stale,
+        scoped in T before,
+        scoped in T value,
+        out bool changed
+    )
+        where T : struct
+    {
+        changed = compares && !Same(in before, in value);
+        return changed || (compares && stale);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool Same<T>(scoped in T before, scoped in T value)
+        where T : struct =>
+        ComponentOpsOf<T>.Equals(
+            ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
+            ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in value))
+        );
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool Release<T, TSlot>(scoped ref TSlot slot, int row, scoped in T before)
         where T : struct
         where TSlot : IReleaseSlot<T>, allows ref struct
     {
-        if (!slot.Compares)
+        if (!Owes(slot.Compares, slot.Stale, in before, in slot.At(row), out var changed))
             return false;
-        var changed = !ComponentOpsOf<T>.Equals(
-            ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
-            ref Unsafe.As<T, byte>(ref slot.At(row))
-        );
         if (changed)
         {
             slot.ReleaseBuffers(row, in before);
             slot.Stamp(row);
             slot.Notify(row, in before);
         }
-        if (changed || slot.Stale)
-            slot.Reindex(row, in before);
+        slot.Reindex(row, in before);
         return changed;
     }
 
@@ -58,7 +79,8 @@ internal static class WriteScope
     }
 }
 
-internal readonly ref struct StoredSlot<T> : IReleaseSlot<T>
+// Every component value write releases through this slot: immediate, recorded, sparse or a query row, serial or partitioned.
+internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
     where T : struct
 {
     readonly World world;
@@ -66,17 +88,20 @@ internal readonly ref struct StoredSlot<T> : IReleaseSlot<T>
     readonly ValueLocation location;
     readonly Entity entity;
     readonly int type;
+    readonly CommandBuffer? buffer;
+    readonly bool stamped;
     readonly bool indexed;
     readonly bool owns;
     readonly bool replaceOnly;
     readonly int refreshes;
 
-    public StoredSlot(
+    public ComponentSlot(
         World world,
         Entity entity,
         int type,
         ref T value,
         scoped in ValueLocation location,
+        CommandBuffer? buffer = null,
         bool watchesRefreshes = false
     )
     {
@@ -85,167 +110,96 @@ internal readonly ref struct StoredSlot<T> : IReleaseSlot<T>
         this.location = location;
         this.entity = entity;
         this.type = type;
+        this.buffer = buffer;
+        stamped =
+            location.Kind == LocationKind.Overlay
+                ? buffer is null && world.registry[type].IsStamped
+                : location.IsTracked;
         indexed = world.hasIndexes && world.layout.IndexBase[type] >= 0;
         owns = world.layout.OwnsBuffers[type];
         replaceOnly = world.layout.ReplaceOnly[type] && location.Kind != LocationKind.Overlay;
         refreshes = watchesRefreshes && indexed ? world.indexRefreshes : -1;
     }
 
-    public bool Compares =>
-        location.Kind == LocationKind.Overlay
-        || location.IsTracked
-        || indexed
-        || owns
-        || replaceOnly;
-
-    public bool Stale => refreshes >= 0 && world.indexRefreshes != refreshes;
+    public ref T Value => ref value;
 
     public bool Indexed => indexed;
 
-    public ref T At(int row) => ref value;
+    public bool Compares => stamped || indexed || owns || replaceOnly;
 
-    public void ReleaseBuffers(int row, in T before)
+    bool IReleaseSlot<T>.Compares => Compares;
+
+    bool IReleaseSlot<T>.Stale => refreshes >= 0 && world.indexRefreshes != refreshes;
+
+    ref T IReleaseSlot<T>.At(int row) => ref value;
+
+    void IReleaseSlot<T>.ReleaseBuffers(int row, in T before)
     {
         if (owns)
-            world.ReleaseBuffers(type, in before, in value, parallel: false);
+            world.ReleaseBuffers(type, in before, in value, buffer is not null);
     }
 
-    public void Stamp(int row)
+    // A partitioned run took its tracking scope when the chunk opened; a serial write reads the scope open at release.
+    void IReleaseSlot<T>.Stamp(int row)
     {
-        if (location.Kind == LocationKind.Overlay)
-            world.EditedRecorded(entity, type);
-        else
-            world.Stamp(location);
+        if (
+            !stamped
+            || !ComponentChange.Stamps(true, false, buffer is not null || world.Tracking, false)
+        )
+            return;
+        switch (location.Kind)
+        {
+            case LocationKind.Overlay:
+                world.EditedRecorded(entity, type);
+                break;
+            case LocationKind.Column when location.Archetype is { } archetype:
+                archetype.Stamp(location.Tracked, location.Row, world.version);
+                break;
+            case LocationKind.Sparse when location.Sparse is { } storage:
+                storage.Stamp(location.Row, world.version);
+                break;
+        }
     }
 
-    public void Notify(int row, in T before)
+    void IReleaseSlot<T>.Notify(int row, in T before)
     {
-        if (replaceOnly)
-            world.ReportReplaced(
-                entity,
+        if (!replaceOnly)
+            return;
+        var change = ComponentChange.Of(
+            true,
+            !location.Disabled,
+            true,
+            !location.Disabled,
+            replaced: true
+        );
+        var (old, replacement) = change.HearReplace
+            ? world.observers.CaptureReplace(
                 type,
-                !location.Disabled,
                 ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
                 ref Unsafe.As<T, byte>(ref value)
-            );
+            )
+            : (-1, -1);
+        world.Report(
+            change,
+            entity,
+            type,
+            default,
+            -1,
+            old,
+            replacement,
+            ref Unsafe.NullRef<byte>()
+        );
     }
 
-    public void Reindex(int row, in T before)
+    void IReleaseSlot<T>.Reindex(int row, in T before)
     {
         if (!indexed)
             return;
-        if (Stale)
+        if (refreshes >= 0 && world.indexRefreshes != refreshes)
             world.RefreshIndexes(entity, type);
         else
-            world.RefreshChangedIndexes(entity, type, in before, in value);
+            world.IndexWritten(entity, type, buffer, in before, in value);
     }
-}
-
-// Lives in a recorded change, which stamps it when it applies.
-internal readonly ref struct RecordedSlot<T> : IReleaseSlot<T>
-    where T : struct
-{
-    readonly ref T value;
-    readonly World? serial;
-    readonly World? indexes;
-    readonly World? buffers;
-    readonly CommandBuffer? buffer;
-    readonly Entity entity;
-    readonly int type;
-
-    public RecordedSlot(
-        ref T value,
-        Entity entity,
-        int type,
-        World? serial,
-        World? indexes,
-        World? buffers,
-        CommandBuffer? buffer
-    )
-    {
-        this.value = ref value;
-        this.entity = entity;
-        this.type = type;
-        this.serial = serial;
-        this.indexes = indexes;
-        this.buffers = buffers;
-        this.buffer = buffer;
-    }
-
-    public bool Compares => serial is not null || indexes is not null || buffers is not null;
-
-    public bool Stale => false;
-
-    public ref T At(int row) => ref value;
-
-    public void ReleaseBuffers(int row, in T before) =>
-        buffers?.ReleaseBuffers(type, in before, in value, buffer is not null);
-
-    public void Stamp(int row) => serial?.EditedRecorded(entity, type);
-
-    public void Notify(int row, in T before) { }
-
-    public void Reindex(int row, in T before) =>
-        indexes?.IndexWritten(entity, type, buffer, in before, in value);
-}
-
-internal readonly ref struct SparseSlot<T> : IReleaseSlot<T>
-    where T : struct
-{
-    readonly SparseStorage<T> storage;
-    readonly bool tracks;
-    readonly ulong version;
-    readonly World? indexes;
-    readonly World? buffers;
-    readonly CommandBuffer? buffer;
-
-    public SparseSlot(
-        SparseStorage<T> storage,
-        bool tracks,
-        ulong version,
-        World? indexes,
-        World? buffers,
-        CommandBuffer? buffer
-    )
-    {
-        this.storage = storage;
-        this.tracks = tracks;
-        this.version = version;
-        this.indexes = indexes;
-        this.buffers = buffers;
-        this.buffer = buffer;
-    }
-
-    public bool Compares => tracks || indexes is not null || buffers is not null;
-
-    public bool Stale => false;
-
-    public ref T At(int row) => ref storage.Values[row];
-
-    public void ReleaseBuffers(int row, in T before) =>
-        buffers?.ReleaseBuffers(
-            storage.Type,
-            in before,
-            in storage.Values[row],
-            buffer is not null
-        );
-
-    public void Stamp(int row)
-    {
-        if (tracks)
-            storage.Stamp(row, version);
-    }
-
-    public void Notify(int row, in T before) { }
-
-    public void Reindex(int row, in T before) =>
-        indexes?.IndexWritten(
-            storage.Owners[row],
-            storage.Type,
-            buffer,
-            in before,
-            in storage.Values[row]
-        );
 }
 
 // Playback stamps once the enable flip is known and refreshes indexes per fold, so this slot leaves both to it.
@@ -263,29 +217,31 @@ internal readonly ref struct PlaybackSlot<T> : IReleaseSlot<T>
         this.value = ref value;
     }
 
-    public bool Compares => true;
+    bool IReleaseSlot<T>.Compares => true;
 
-    public bool Stale => false;
+    bool IReleaseSlot<T>.Stale => false;
 
-    public ref T At(int row) => ref value;
+    ref T IReleaseSlot<T>.At(int row) => ref value;
 
-    public void ReleaseBuffers(int row, in T before)
+    void IReleaseSlot<T>.ReleaseBuffers(int row, in T before)
     {
         if (world.layout.OwnsBuffers[state.Type])
             world.ReleaseBuffers(state.Type, in before, in value, parallel: false);
     }
 
-    public void Stamp(int row) { }
+    void IReleaseSlot<T>.Stamp(int row) { }
 
-    public void Notify(int row, in T before)
+    void IReleaseSlot<T>.Notify(int row, in T before)
     {
-        if (world.layout.ReplaceOnly[state.Type])
-            world.Replaced(
-                ref state,
-                ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
-                ref Unsafe.As<T, byte>(ref value)
-            );
+        if (!world.layout.ReplaceOnly[state.Type])
+            return;
+        state.Replaced = true;
+        (state.ReplacedOld, state.ReplacedNew) = world.observers.CaptureReplace(
+            state.Type,
+            ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
+            ref Unsafe.As<T, byte>(ref value)
+        );
     }
 
-    public void Reindex(int row, in T before) { }
+    void IReleaseSlot<T>.Reindex(int row, in T before) { }
 }

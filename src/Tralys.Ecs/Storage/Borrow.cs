@@ -68,9 +68,11 @@ internal readonly struct BorrowCheck
 
     public static BorrowCheck Of(IMoveCount? storage) => storage is null ? default : new(storage);
 
+    public bool Moved => storage is not null && storage.MoveCount != moves;
+
     public void Verify()
     {
-        if (storage is not null && storage.MoveCount != moves)
+        if (Moved)
             throw new InvalidOperationException(
                 "The storage this optional points into moved since it was found, so it may read another entity or row; find it again."
             );

@@ -1387,8 +1387,6 @@ static Tralys.Ecs.Generated.IndexFactory.Ordered<TComponent, TKey, TKeyer>() -> 
 static Tralys.Ecs.Generated.IndexFactory.Unique<TComponent, TKey, TKeyer>() -> Tralys.Ecs.Generated.IndexFactory
 static Tralys.Ecs.Generated.Plumbing.Collect(in Tralys.Ecs.ChunkView chunk, int row) -> void
 static Tralys.Ecs.Generated.Plumbing.Column<T>(in Tralys.Ecs.ChunkView chunk, int term) -> System.Span<T>
-static Tralys.Ecs.Generated.Plumbing.Compares<T>(in Tralys.Ecs.SparseTerm<T> term) -> bool
-static Tralys.Ecs.Generated.Plumbing.Compares<T>(in Tralys.Ecs.TrackedSpan<T> span) -> bool
 static Tralys.Ecs.Generated.Plumbing.CreateDescriptor<T>(Tralys.Ecs.Generated.ComponentInfo! info) -> Tralys.Ecs.ComponentDescriptor!
 static Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(Tralys.Ecs.World! world, Tralys.Ecs.SystemId system) -> Tralys.Ecs.SystemRunScope
 static Tralys.Ecs.Generated.Plumbing.Find<T>(in Tralys.Ecs.SparseTerm<T> term, Tralys.Ecs.Entity entity, out int slot) -> T
@@ -1405,7 +1403,6 @@ static Tralys.Ecs.Generated.Plumbing.RowMask(in Tralys.Ecs.ChunkView chunk) -> u
 static Tralys.Ecs.Generated.Plumbing.Rows<TKey, TRow>(Tralys.Ecs.Commands commands, Tralys.Ecs.Entity entity) -> Tralys.Ecs.CommandRows<TKey, TRow>
 static Tralys.Ecs.Generated.Plumbing.Rows<TKey, TRow>(Tralys.Ecs.World! world, Tralys.Ecs.Entity entity) -> Tralys.Ecs.Rows<TKey, TRow>
 static Tralys.Ecs.Generated.Plumbing.Rows<TKey, TRow>(Tralys.Ecs.WorldEntity entity) -> Tralys.Ecs.Rows<TKey, TRow>
-static Tralys.Ecs.Generated.Plumbing.Same<T>(in T before, in T current) -> bool
 static Tralys.Ecs.Generated.Plumbing.Sparse<T>(in Tralys.Ecs.ChunkView chunk, int term) -> Tralys.Ecs.SparseTerm<T>
 static Tralys.Ecs.Generated.Plumbing.Tracked<T>(in Tralys.Ecs.ChunkView chunk, int term) -> Tralys.Ecs.TrackedSpan<T>
 static Tralys.Ecs.Generated.Plumbing.UniqueIndexOf<TComponent, TKey>(Tralys.Ecs.World! world, int ordinal) -> Tralys.Ecs.UniqueIndex<TKey>

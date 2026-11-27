@@ -105,7 +105,7 @@ public static class Plumbing
     [Effect(Effects.None)]
     public static Span<T> Column<T>(in ChunkView chunk, int term) => chunk.Column<T>(term);
 
-    /// <summary>The column of value term <paramref name="term"/> for writing; pass each written row that is no longer <see cref="Same{T}"/>
+    /// <summary>The column of value term <paramref name="term"/> for writing; pass each written row that <see cref="Owes{T}(in TrackedSpan{T}, in T, in T)"/>
     /// to <see cref="Release{T}(in TrackedSpan{T}, int, ref T, bool, in T)"/>.</summary>
     [Effect(Effects.None)]
     public static TrackedSpan<T> Tracked<T>(in ChunkView chunk, int term)
@@ -129,27 +129,24 @@ public static class Plumbing
     public static ref T Unstamped<T>(in TrackedSpan<T> span, int row)
         where T : struct, IMutableComponent => ref span.Unstamped(row);
 
-    /// <summary>Whether a release of the span's rows has work to do: the row is stamped, or the type is indexed or owns buffers.</summary>
-    [Effect(Effects.None)]
-    public static bool Compares<T>(in TrackedSpan<T> span)
-        where T : struct, IMutableComponent => span.Compares;
-
-    /// <summary>True when <paramref name="current"/> holds the same bytes as <paramref name="before"/>; a type holding references never
-    /// does.</summary>
+    /// <summary><paramref name="value"/> as a release of the span's rows will compare it, or <c>default</c> when a release has nothing to
+    /// compare.</summary>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
     [Effect(Effects.None)]
-    public static bool Same<T>(in T before, in T current)
-        where T : struct =>
-        ComponentOpsOf<T>.Equals(
-            ref System.Runtime.CompilerServices.Unsafe.As<T, byte>(
-                ref System.Runtime.CompilerServices.Unsafe.AsRef(in before)
-            ),
-            ref System.Runtime.CompilerServices.Unsafe.As<T, byte>(
-                ref System.Runtime.CompilerServices.Unsafe.AsRef(in current)
-            )
-        );
+    public static T Before<T>(in TrackedSpan<T> span, in T value)
+        where T : struct, IMutableComponent => WriteScope.Before(span.Compares, in value);
+
+    /// <summary>Whether releasing a row whose value went from <paramref name="before"/> to <paramref name="value"/> has work to do; the
+    /// rows it is false for need no call.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
+    )]
+    [Effect(Effects.None)]
+    public static bool Owes<T>(in TrackedSpan<T> span, in T before, in T value)
+        where T : struct, IMutableComponent =>
+        WriteScope.Owes(span.Compares, false, in before, in value, out _);
 
     /// <summary>If <paramref name="row"/>'s value differs from <paramref name="before"/>, frees replaced buffers, stamps it and moves its
     /// index entries; a <paramref name="recorded"/> value, held by a waiting change, is marked for that change's apply instead.</summary>
@@ -168,10 +165,24 @@ public static class Plumbing
     public static ref T Find<T>(in SparseTerm<T> term, Entity entity, out int slot)
         where T : struct, IComponent => ref term.FindSlot(entity, out slot);
 
-    /// <summary>Whether a release of the term's values has work to do: writes are stamped, or the type is indexed or owns buffers.</summary>
+    /// <summary><paramref name="value"/> as a release of the term's values will compare it, or <c>default</c> when a release has nothing
+    /// to compare.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
+    )]
     [Effect(Effects.None)]
-    public static bool Compares<T>(in SparseTerm<T> term)
-        where T : struct, IComponent => term.Compares;
+    public static T Before<T>(in SparseTerm<T> term, in T value)
+        where T : struct, IComponent => WriteScope.Before(term.Compares, in value);
+
+    /// <summary>Whether releasing a value that went from <paramref name="before"/> to <paramref name="value"/> has work to do; the values
+    /// it is false for need no call.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
+    )]
+    [Effect(Effects.None)]
+    public static bool Owes<T>(in SparseTerm<T> term, in T before, in T value)
+        where T : struct, IComponent =>
+        WriteScope.Owes(term.Compares, false, in before, in value, out _);
 
     /// <summary>If the value in <paramref name="slot"/> differs from <paramref name="before"/>, frees replaced buffers, stamps it and moves
     /// its index entries; a <paramref name="recorded"/> value of <paramref name="entity"/>, held by a waiting change, is marked for that
