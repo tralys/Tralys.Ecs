@@ -75,45 +75,23 @@ public static class Plumbing
     [Effect(Effects.None)]
     public static bool Visits(in ChunkView chunk, int row) => chunk.Visits(row);
 
-    /// <summary>Whether <paramref name="row"/>'s entity has recorded changes storage does not show yet; its value terms then read through
-    /// <see cref="Overlay"/>.</summary>
+    /// <summary>Whether <paramref name="row"/>'s entity has recorded changes storage does not show yet; pass it to each value term's read
+    /// or edit.</summary>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
     [Effect(Effects.None)]
     public static bool Pending(in ChunkView chunk, int row) => chunk.IsPending(row);
 
-    /// <summary>What a <see cref="Pending"/> row's recorded changes say of value term <paramref name="term"/>: -1 nothing, so storage
-    /// decides; 0 absent or disabled; 1 present, read through <see cref="Overlaid{T}"/>.</summary>
-    [Effect(Effects.None)]
-    public static int Overlay(in ChunkView chunk, int term, int row) => chunk.Overlay(term, row);
-
-    /// <summary>Value term <paramref name="term"/> of a row <see cref="Overlay"/> reports present. When <paramref name="recorded"/>, the
-    /// value lives in the recorded change, whose apply stamps it; otherwise it is in storage, at sparse <paramref name="slot"/>, or -1 for a
-    /// column.</summary>
-    [Effect(Effects.None)]
-    public static ref T Overlaid<T>(
-        in ChunkView chunk,
-        int term,
-        int row,
-        out bool recorded,
-        out int slot
-    )
-        where T : struct => ref chunk.Overlaid<T>(term, row, out recorded, out slot);
-
     /// <summary>The column of value term <paramref name="term"/>, or an empty span when the archetype lacks it.</summary>
     [Effect(Effects.None)]
     public static Span<T> Column<T>(in ChunkView chunk, int term) => chunk.Column<T>(term);
 
-    /// <summary>The column of value term <paramref name="term"/> for writing; pass each written row that <see cref="Owes{T}(in TrackedSpan{T}, in T, in T)"/>
-    /// to <see cref="Release{T}(in TrackedSpan{T}, int, ref T, bool, in T)"/>.</summary>
+    /// <summary>The column of value term <paramref name="term"/> for writing through <see cref="Edit{T}"/> or
+    /// <see cref="FindEdit{T}(in TrackedSpan{T}, int, bool, out TermWrite{T})"/>.</summary>
     [Effect(Effects.None)]
     public static TrackedSpan<T> Tracked<T>(in ChunkView chunk, int term)
         where T : struct, IMutableComponent => chunk.Tracked<T>(term);
-
-    /// <summary>Whether value term <paramref name="term"/> is present and enabled on <paramref name="row"/>.</summary>
-    [Effect(Effects.None)]
-    public static bool HasRow(in ChunkView chunk, int term, int row) => chunk.HasRow(term, row);
 
     /// <summary>The sparse storage of value term <paramref name="term"/>.</summary>
     [Effect(Effects.None)]
@@ -124,79 +102,123 @@ public static class Plumbing
     [Effect(Effects.None)]
     public static void Collect(in ChunkView chunk, int row) => chunk.Collect(row);
 
-    /// <summary>A writable ref to <paramref name="row"/>'s value that stamps nothing until the row is released.</summary>
-    [Effect(Effects.None)]
-    public static ref T Unstamped<T>(in TrackedSpan<T> span, int row)
-        where T : struct, IMutableComponent => ref span.Unstamped(row);
-
-    /// <summary><paramref name="value"/> as a release of the span's rows will compare it, or <c>default</c> when a release has nothing to
-    /// compare.</summary>
+    /// <summary>Value term <paramref name="term"/> of <paramref name="row"/>, read from <paramref name="column"/> or, for a
+    /// <see cref="Pending"/> row, as its waiting changes leave it.</summary>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
     [Effect(Effects.None)]
-    public static T Before<T>(in TrackedSpan<T> span, in T value)
-        where T : struct, IMutableComponent => WriteScope.Before(span.Compares, in value);
+    public static ref readonly T Get<T>(
+        in ChunkView chunk,
+        Span<T> column,
+        int term,
+        int row,
+        bool pending
+    )
+        where T : struct => ref chunk.Get(column, term, row, pending);
 
-    /// <summary>Whether releasing a row whose value went from <paramref name="before"/> to <paramref name="value"/> has work to do; the
-    /// rows it is false for need no call.</summary>
+    /// <summary>As <see cref="Get{T}"/> for an optional term: a null ref when the row lacks the component or holds it disabled.</summary>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
     [Effect(Effects.None)]
-    public static bool Owes<T>(in TrackedSpan<T> span, in T before, in T value)
-        where T : struct, IMutableComponent =>
-        WriteScope.Owes(span.Compares, false, in before, in value, out _);
+    public static ref readonly T Find<T>(
+        in ChunkView chunk,
+        Span<T> column,
+        int term,
+        int row,
+        bool pending
+    )
+        where T : struct => ref chunk.Find(column, term, row, pending);
 
-    /// <summary>If <paramref name="row"/>'s value differs from <paramref name="before"/>, frees replaced buffers, stamps it and moves its
-    /// index entries; a <paramref name="recorded"/> value, held by a waiting change, is marked for that change's apply instead.</summary>
-    [Effect(Effects.Mutates)]
-    public static void Release<T>(
+    /// <summary>The entity's value of a sparse term, as its waiting changes leave it when <paramref name="pending"/>, or a null ref when it
+    /// has none.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
+    )]
+    [Effect(Effects.None)]
+    public static ref readonly T Find<T>(in SparseTerm<T> term, Entity entity, bool pending)
+        where T : struct, IComponent => ref term.Read(entity, pending);
+
+    /// <summary>The writable value of <paramref name="row"/>, which stamps nothing until <see cref="Release{T}(in TrackedSpan{T}, int, ref T, in TermWrite{T})"/>;
+    /// <paramref name="write"/> is what that release needs.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
+    )]
+    [Effect(Effects.None)]
+    public static ref T Edit<T>(
         in TrackedSpan<T> span,
         int row,
-        ref T value,
-        bool recorded,
-        in T before
+        bool pending,
+        out TermWrite<T> write
     )
-        where T : struct, IMutableComponent => span.Release(row, ref value, recorded, in before);
+        where T : struct, IMutableComponent => ref span.Open(row, pending, false, out write);
 
-    /// <summary>The entity's value, or a null ref with <paramref name="slot"/> -1 when it has none.</summary>
-    [Effect(Effects.None)]
-    public static ref T Find<T>(in SparseTerm<T> term, Entity entity, out int slot)
-        where T : struct, IComponent => ref term.FindSlot(entity, out slot);
-
-    /// <summary><paramref name="value"/> as a release of the term's values will compare it, or <c>default</c> when a release has nothing
-    /// to compare.</summary>
+    /// <summary>As <see cref="Edit{T}"/> for an optional term: a null ref when the row lacks the component or holds it disabled.</summary>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
     [Effect(Effects.None)]
-    public static T Before<T>(in SparseTerm<T> term, in T value)
-        where T : struct, IComponent => WriteScope.Before(term.Compares, in value);
+    public static ref T FindEdit<T>(
+        in TrackedSpan<T> span,
+        int row,
+        bool pending,
+        out TermWrite<T> write
+    )
+        where T : struct, IMutableComponent => ref span.Open(row, pending, true, out write);
 
-    /// <summary>Whether releasing a value that went from <paramref name="before"/> to <paramref name="value"/> has work to do; the values
+    /// <summary>The entity's writable value of a sparse term, or a null ref when it has none; <paramref name="write"/> is what
+    /// <see cref="Release{T}(in SparseTerm{T}, Entity, ref T, in TermWrite{T})"/> needs.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
+    )]
+    [Effect(Effects.None)]
+    public static ref T FindEdit<T>(
+        in SparseTerm<T> term,
+        Entity entity,
+        bool pending,
+        out TermWrite<T> write
+    )
+        where T : struct, IComponent => ref term.Open(entity, pending, out write);
+
+    /// <summary>Whether releasing a row opened as <paramref name="write"/> and now holding <paramref name="value"/> has work to do; the rows
     /// it is false for need no call.</summary>
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
     [Effect(Effects.None)]
-    public static bool Owes<T>(in SparseTerm<T> term, in T before, in T value)
-        where T : struct, IComponent =>
-        WriteScope.Owes(term.Compares, false, in before, in value, out _);
+    public static bool Owes<T>(in TrackedSpan<T> span, in TermWrite<T> write, in T value)
+        where T : struct, IMutableComponent => span.Owes(in write, in value);
 
-    /// <summary>If the value in <paramref name="slot"/> differs from <paramref name="before"/>, frees replaced buffers, stamps it and moves
-    /// its index entries; a <paramref name="recorded"/> value of <paramref name="entity"/>, held by a waiting change, is marked for that
-    /// change's apply instead.</summary>
+    /// <summary>As <see cref="Owes{T}(in TrackedSpan{T}, in TermWrite{T}, in T)"/> for a sparse term.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
+    )]
+    [Effect(Effects.None)]
+    public static bool Owes<T>(in SparseTerm<T> term, in TermWrite<T> write, in T value)
+        where T : struct, IComponent => term.Owes(in write, in value);
+
+    /// <summary>Frees replaced buffers, stamps <paramref name="row"/> and moves its index entries if its value changed, and reindexes it if
+    /// its type's indexes were refreshed while the body ran; a value held by a waiting change is marked for that change's apply instead.</summary>
+    [Effect(Effects.Mutates)]
+    public static void Release<T>(
+        in TrackedSpan<T> span,
+        int row,
+        ref T value,
+        in TermWrite<T> write
+    )
+        where T : struct, IMutableComponent => span.Release(row, ref value, in write);
+
+    /// <summary>As <see cref="Release{T}(in TrackedSpan{T}, int, ref T, in TermWrite{T})"/> for <paramref name="entity"/>'s value of a
+    /// sparse term.</summary>
     [Effect(Effects.Mutates)]
     public static void Release<T>(
         in SparseTerm<T> term,
-        int slot,
-        ref T value,
-        bool recorded,
         Entity entity,
-        in T before
+        ref T value,
+        in TermWrite<T> write
     )
-        where T : struct, IComponent => term.Release(slot, ref value, recorded, entity, in before);
+        where T : struct, IComponent => term.Release(entity, ref value, in write);
 
     /// <summary>An optional term over <paramref name="value"/>; a null ref makes it empty.</summary>
     [Effect(Effects.None)]

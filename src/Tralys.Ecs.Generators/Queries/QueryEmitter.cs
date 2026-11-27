@@ -440,24 +440,6 @@ static class QueryEmitter
     )
     {
         var value = p.Modifier.Length > 0 ? p.Modifier + " " : "";
-        // A released row's locals outlive the loop body, so the catch can release the row the body threw in.
-        var released = p.Kind is ParamKind.Ref or ParamKind.OptionalRef;
-        string Local(string type, string name, string init, string initial)
-        {
-            if (!released)
-                return $"var {name} = {init};";
-            hoisted.Add($"{type} {name} = {initial};");
-            return $"{name} = {init};";
-        }
-        string RefLocal(string name, string init)
-        {
-            if (!released)
-                return $"ref var {name} = ref {init};";
-            hoisted.Add(
-                $"scoped ref {p.Type} {name} = ref global::System.Runtime.CompilerServices.Unsafe.NullRef<{p.Type}>();"
-            );
-            return $"{name} = ref {init};";
-        }
         switch (p.Kind)
         {
             case ParamKind.Entity:
@@ -492,125 +474,54 @@ static class QueryEmitter
         }
 
         const string P = Ecs + "Generated.Plumbing";
-        var overlay = $"var __e{n} = __p ? {P}.Overlay(in __chunk, {p.Term}, __i) : -1;";
-        string Overlaid(string outs) =>
-            $"{P}.Overlaid<{p.Type}>(in __chunk, {p.Term}, __i, {outs})";
-        var stored = $"__e{n} > 0 || (__e{n} < 0 && __slot{n} >= 0)";
-        if (p.Sparse)
+        const string Null = "global::System.Runtime.CompilerServices.Unsafe.IsNullRef";
+        var term = p.Sparse ? $"__s{n}" : $"__t{n}";
+        var at = p.Sparse ? "__entities[__i]" : "__i";
+        // A written row's locals outlive the loop body, so the catch can release the row the body threw in.
+        string Edit(string verb)
         {
-            var into = p.Kind is ParamKind.In or ParamKind.Ref ? guards : before;
-            into.Add(overlay);
-            into.Add(Local("bool", $"__o{n}", "false", "false"));
-            into.Add(Local("int", $"__slot{n}", "-1", "-1"));
-            into.Add(
-                RefLocal(
-                    $"__v{n}",
-                    $"__e{n} > 0 ? ref {Overlaid($"out __o{n}, out __slot{n}")} : ref {P}.Find(in __s{n}, __entities[__i], out __slot{n})"
-                )
+            hoisted.Add(
+                $"scoped ref {p.Type} __v{n} = ref global::System.Runtime.CompilerServices.Unsafe.NullRef<{p.Type}>();"
             );
-            into.Add(Local("bool", $"__h{n}", stored, "false"));
+            hoisted.Add($"{Ecs}Generated.TermWrite<{p.Type}> __w{n} = default;");
+            // The no-op test stays in the row loop, so an unchanged row makes no call.
+            after.Add(
+                $"if ({P}.Owes(in {term}, in __w{n}, in __v{n})) {P}.Release(in {term}, {at}, ref __v{n}, in __w{n});"
+            );
+            return $"__v{n} = ref {P}.{verb}(in {term}, {at}, __p, out __w{n});";
         }
+        var read = p.Sparse
+            ? $"{P}.Find(in __s{n}, __entities[__i], __p)"
+            : $"{P}.{(p.Kind == ParamKind.In ? "Get" : "Find")}(in __chunk, __c{n}, {p.Term}, __i, __p)";
         switch (p.Kind)
         {
             case ParamKind.In when p.Sparse:
-                guards.Add($"if (!__h{n}) continue;");
+                guards.Add($"ref readonly var __v{n} = ref {read};");
+                guards.Add($"if ({Null}(in __v{n})) continue;");
                 args.Add($"{value}__v{n}");
                 return;
             case ParamKind.In:
-                before.Add(overlay);
-                before.Add(
-                    $"ref var __v{n} = ref __e{n} > 0 ? ref {Overlaid("out _, out _")} : ref __c{n}[__i];"
-                );
+                before.Add($"ref readonly var __v{n} = ref {read};");
                 args.Add($"{value}__v{n}");
                 return;
             case ParamKind.Ref when p.Sparse:
-                guards.Add($"if (!__h{n}) continue;");
-                before.Add(
-                    Local(p.Type, $"__b{n}", $"{P}.Before(in __s{n}, in __v{n})", "default")
-                );
+                guards.Add(Edit("FindEdit"));
+                guards.Add($"if ({Null}(ref __v{n})) continue;");
                 args.Add($"ref __v{n}");
-                after.Add(
-                    $"if ({Owed($"__s{n}", n)}) {P}.Release(in __s{n}, __slot{n}, ref __v{n}, __o{n}, __entities[__i], in __b{n});"
-                );
                 return;
             case ParamKind.Ref:
-                before.Add(overlay);
-                before.Add(Local("bool", $"__o{n}", "false", "false"));
-                before.Add(
-                    RefLocal(
-                        $"__v{n}",
-                        $"__e{n} > 0 ? ref {Overlaid($"out __o{n}, out _")} : ref {P}.Unstamped(in __t{n}, __i)"
-                    )
-                );
-                before.Add(
-                    Local(p.Type, $"__b{n}", $"{P}.Before(in __t{n}, in __v{n})", "default")
-                );
+                before.Add(Edit("Edit"));
                 args.Add($"ref __v{n}");
-                after.Add(
-                    $"if ({Owed($"__t{n}", n)}) {P}.Release(in __t{n}, __i, ref __v{n}, __o{n}, in __b{n});"
-                );
-                return;
-            case ParamKind.Optional when p.Sparse:
-                args.Add($"__h{n} ? {P}.Optional<{p.Type}>(in __v{n}) : default");
                 return;
             case ParamKind.Optional:
-                before.Add(overlay);
-                args.Add(
-                    $"__e{n} > 0 ? {P}.Optional<{p.Type}>(in {Overlaid("out _, out _")}) : __e{n} < 0 && {P}.HasRow(in __chunk, {p.Term}, __i) ? {P}.Optional<{p.Type}>(in __c{n}[__i]) : default"
-                );
-                return;
-            case ParamKind.OptionalRef when p.Sparse:
-                before.Add(
-                    Local(
-                        p.Type,
-                        $"__b{n}",
-                        $"__h{n} ? {P}.Before(in __s{n}, in __v{n}) : default",
-                        "default"
-                    )
-                );
-                args.Add($"__h{n} ? {P}.OptionalRef<{p.Type}>(ref __v{n}) : default");
-                after.Add(
-                    $"if (__h{n} && {Owed($"__s{n}", n)}) {P}.Release(in __s{n}, __slot{n}, ref __v{n}, __o{n}, __entities[__i], in __b{n});"
-                );
+                args.Add($"{P}.Optional<{p.Type}>(in {read})");
                 return;
             case ParamKind.OptionalRef:
-            {
-                before.Add(overlay);
-                before.Add(Local("bool", $"__o{n}", "false", "false"));
-                before.Add(
-                    Local(
-                        "bool",
-                        $"__h{n}",
-                        $"__e{n} > 0 || (__e{n} < 0 && {P}.HasRow(in __chunk, {p.Term}, __i))",
-                        "false"
-                    )
-                );
-                before.Add(
-                    RefLocal(
-                        $"__v{n}",
-                        $"__e{n} > 0 ? ref {Overlaid($"out __o{n}, out _")} : ref (__h{n} ? ref {P}.Unstamped(in __t{n}, __i) : ref global::System.Runtime.CompilerServices.Unsafe.NullRef<{p.Type}>())"
-                    )
-                );
-                before.Add(
-                    Local(
-                        p.Type,
-                        $"__b{n}",
-                        $"__h{n} ? {P}.Before(in __t{n}, in __v{n}) : default",
-                        "default"
-                    )
-                );
-                args.Add($"__h{n} ? {P}.OptionalRef<{p.Type}>(ref __v{n}) : default");
-                after.Add(
-                    $"if (__h{n} && {Owed($"__t{n}", n)}) {P}.Release(in __t{n}, __i, ref __v{n}, __o{n}, in __b{n});"
-                );
+                before.Add(Edit("FindEdit"));
+                args.Add($"{P}.OptionalRef<{p.Type}>(ref __v{n})");
                 return;
-            }
         }
     }
-
-    // The no-op test stays in the row loop, so an unchanged row makes no call.
-    static string Owed(string term, int n) =>
-        $"{Ecs}Generated.Plumbing.Owes(in {term}, in __b{n}, in __v{n})";
 
     static bool IsValue(ParamModel p) =>
         p.Kind is ParamKind.In or ParamKind.Ref or ParamKind.Optional or ParamKind.OptionalRef;

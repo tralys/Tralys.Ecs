@@ -45,6 +45,19 @@ internal static class WriteScope
         return changed || (compares && stale);
     }
 
+    // A row with no value owes nothing; one whose type an index refresh reached while the body ran is reindexed whatever its value.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool Owes<T>(
+        bool compares,
+        scoped in TermWrite<T> write,
+        scoped in T value,
+        int refreshes
+    )
+        where T : struct =>
+        compares
+        && !Unsafe.IsNullRef(in value)
+        && (!Same(in write.Before, in value) || write.Refreshes != refreshes);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool Same<T>(scoped in T before, scoped in T value)
         where T : struct =>
@@ -101,7 +114,7 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
         ref T value,
         scoped in ValueLocation location,
         CommandBuffer? buffer = null,
-        bool watchesRefreshes = false
+        int refreshes = -1
     )
     {
         this.world = world;
@@ -117,7 +130,7 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
         indexed = world.hasIndexes && world.layout.IndexBase[type] >= 0;
         owns = world.layout.OwnsBuffers[type];
         replaceOnly = world.layout.ReplaceOnly[type] && location.Kind != LocationKind.Overlay;
-        refreshes = watchesRefreshes && indexed ? world.indexRefreshes : -1;
+        this.refreshes = refreshes;
     }
 
     public ref T Value => ref value;
@@ -128,7 +141,7 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
 
     bool IReleaseSlot<T>.Compares => Compares;
 
-    bool IReleaseSlot<T>.Stale => refreshes >= 0 && world.indexRefreshes != refreshes;
+    bool IReleaseSlot<T>.Stale => world.RefreshedSince(type, refreshes);
 
     ref T IReleaseSlot<T>.At(int row) => ref value;
 
@@ -194,7 +207,7 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
     {
         if (!indexed)
             return;
-        if (refreshes >= 0 && world.indexRefreshes != refreshes)
+        if (world.RefreshedSince(type, refreshes))
             world.RefreshIndexes(entity, type);
         else
             world.IndexWritten(entity, type, buffer, in before, in value);

@@ -62,6 +62,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A playback, walk or batch stamped a component whose tracked writes left its value as it was when its only enable flip was
   written under `Untracked()`; a value write and an enable flip now each stamp only under a tracked record of their own
   kind, as immediate writes do.
+- A serial `[Query]` `ref` term, `ColumnEdit` or `SparseEdit` whose row's indexed key was written through the world while it
+  was open (`Set`, `Replace`) and then put back left the index on the world's write. A row whose type's indexes were
+  refreshed while it was open is now reindexed when it is released, as a `ComponentEdit` already was.
 - Edge links, unlinks and payload changes inside `Untracked()` raised `RelatedVersionOf`; they now leave it, as every other
   write there leaves its stamp.
 - `Rows.Remove` and `Rows.Clear` through a handle to a destroyed entity whose index a live one reuses could record a
@@ -100,8 +103,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rather than the stored one a recorded change would overwrite.
 - A `ComponentEdit` of a sparse or recorded value stays valid across a structural change that leaves its storage in place;
   only a move of the storage it points into invalidates it.
-- Generated `ref` queries ask `Plumbing.Before` and `Plumbing.Owes` what a release compares and whether it is owed, the
-  rule the release itself applies; rebuild with the matching generator.
+- Generated query terms read and write through `Plumbing.Get`, `Find`, `Edit` and `FindEdit`, and release through `Owes` and
+  `Release` with the `TermWrite<T>` the edit returned, so how a row's waiting changes are read, what a release compares and
+  whether it is owed are decided in the runtime alone; rebuild with the matching generator.
+- `SparseTerm.Edit` of an entity whose waiting changes remove the component returns an edit without a value, as a generated
+  sparse term reads it, rather than an edit of the stored value the removal will drop.
 - `Registry.Build` rejects an index on a component without a value and a registry over the sparse type limit, which the
   first world made from it used to reject.
 - An `[Effect]` outside the runtime, generated code included, must equal what its body can reach (TECS0047), so a
@@ -114,6 +120,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Plumbing.Changed`, `Plumbing.StampIfChanged`, `Plumbing.StampOnly` and the three-argument sparse `Plumbing.Release`,
   which only generated code called.
 - `Plumbing.Compares` and `Plumbing.Same`, which only generated code called.
+- `Plumbing.Overlay`, `Plumbing.Overlaid`, `Plumbing.HasRow`, `Plumbing.Unstamped` and the slot-returning sparse
+  `Plumbing.Find`, which only generated code called.
 
 ## [0.2.0] - 2026-11-27
 

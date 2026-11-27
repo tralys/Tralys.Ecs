@@ -105,7 +105,8 @@ public ref struct ChunkView
         where T : struct, IMutableComponent
     {
         CheckDeclaredWrite<T>();
-        return Tracked<T>(ColumnOf<T>(), archetype.TrackedSlot(ComponentType<T>.Index));
+        var type = ComponentType<T>.Index;
+        return Tracked<T>(ColumnOf<T>(), archetype.TrackedSlot(type), archetype.EnableSlot(type));
     }
 
     /// <summary>Writes that stamp nothing; consumers never see them as changes. Not for indexed or buffer-owning types, whose writes must be
@@ -144,7 +145,8 @@ public ref struct ChunkView
     }
 
     internal readonly TrackedSpan<T> Tracked<T>(int term)
-        where T : struct, IMutableComponent => Tracked<T>(Column<T>(term), match.Tracked[term]);
+        where T : struct, IMutableComponent =>
+        Tracked<T>(Column<T>(term), match.Tracked[term], match.Enable[term]);
 
     internal readonly bool HasRow(int term, int row)
     {
@@ -159,31 +161,32 @@ public ref struct ChunkView
 
     internal readonly bool IsPending(int row) => archetype.IsPending(start + row);
 
-    internal readonly int Overlay(int term, int row) =>
-        world.overlay.TryGet(
-            archetype.Entities[start + row].Index,
-            query.shape.Types[term],
-            out _,
-            out var enabled,
-            out _
-        )
-            ? enabled
-                ? 1
-                : 0
-            : -1;
-
-    internal readonly ref T Overlaid<T>(int term, int row, out bool recorded, out int slot)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly ref readonly T Get<T>(Span<T> column, int term, int row, bool pending)
         where T : struct
     {
-        ref var value = ref world.FindSlow<T>(
-            archetype.Entities[start + row],
-            query.shape.Types[term],
-            out var location
-        );
-        recorded = location.Kind == LocationKind.Overlay;
-        slot = location.Kind == LocationKind.Sparse ? location.Row : -1;
-        return ref value;
+        if (pending)
+        {
+            ref var waiting = ref Waiting<T>(term, row);
+            if (!Unsafe.IsNullRef(ref waiting))
+                return ref waiting;
+        }
+        return ref column[row];
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly ref readonly T Find<T>(Span<T> column, int term, int row, bool pending)
+        where T : struct
+    {
+        if (pending)
+            return ref Waiting<T>(term, row);
+        return ref HasRow(term, row) ? ref column[row] : ref Unsafe.NullRef<T>();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    readonly ref T Waiting<T>(int term, int row)
+        where T : struct =>
+        ref world.Locate<T>(archetype.Entities[start + row], query.shape.Types[term], out _);
 
     internal readonly void Collect(int row) => query.AddToSnapshot(Entities[row]);
 
@@ -201,9 +204,17 @@ public ref struct ChunkView
         return archetype.Values<T>(column).AsSpan(start, Count);
     }
 
-    readonly TrackedSpan<T> Tracked<T>(Span<T> values, int tracked)
+    readonly TrackedSpan<T> Tracked<T>(Span<T> values, int tracked, int enable)
         where T : struct, IMutableComponent =>
-        new(values, archetype, start, tracking || buffer is null ? tracked : -1, world, buffer);
+        new(
+            values,
+            archetype,
+            start,
+            tracking || buffer is null ? tracked : -1,
+            enable,
+            world,
+            buffer
+        );
 
     readonly SparseTerm<T> SparseOf<T>(int type)
         where T : struct, IComponent
@@ -267,15 +278,19 @@ public readonly ref struct TrackedSpan<T>
     readonly Archetype archetype;
     readonly int start;
     readonly int tracked;
+    readonly int enable;
     readonly World world;
     readonly CommandBuffer? buffer;
     readonly bool compares;
+    readonly ref readonly int refreshes;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal TrackedSpan(
         Span<T> values,
         Archetype archetype,
         int start,
         int tracked,
+        int enable,
         World world,
         CommandBuffer? buffer
     )
@@ -284,11 +299,13 @@ public readonly ref struct TrackedSpan<T>
         this.archetype = archetype;
         this.start = start;
         this.tracked = tracked;
+        this.enable = enable;
         this.world = world;
         this.buffer = buffer;
         var type = ComponentType<T>.Index;
         compares =
             tracked >= 0 || world.layout.IndexBase[type] >= 0 || world.layout.OwnsBuffers[type];
+        refreshes = ref world.RefreshCounter(type, buffer is null);
     }
 
     /// <summary>Rows in the chunk, visited or not.</summary>
@@ -304,27 +321,60 @@ public readonly ref struct TrackedSpan<T>
     /// move its index entries if the value changed.</summary>
     public ColumnEdit<T> Edit(int row)
     {
-        ref var value = ref values[row];
-        var recorded = false;
-        var entity = archetype.Entities[start + row];
-        var type = ComponentType<T>.Index;
-        if (
-            archetype.IsPending(start + row)
-            && world.overlay.TryGet(entity.Index, type, out _, out var enabled, out _)
-            && enabled
-        )
-        {
-            value = ref world.FindSlow<T>(entity, type, out var location);
-            recorded = location.Kind == LocationKind.Overlay;
-        }
-        return new ColumnEdit<T>(Slot(row, ref value, recorded));
+        ref var value = ref Open(row, archetype.IsPending(start + row), false, out var write);
+        return new ColumnEdit<T>(Slot(row, ref value, write.Recorded, write.Refreshes));
     }
 
-    internal bool Compares => compares;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref T Open(int row, bool pending, bool optional, out TermWrite<T> write)
+    {
+        if (pending)
+            return ref OpenWaiting(row, optional, out write);
+        ref var value = ref optional && !Holds(row) ? ref Unsafe.NullRef<T>() : ref values[row];
+        write = new TermWrite<T>(
+            compares && (!optional || !Unsafe.IsNullRef(ref value)) ? value : default,
+            -1,
+            refreshes,
+            false
+        );
+        return ref value;
+    }
 
-    internal ref T Unstamped(int row) => ref values[row];
+    // A pending row reads as its waiting changes leave it; storage answers for a component they leave absent from a row the query visits.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    ref T OpenWaiting(int row, bool optional, out TermWrite<T> write)
+    {
+        ref var value = ref world.Locate<T>(
+            archetype.Entities[start + row],
+            ComponentType<T>.Index,
+            out var location
+        );
+        var recorded = !Unsafe.IsNullRef(ref value) && location.Kind == LocationKind.Overlay;
+        if (!optional && Unsafe.IsNullRef(ref value))
+            value = ref values[row];
+        write = new TermWrite<T>(
+            compares && !Unsafe.IsNullRef(ref value) ? value : default,
+            -1,
+            refreshes,
+            recorded
+        );
+        return ref value;
+    }
 
-    internal ComponentSlot<T> Slot(int row, ref T value, bool recorded) =>
+    bool Holds(int row) =>
+        !values.IsEmpty && (enable < 0 || archetype.IsEnabled(enable, start + row));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool Owes(in TermWrite<T> write, scoped in T value) =>
+        WriteScope.Owes(compares, in write, in value, refreshes);
+
+    internal void Release(int row, ref T value, in TermWrite<T> write)
+    {
+        var slot = Slot(row, ref value, write.Recorded, write.Refreshes);
+        WriteScope.Release(ref slot, 0, in write.Before);
+    }
+
+    ComponentSlot<T> Slot(int row, ref T value, bool recorded, int refreshes) =>
         new(
             world,
             archetype.Entities[start + row],
@@ -339,14 +389,9 @@ public readonly ref struct TrackedSpan<T>
                     Row = start + row,
                     Tracked = tracked,
                 },
-            buffer
+            buffer,
+            refreshes
         );
-
-    internal void Release(int row, ref T value, bool recorded, in T before)
-    {
-        var slot = Slot(row, ref value, recorded);
-        WriteScope.Release(ref slot, 0, in before);
-    }
 }
 
 /// <summary>A write to one row of a <see cref="TrackedSpan{T}"/>.</summary>
@@ -389,7 +434,9 @@ public readonly ref struct SparseTerm<T>
     readonly World world;
     readonly CommandBuffer? buffer;
     readonly bool compares;
+    readonly ref readonly int refreshes;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal SparseTerm(SparseStorage<T>? storage, bool stamped, World world, CommandBuffer? buffer)
     {
         this.storage = storage;
@@ -398,6 +445,7 @@ public readonly ref struct SparseTerm<T>
         this.buffer = buffer;
         var type = ComponentType<T>.Index;
         compares = stamped || world.layout.IndexBase[type] >= 0 || world.layout.OwnsBuffers[type];
+        refreshes = ref world.RefreshCounter(type, buffer is null);
     }
 
     /// <summary>Whether writes are stamped: the type is tracked and no untracked scope is open.</summary>
@@ -410,25 +458,19 @@ public readonly ref struct SparseTerm<T>
     /// none.</summary>
     public SparseEdit<T> Edit(Entity entity)
     {
-        var type = ComponentType<T>.Index;
-        if (
-            world.allocator.IsCurrent(entity)
-            && world.allocator.Slots[entity.Index].Pending
-            && world.overlay.TryGet(entity.Index, type, out _, out var enabled, out _)
-            && enabled
-        )
-        {
-            ref var overlaid = ref world.FindSlow<T>(entity, type, out var location);
-            if (location.Kind == LocationKind.Overlay)
-                return new SparseEdit<T>(Slot(-1, ref overlaid, true, entity), true);
-        }
-        ref var value = ref FindSlot(entity, out var slot);
-        return new SparseEdit<T>(Slot(slot, ref value, false, entity), slot >= 0);
+        ref var slot = ref world.allocator.Current(entity);
+        ref var value = ref Open(
+            entity,
+            !Unsafe.IsNullRef(ref slot) && slot.Pending,
+            out var write
+        );
+        return new SparseEdit<T>(
+            Slot(write.Slot, ref value, write.Recorded, entity, write.Refreshes),
+            !Unsafe.IsNullRef(ref value)
+        );
     }
 
-    internal bool Compares => compares;
-
-    internal ref T FindSlot(Entity entity, out int slot)
+    ref T FindSlot(Entity entity, out int slot)
     {
         if (storage is null || storage.SlotOf(entity.Index) is not (var at and >= 0))
         {
@@ -439,7 +481,59 @@ public readonly ref struct SparseTerm<T>
         return ref storage.Values[at];
     }
 
-    internal ComponentSlot<T> Slot(int slot, ref T value, bool recorded, Entity entity) =>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref readonly T Read(Entity entity, bool pending)
+    {
+        if (pending)
+            return ref Waiting(entity);
+        return ref FindSlot(entity, out _);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    ref T Waiting(Entity entity) => ref world.Locate<T>(entity, ComponentType<T>.Index, out _);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref T Open(Entity entity, bool pending, out TermWrite<T> write)
+    {
+        if (pending)
+            return ref OpenWaiting(entity, out write);
+        ref var value = ref FindSlot(entity, out var slot);
+        write = new TermWrite<T>(
+            compares && !Unsafe.IsNullRef(ref value) ? value : default,
+            slot,
+            refreshes,
+            false
+        );
+        return ref value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    ref T OpenWaiting(Entity entity, out TermWrite<T> write)
+    {
+        ref var value = ref world.Locate<T>(entity, ComponentType<T>.Index, out var location);
+        var held = !Unsafe.IsNullRef(ref value);
+        write = new TermWrite<T>(
+            compares && held ? value : default,
+            location.Kind == LocationKind.Sparse ? location.Row : -1,
+            refreshes,
+            held && location.Kind == LocationKind.Overlay
+        );
+        return ref value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool Owes(in TermWrite<T> write, scoped in T value) =>
+        WriteScope.Owes(compares, in write, in value, refreshes);
+
+    internal void Release(Entity entity, ref T value, in TermWrite<T> write)
+    {
+        if (!write.Recorded && storage is null)
+            return;
+        var released = Slot(write.Slot, ref value, write.Recorded, entity, write.Refreshes);
+        WriteScope.Release(ref released, 0, in write.Before);
+    }
+
+    ComponentSlot<T> Slot(int slot, ref T value, bool recorded, Entity entity, int refreshes) =>
         new(
             world,
             recorded || storage is null || slot < 0 ? entity : storage.Owners[slot],
@@ -454,16 +548,9 @@ public readonly ref struct SparseTerm<T>
                     Row = slot,
                     Tracked = stamped ? 0 : -1,
                 },
-            buffer
+            buffer,
+            refreshes
         );
-
-    internal void Release(int slot, ref T value, bool recorded, Entity entity, in T before)
-    {
-        if (!recorded && storage is null)
-            return;
-        var released = Slot(slot, ref value, recorded, entity);
-        WriteScope.Release(ref released, 0, in before);
-    }
 }
 
 /// <summary>A write to one entity's value of a <see cref="SparseTerm{T}"/>.</summary>

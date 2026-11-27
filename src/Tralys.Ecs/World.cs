@@ -83,6 +83,7 @@ public sealed partial class World : IDisposable, IMoveCount
         singletonHolders = new Entity[layout.SingletonCount];
         indexStores = new IndexStore?[layout.IndexSlotType.Length];
         hasIndexes = layout.IndexedTypes.Length > 0;
+        indexRefreshes = new int[hasIndexes ? layout.IndexBase.Length : 0];
         if (options.AttributedLogCapacity < 0)
             throw new ArgumentException(
                 "AttributedLogCapacity cannot be negative.",

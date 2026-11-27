@@ -66,8 +66,7 @@ partial class CargoQueries
                 var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
                 if (!global::Tralys.Ecs.Generated.Plumbing.Visits(in __chunk, __i)) continue;
                 var __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
-                var __e0 = __p ? global::Tralys.Ecs.Generated.Plumbing.Overlay(in __chunk, 0, __i) : -1;
-                ref var __v0 = ref __e0 > 0 ? ref global::Tralys.Ecs.Generated.Plumbing.Overlaid<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0, __i, out _, out _) : ref __c0[__i];
+                ref readonly var __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c0, 0, __i, __p);
                 CargoQueries.ParentWeight(in __v0, global::Tralys.Ecs.Generated.Plumbing.ParentTerm<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, __entities[__i]), __arg_weights);
             }
         }

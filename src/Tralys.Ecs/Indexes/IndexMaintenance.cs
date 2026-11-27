@@ -18,12 +18,27 @@ public sealed partial class World
     internal readonly IndexStore?[] indexStores;
     internal readonly bool hasIndexes;
     int indexBatch;
-    internal int indexRefreshes;
+    readonly int[] indexRefreshes;
+    static readonly int unwatched = -1;
     readonly List<IndexStore> contested = [];
     IndexEdit[] indexEdits = [];
     long indexClock;
 
     internal long IndexTick() => ++indexClock;
+
+    // A serial edit compares this at release, so an index refresh of its type while the edit was open reindexes it whatever its value.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int RefreshMark(int type) =>
+        hasIndexes && layout.IndexBase[type] >= 0 ? indexRefreshes[type] : -1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool RefreshedSince(int type, int mark) => mark >= 0 && indexRefreshes[type] != mark;
+
+    // A query term reads its count through this once per chunk; an unindexed or parallel term reads a count that never moves.
+    internal ref readonly int RefreshCounter(int type, bool serial) =>
+        ref serial && hasIndexes && layout.IndexBase[type] >= 0
+            ? ref indexRefreshes[type]
+            : ref unwatched;
 
     // Playback applies a record at the position of its call, so an index orders it as the immediate call would have been.
     internal ApplyScope ApplyingAt(long position) => new(this, context.ApplyAt(position));
@@ -117,7 +132,7 @@ public sealed partial class World
                 && StoreFor(slot, type, entity) is { } refreshed
             )
             {
-                indexRefreshes++;
+                indexRefreshes[type]++;
                 if (written)
                     refreshed.Refresh(entity, ref after, context.ApplyingAt);
                 else
@@ -156,7 +171,7 @@ public sealed partial class World
     {
         if (StoreFor(slot, type, entity) is not { } store)
             return;
-        indexRefreshes++;
+        indexRefreshes[type]++;
         store.Refresh(entity, context.ApplyingAt);
     }
 

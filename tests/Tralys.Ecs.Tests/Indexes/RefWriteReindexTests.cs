@@ -9,6 +9,27 @@ public sealed partial class RefWriteReindexTests
             badge.Number = next;
     }
 
+    [Query]
+    static void ReplaceAndRestore(World world, Entity entity, ref Badge badge)
+    {
+        var original = badge;
+        world.Replace(entity, new Badge { Number = 5 });
+        badge = original;
+    }
+
+    [Test]
+    public async Task A_query_ref_spanning_another_write_of_its_key_indexes_its_final_value()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Badge { Number = 1 });
+
+        RunReplaceAndRestore(world);
+        world.BadgeByNumber().TryGet(1, out var holder);
+
+        await Assert.That((holder, world.BadgeByNumber().Contains(5))).IsEqualTo((entity, false));
+    }
+
     [Test]
     public async Task A_key_written_through_a_query_ref_moves_its_entry_under_the_conflict_policy()
     {

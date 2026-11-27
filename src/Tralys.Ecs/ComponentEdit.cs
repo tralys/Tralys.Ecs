@@ -29,7 +29,7 @@ public ref struct ComponentEdit<T>
             type,
             ref value,
             in location,
-            watchesRefreshes: true
+            refreshes: world.RefreshMark(type)
         );
         original = WriteScope.Before<T, ComponentSlot<T>>(ref slot, 0);
         moves = BorrowCheck.Of(world.MovesOf<T>(in location, type));
