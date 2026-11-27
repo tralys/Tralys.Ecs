@@ -38,7 +38,7 @@ public sealed class Registry
         Optimized = optimized;
     }
 
-    /// <summary>A registry of every descriptor in <paramref name="modules"/>, counting a repeated descriptor once; throws <see cref="InvalidOperationException"/> for a type name two modules declare or a missing required type, <see cref="NotSupportedException"/> for a sparse enableable type.</summary>
+    /// <summary>A registry of every descriptor in <paramref name="modules"/>, counting a repeated descriptor once; throws <see cref="InvalidOperationException"/> for a type name two modules declare, an alias two types take or that names another type, or a missing required type, <see cref="NotSupportedException"/> for a sparse enableable type.</summary>
     public static Registry Build(params ReadOnlySpan<ComponentModule> modules)
     {
         var seen = new HashSet<ComponentDescriptor>(ReferenceEqualityComparer.Instance);
@@ -59,6 +59,7 @@ public sealed class Registry
             }
         }
 
+        CheckAliases(byName);
         var sorted = byName.Values.OrderBy(d => d.Name, StringComparer.Ordinal).ToArray();
         var max = -1;
         lock (bindGate)
@@ -91,6 +92,26 @@ public sealed class Registry
         }
 
         return new Registry(byIndex, sorted, optimized);
+    }
+
+    // A capture image finds a type by its name or an alias, so each must name one type.
+    static void CheckAliases(Dictionary<string, ComponentDescriptor> byName)
+    {
+        var aliases = new Dictionary<string, ComponentDescriptor>(StringComparer.Ordinal);
+        foreach (var descriptor in byName.Values)
+        {
+            foreach (var alias in descriptor.Aliases)
+            {
+                if (byName.TryGetValue(alias, out var named) && named != descriptor)
+                    throw new InvalidOperationException(
+                        $"{descriptor.Name} takes the alias {alias}, which names another type."
+                    );
+                if (!aliases.TryAdd(alias, descriptor) && aliases[alias] != descriptor)
+                    throw new InvalidOperationException(
+                        $"{descriptor.Name} and {aliases[alias].Name} both take the alias {alias}."
+                    );
+            }
+        }
     }
 
     static unsafe int Bind(ComponentDescriptor descriptor)

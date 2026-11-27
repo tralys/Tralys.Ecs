@@ -6,7 +6,7 @@ public sealed partial class World
 {
     /// <summary>Captures <paramref name="roots"/> and the closure <paramref name="options"/> follows from them; the default options take
     /// the whole closure with rows and buffer contents. A detached entity enters as a root or as a child of a captured entity, never through
-    /// a relation or an entity field; pending-destroy entities never enter;
+    /// a relation or an entity field; pending-destroy entities never enter, nor a row keyed by an entity that no longer exists;
     /// references to entities left outside become external. No roots give an empty image. The world must be settled.</summary>
     /// <exception cref="ArgumentException">A root is not alive, or the categories keep a component and drop one it requires.</exception>
     [Effect(Effects.Mutates | Effects.Settled)]
@@ -19,8 +19,9 @@ public sealed partial class World
     /// <summary>Captures the subset as <see cref="Capture"/> does, then removes it at once. Its entities are logged
     /// <see cref="LogKind.Extracted"/>; destroy and removal observers see <paramref name="reason"/>. Relations from outside into the subset
     /// are removed without applying their <see cref="TargetPolicy"/>: leaving a world is not dying in it. Children the subset leaves behind
-    /// are first unparented as <see cref="SetParent(Entity, Entity, int, string, int)"/> would, so an index conflict that causes throws
-    /// before anything is removed; a child a destroy observer gives the subset is unparented the same way before the removal. A destroy
+    /// are first unparented as <see cref="SetParent(Entity, Entity, int, string, int)"/> would, every one of them, so an index conflict that
+    /// causes throws once they all are, before anything is removed; a child a destroy observer gives the subset is unparented the same way
+    /// before the removal. A destroy
     /// observer that throws does not stop the removal; its exception is reported in <see cref="ExtractResult.ObserverFailures"/>.</summary>
     /// <exception cref="ArgumentException">A root is not alive, or the categories keep a component and drop one it requires.</exception>
     [Effect(
@@ -43,7 +44,18 @@ public sealed partial class World
         CheckSettled(nameof(Extract));
         var image = new Capturer(this, options).Run(roots);
         var sources = image.Sources;
-        LeaveBehind(image, reason);
+        BeginIndexBatch();
+        IndexConflictException? left;
+        try
+        {
+            LeaveBehind(image, reason);
+        }
+        finally
+        {
+            left = EndIndexBatch();
+        }
+        if (left is not null)
+            throw left;
         IndexConflictException? conflict;
         var tag = attributed is { } log ? log.Current(currentSystem) : default;
         BeginIndexBatch();
@@ -55,7 +67,11 @@ public sealed partial class World
             LeaveBehind(image, reason);
             attributed?.BeginReplay(tag);
             for (var i = sources.Length - 1; i >= 0; i--)
+            {
                 Release(sources[i], reason, LogKind.Extracted);
+                // An observer's write staged onto a leaving entity must not mark the next entity its index goes to.
+                overlay.Drop(sources[i].Index);
+            }
         }
         finally
         {
@@ -481,6 +497,17 @@ internal sealed class Capturer(World world, in CaptureOptions options)
         return [.. links];
     }
 
+    bool DeadKey(CapturePlan plan, ref byte row)
+    {
+        foreach (var offset in plan.KeyRefs)
+        {
+            var key = ImageRef.At(ref row, offset);
+            if (!key.IsDefault && !world.Exists(key))
+                return true;
+        }
+        return false;
+    }
+
     RowRecord[] Rows(Entity[] sources)
     {
         var records = new List<RowRecord>();
@@ -496,16 +523,37 @@ internal sealed class Capturer(World world, in CaptureOptions options)
             var ops = registry[store.Type].Column;
             var values = ops.Create(total);
             var owners = new int[total];
+            var plan = CapturePlan.For(registry[store.Type]);
             var k = 0;
             for (var local = 0; local < sources.Length; local++)
             {
                 var count = store.LiveRows(sources[local]);
-                store.CopyRows(sources[local], values, k);
-                for (var r = 0; r < count; r++, k++)
+                var start = k;
+                store.CopyRows(sources[local], values, start);
+                for (var r = 0; r < count; r++)
                 {
+                    var at = start + r;
+                    // Keys naming entities that are gone would all encode alike and merge on restore.
+                    if (DeadKey(plan, ref RowBytes.At(values, at, ops.Size)))
+                        continue;
+                    if (at != k)
+                    {
+                        if (ops.Managed)
+                            ops.CopyManaged(values, at, values, k);
+                        else
+                            RowBytes.Copy(values, at, values, k, ops.Size);
+                    }
                     owners[k] = local;
                     Encode(store.Type, ref RowBytes.At(values, k, ops.Size));
+                    k++;
                 }
+            }
+            if (k == 0)
+                continue;
+            if (k < total)
+            {
+                values = ops.Resize(values, k);
+                Array.Resize(ref owners, k);
             }
             records.Add(new RowRecord(store.Type, owners, values));
         }

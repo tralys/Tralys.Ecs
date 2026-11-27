@@ -22,6 +22,9 @@ internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage right
         public readonly List<(int Type, Entity Target, Value Payload)>[] Edges;
         public readonly Entity[] Parents;
         public readonly List<int>[] Children;
+
+        // A child's place among the siblings under a parent outside the image, -1 for any other.
+        public readonly int[] SiblingAt;
         public readonly List<(int Type, Value Row)>[] OwnedRows;
 
         public Side(CaptureImage image)
@@ -35,6 +38,8 @@ internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage right
             Edges = Lists<(int, Entity, Value)>(count);
             Parents = new Entity[count];
             Children = Lists<int>(count);
+            SiblingAt = new int[count];
+            Array.Fill(SiblingAt, -1);
             OwnedRows = Lists<(int, Value)>(count);
             foreach (var page in image.Pages)
             {
@@ -60,11 +65,18 @@ internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage right
                     Edges[record.Sources[k]]
                         .Add((record.Type, record.Targets[k], new Value(record.Payloads, k)));
             }
+            var outside = new Dictionary<Entity, int>();
             foreach (var link in image.Parents)
             {
                 Parents[link.Child] = link.Parent;
                 if (ImageRef.TryLocal(link.Parent, out var parent))
                     Children[parent].Add(link.Child);
+                else
+                {
+                    outside.TryGetValue(link.Parent, out var siblings);
+                    SiblingAt[link.Child] = siblings;
+                    outside[link.Parent] = siblings + 1;
+                }
             }
             foreach (var record in image.Rows)
             {
@@ -122,7 +134,10 @@ internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage right
         Tags(left.Tags[local], right.Tags[local]);
         if (!SameRef(left.Parents[local], left.Image, right.Parents[local], right.Image))
             Report(DifferenceKind.ParentDiffers, null);
-        if (!left.Children[local].SequenceEqual(right.Children[local]))
+        if (
+            !left.Children[local].SequenceEqual(right.Children[local])
+            || left.SiblingAt[local] != right.SiblingAt[local]
+        )
             Report(DifferenceKind.ChildOrderDiffers, null);
         Edges();
         OwnedRows();

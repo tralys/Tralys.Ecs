@@ -279,19 +279,26 @@ internal sealed class Restorer
 
     void RestorePage(CapturePage page, Array[] columns)
     {
-        var target = world.ArchetypeFor(world.root.Signature.WithAll(page.Types, page.Detached));
+        var detached = world.ArchetypeFor(world.root.Signature.WithAll(page.Types, page.Detached));
+        // Detached only through its ancestor, a row lands attached; restoring its parent link detaches it as a reparent would.
+        var attached = page.Detached
+            ? world.ArchetypeFor(world.root.Signature.WithAll(page.Types, false))
+            : detached;
         var hearAdds = world.observers.AnyAdd;
         var logged = hearAdds || world.changes.WantsAny(RestoreReports);
         for (var r = 0; r < page.Locals.Length; r++)
         {
             var entity = Created[page.Locals[r]];
             ref var slot = ref world.allocator.Slots[entity.Index];
+            var self = page.Detached && page.DetachedSelf[r];
+            var target = self || !page.Detached ? detached : attached;
             world.Place(entity, ref slot, target);
             world.changes.Append(LogKind.Created, entity, -1, Reason);
-            if (page.Detached)
+            if (self)
             {
-                slot.DetachedSelf = page.DetachedSelf[r];
+                slot.DetachedSelf = true;
                 world.changes.Append(LogKind.Detached, entity, -1, Reason);
+                world.observers.QueueLifecycle(entity, LogKind.Detached, Reason);
             }
             var row = slot.Row;
             for (var c = 0; c < page.ColumnTypes.Length; c++)
@@ -508,20 +515,23 @@ internal sealed class Restorer
         if (plan.PassesThrough)
             return true;
         var keyed = true;
-        foreach (var offset in plan.Refs)
+        foreach (var offset in plan.KeyRefs)
         {
-            ref var reference = ref ImageRef.At(ref value, offset);
-            var encoded = reference;
-            reference = Decode(encoded, owner, type, row, offset);
-            if (
-                reference.IsDefault
-                && !encoded.IsDefault
-                && Array.IndexOf(plan.KeyRefs, offset) >= 0
-            )
-                keyed = false;
+            ref var key = ref ImageRef.At(ref value, offset);
+            var encoded = key;
+            key = Decode(encoded, owner, type, row, offset);
+            keyed &= !key.IsDefault || encoded.IsDefault;
         }
+        // A row its key cannot place is not restored, so its other references are neither resolved nor deferred.
         if (!keyed)
             return false;
+        foreach (var offset in plan.Refs)
+        {
+            if (Array.IndexOf(plan.KeyRefs, offset) >= 0)
+                continue;
+            ref var reference = ref ImageRef.At(ref value, offset);
+            reference = Decode(reference, owner, type, row, offset);
+        }
         for (var i = 0; i < plan.Buffers.Length; i++)
         {
             var offset = plan.Buffers[i];

@@ -204,10 +204,18 @@ internal static class CaptureFormat
     static void Values(BinaryWriter writer, Array values, int size)
     {
         writer.Write(values.Length);
-        writer.Write(
-            MemoryMarshal.CreateReadOnlySpan(ref RowBytes.At(values, 0, size), values.Length * size)
-        );
+        var rows = RowsPerSpan(size);
+        for (var at = 0; at < values.Length; at += rows)
+            writer.Write(
+                MemoryMarshal.CreateReadOnlySpan(
+                    ref RowBytes.At(values, at, size),
+                    Math.Min(rows, values.Length - at) * size
+                )
+            );
     }
+
+    // A column past 2 GiB of bytes moves in spans that each fit an int.
+    static int RowsPerSpan(int size) => size == 0 ? int.MaxValue : int.MaxValue / size;
 
     sealed class TypeTable
     {
@@ -446,9 +454,14 @@ internal static class CaptureFormat
             if ((long)expected * ops.Size > Remaining)
                 throw new EndOfStreamException();
             var values = ops.Create(expected);
-            reader.BaseStream.ReadExactly(
-                MemoryMarshal.CreateSpan(ref RowBytes.At(values, 0, ops.Size), expected * ops.Size)
-            );
+            var rows = RowsPerSpan(ops.Size);
+            for (var at = 0; at < expected; at += rows)
+                reader.BaseStream.ReadExactly(
+                    MemoryMarshal.CreateSpan(
+                        ref RowBytes.At(values, at, ops.Size),
+                        Math.Min(rows, expected - at) * ops.Size
+                    )
+                );
             return values;
         }
 
