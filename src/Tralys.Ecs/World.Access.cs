@@ -372,6 +372,7 @@ public sealed partial class World
         WriteScope.Release(ref slot, 0, in before);
     }
 
+    [OwnedBy(typeof(StoredSlot<>))]
     internal void ReportReplaced(
         Entity entity,
         int type,
@@ -786,6 +787,7 @@ public sealed partial class World
         return ref Unsafe.NullRef<T>();
     }
 
+    [OwnedBy(typeof(StoredSlot<>))]
     internal void Stamp(in ValueLocation location)
     {
         if (!Tracking || !location.IsTracked)

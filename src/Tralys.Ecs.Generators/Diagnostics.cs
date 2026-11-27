@@ -301,6 +301,14 @@ static class Diagnostics
         WellKnownDiagnosticTags.CompilationEnd
     );
 
+    public static readonly DiagnosticDescriptor OwnedElsewhere = Make(
+        "TECS0049",
+        Declarations,
+        DiagnosticSeverity.Error,
+        "Owned protocol step reached outside its owner",
+        "'{0}' is a step its owners run ({1}); reach it through them, so no path sequences the protocol by hand"
+    );
+
     public static readonly DiagnosticDescriptor MutationThroughReadonlyReference = Make(
         "TECS0046",
         Usage,

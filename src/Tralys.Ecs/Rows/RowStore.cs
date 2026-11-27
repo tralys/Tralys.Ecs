@@ -337,6 +337,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Compact(block);
     }
 
+    [OwnedBy(typeof(RowStore<,>.Slot))]
     public void Stamp(Block block, int at)
     {
         Serial();

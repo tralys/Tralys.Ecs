@@ -1746,6 +1746,7 @@ public sealed partial class World
         }
     }
 
+    [OwnedBy(typeof(PlaybackSlot<>))]
     internal void Replaced(ref TypeState state, ref byte oldValue, ref byte newValue)
     {
         state.Replaced = true;

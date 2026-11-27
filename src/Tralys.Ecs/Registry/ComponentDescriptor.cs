@@ -182,10 +182,18 @@ public sealed class ComponentDescriptor
     public StorageKind Storage => info.Storage;
 
     /// <summary>For a relation, its edge rules; <see cref="RelationTraits.None"/> otherwise.</summary>
-    public RelationTraits RelationTraits => info.RelationTraits;
+    public RelationTraits RelationTraits
+    {
+        [OwnedBy(typeof(EdgeRules), typeof(CaptureFormat))]
+        get => info.RelationTraits;
+    }
 
     /// <summary>For a relation, what destroying a target does to the edges pointing at it.</summary>
-    public TargetPolicy OnTargetDestroyed => info.OnTargetDestroyed;
+    public TargetPolicy OnTargetDestroyed
+    {
+        [OwnedBy(typeof(EdgeRules))]
+        get => info.OnTargetDestroyed;
+    }
 
     /// <summary>The <see cref="ComponentCategoryAttribute.Bit"/> of each category attribute the type carries.</summary>
     public ulong Categories => info.Categories;

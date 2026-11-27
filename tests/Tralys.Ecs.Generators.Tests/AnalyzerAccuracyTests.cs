@@ -603,6 +603,56 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task On_the_runtime_an_owned_step_is_reached_only_from_its_owners_or_their_named_members()
+    {
+        var flagged = await RuntimeOwnership(
+            """
+            internal sealed class Store
+            {
+                [OwnedBy(typeof(Slot<>))]
+                [OwnedBy(typeof(World), nameof(World.Stamp))]
+                internal void Write() { }
+
+                internal int Policy
+                {
+                    [OwnedBy(typeof(Slot<>))]
+                    get => 0;
+                }
+            }
+
+            internal struct Slot<T>
+            {
+                internal static int Release(Store store)
+                {
+                    store.Write();
+                    return store.Policy;
+                }
+            }
+
+            public sealed class World
+            {
+                internal void Stamp(Store store) => store.Write();
+
+                internal void Restamp(Store store) => store.Write();
+            }
+
+            internal static class Outsider
+            {
+                internal static void Write(Store store) => store.Write();
+
+                internal static System.Action Defer(Store store) => store.Write;
+
+                internal static int Read(Store store) => store.Policy;
+            }
+            """
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo(["World.Restamp", "Outsider.Write", "Outsider.Defer", "Outsider.Read"]);
+    }
+
+    [Test]
     public async Task A_helper_that_declares_caller_info_and_forwards_none_is_flagged()
     {
         var ids = await Analyze(
@@ -710,32 +760,73 @@ public sealed class AnalyzerAccuracyTests
 
     static async Task<ImmutableArray<(string Id, string Method)>> RuntimeClosure(string types)
     {
-        var compilation = CSharpCompilation.Create(
+        var compilation = Runtime(
+            $$"""
+            namespace Tralys.Ecs.Generated
+            {
+                [System.Flags]
+                public enum Effects { None = 0, Structural = 4, MovesEntities = 8, Mutates = 16 }
+
+                [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Field)]
+                public sealed class EffectAttribute(Effects effects) : System.Attribute
+                {
+                    public Effects Effects { get; } = effects;
+                }
+            }
+
+            namespace Tralys.Ecs
+            {
+                using Tralys.Ecs.Generated;
+
+                {{types}}
+            }
+            """
+        );
+        var diagnostics = await compilation
+            .WithAnalyzers([new EffectClosureAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+        return [.. diagnostics.Select(d => (d.Id, d.GetMessage().Split('\'')[1]))];
+    }
+
+    static async Task<ImmutableArray<string>> RuntimeOwnership(string types)
+    {
+        var compilation = Runtime(
+            $$"""
+            namespace Tralys.Ecs.Generated
+            {
+                [System.AttributeUsage(System.AttributeTargets.Method, AllowMultiple = true)]
+                internal sealed class OwnedByAttribute : System.Attribute
+                {
+                    public OwnedByAttribute(params System.Type[] owners) { }
+
+                    public OwnedByAttribute(System.Type owner, params string[] members) { }
+                }
+            }
+
+            namespace Tralys.Ecs
+            {
+                using Tralys.Ecs.Generated;
+
+                {{types}}
+            }
+            """
+        );
+        var model = compilation.GetSemanticModel(compilation.SyntaxTrees.Single());
+        var diagnostics = await compilation
+            .WithAnalyzers([new OwnedByAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+        return
+        [
+            .. diagnostics
+                .Select(d => model.GetEnclosingSymbol(d.Location.SourceSpan.Start))
+                .Select(caller => $"{caller?.ContainingType.Name}.{caller?.Name}"),
+        ];
+    }
+
+    static CSharpCompilation Runtime(string source) =>
+        CSharpCompilation.Create(
             "Runtime",
-            [
-                CSharpSyntaxTree.ParseText(
-                    $$"""
-                    namespace Tralys.Ecs.Generated
-                    {
-                        [System.Flags]
-                        public enum Effects { None = 0, Structural = 4, MovesEntities = 8, Mutates = 16 }
-
-                        [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Field)]
-                        public sealed class EffectAttribute(Effects effects) : System.Attribute
-                        {
-                            public Effects Effects { get; } = effects;
-                        }
-                    }
-
-                    namespace Tralys.Ecs
-                    {
-                        using Tralys.Ecs.Generated;
-
-                        {{types}}
-                    }
-                    """
-                ),
-            ],
+            [CSharpSyntaxTree.ParseText(source)],
             [
                 .. File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "harness.references"))
                     .Where(path =>
@@ -745,11 +836,6 @@ public sealed class AnalyzerAccuracyTests
             ],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new EffectClosureAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
-        return [.. diagnostics.Select(d => (d.Id, d.GetMessage().Split('\'')[1]))];
-    }
 
     static async Task<ImmutableArray<string>> Analyze(DiagnosticAnalyzer analyzer, string source)
     {
