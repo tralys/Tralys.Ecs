@@ -12,6 +12,7 @@ public sealed partial class Schedule<TTick>
         ArgumentNullException.ThrowIfNull(system);
         var slot = ScheduleBuilder<TTick>.Slot(slots, system);
         configure?.Invoke(new SystemConfig(slot));
+        slot.Sealed = true;
         Replan([.. slots, slot]);
     }
 

@@ -12,7 +12,7 @@ public readonly record struct WorldOptions
     public IChunkExecutor? Executor { get; init; }
 
     /// <summary>Changes each <see cref="ChangeWatch{TBits}"/> holds between collects; past it the watch drops them and marks everything at
-    /// its next collect. Zero means 1,048,576.</summary>
+    /// its next collect. Zero means 1,048,576; a negative cap throws when the world is created.</summary>
     public int WatchQueueCap { get; init; }
 
     /// <summary>Throws when the world API changes the world from a thread other than its owner: the creating thread, or the last to call
@@ -89,6 +89,8 @@ public sealed partial class World : IDisposable, IMoveCount
                 "AttributedLogCapacity cannot be negative.",
                 nameof(options)
             );
+        if (options.WatchQueueCap < 0)
+            throw new ArgumentException("WatchQueueCap cannot be negative.", nameof(options));
         if (options.AttributedLogCapacity > 0)
             attributed = new AttributedLog(options.AttributedLogCapacity);
         verifyReferences = options.VerifyReferences;

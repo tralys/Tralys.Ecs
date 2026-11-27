@@ -122,8 +122,8 @@ public sealed class ChangeWatch<TBits> : IDisposable
     {
         if (disposed)
             return;
-        world.changes.Unsubscribe(queue);
         world.Changes.Unregister(cursor);
+        world.changes.Unsubscribe(queue);
         disposed = true;
     }
 

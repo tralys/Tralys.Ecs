@@ -14,4 +14,7 @@ internal sealed class SystemSlot(SystemBase system, Type type, SystemDescriptor 
     public int Index;
     public int SetIndex;
     public Type? ConflictingDeclaredSet;
+
+    // Set once its schedule is built or it was added to one, so a kept config cannot change it behind the plan.
+    public bool Sealed;
 }

@@ -23,8 +23,8 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
         ArgumentNullException.ThrowIfNull(system);
         state.CheckOpen();
         var slot = Slot(slots, system);
-        slots.Add(slot);
         configure?.Invoke(new SystemConfig(slot));
+        slots.Add(slot);
         return this;
     }
 
@@ -84,6 +84,8 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
             throw new ScheduleBuildException(declaration.Name, missing);
         var scheduled = new List<SystemSlot>(slots);
         var plan = SchedulePlan.Build(declaration, scheduled);
+        foreach (var slot in scheduled)
+            slot.Sealed = true;
         var gates = new RunCondition[declaration.Sets.Count][];
         for (var set = 0; set < gates.Length; set++)
             gates[set] = setConditions.TryGetValue(declaration.Sets[set], out var conditions)
@@ -111,18 +113,28 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
     }
 }
 
-/// <summary>Run-time configuration of one added system, on top of its attributes.</summary>
+/// <summary>Run-time configuration of one added system, on top of its attributes; it throws <see cref="InvalidOperationException"/>
+/// once the schedule is built.</summary>
 public sealed class SystemConfig
 {
     readonly SystemSlot slot;
 
     internal SystemConfig(SystemSlot slot) => this.slot = slot;
 
+    void CheckOpen()
+    {
+        if (slot.Sealed)
+            throw new InvalidOperationException(
+                $"{slot.Type.Name}'s schedule is built; configure a system in the call that adds it."
+            );
+    }
+
     /// <summary>Runs the system only on ticks where every condition holds. Conditions run before each run and must not allocate; a static
     /// lambda does not.</summary>
     public SystemConfig RunIf(RunCondition condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
+        CheckOpen();
         slot.Conditions = [.. slot.Conditions, condition];
         return this;
     }
@@ -131,6 +143,7 @@ public sealed class SystemConfig
     public SystemConfig Cadence(TimeSpan interval)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
+        CheckOpen();
         slot.Cadence.Interval = interval.TotalSeconds;
         return this;
     }
@@ -140,6 +153,7 @@ public sealed class SystemConfig
     public SystemConfig InSet<TSet>()
         where TSet : class
     {
+        CheckOpen();
         if (slot.Descriptor.Order.Set is { } declared && declared != typeof(TSet))
             slot.ConflictingDeclaredSet = declared;
         slot.Set = typeof(TSet);

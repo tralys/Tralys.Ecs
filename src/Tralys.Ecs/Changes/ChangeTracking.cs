@@ -203,7 +203,7 @@ public sealed class ChangeTracking
         ulong detail = 0
     )
     {
-        if (kind != LogKind.Replaced)
+        if (kind is not (LogKind.Replaced or LogKind.RelationChanged))
             structuralChanges++;
         if (Wants(type, kind))
             AppendWanted(kind, entity, type, reason, detail);

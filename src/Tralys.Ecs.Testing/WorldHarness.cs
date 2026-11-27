@@ -68,7 +68,7 @@ public sealed class WorldHarness<TTick>
 
     /// <summary>Steps until a whole tick makes no structural change in any world and leaves <paramref name="progress"/>, when given,
     /// unchanged; returns how many ticks ran, the quiet one included. Value writes do not count as change, replacing a
-    /// <see cref="ReplaceOnlyAttribute"/> component included.</summary>
+    /// <see cref="ReplaceOnlyAttribute"/> component and changing an edge's payload included.</summary>
     /// <exception cref="TimeoutException">A world still changed after <paramref name="maxTicks"/> ticks.</exception>
     public int RunUntilQuiescent(int maxTicks, Func<long>? progress = null)
     {

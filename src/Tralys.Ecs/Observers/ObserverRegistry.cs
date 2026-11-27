@@ -255,7 +255,9 @@ public sealed class ObserverRegistry
     ObserverEvent[] queue = new ObserverEvent[64];
     ObserverEvent[] delivering = new ObserverEvent[64];
     int queued;
-    int nextId;
+
+    // Zero stays unissued, so default(ObserverId) names no observer.
+    int nextId = 1;
 
     internal ObserverRegistry(World world)
     {
@@ -363,7 +365,7 @@ public sealed class ObserverRegistry
     /// <exception cref="ArgumentException">This registry never issued <paramref name="id"/>.</exception>
     public void Remove(ObserverId id)
     {
-        if ((uint)id.Value >= (uint)nextId)
+        if (id.Value <= 0 || id.Value >= nextId)
             throw new ArgumentException($"Observer {id.Value} was never registered.", nameof(id));
         removed.Add(id.Value);
         AnyAdd = AnyRemove = false;

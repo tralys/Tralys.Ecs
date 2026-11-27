@@ -129,8 +129,9 @@ public readonly struct WorldIntrospection
     /// <summary>Every cached query the world has created.</summary>
     public QueryEnumerable Queries => new(world.liveQueries);
 
-    /// <summary>Rises whenever the world changes in a way a <see cref="LogKind"/> names, except an overwrite of a
-    /// <see cref="ReplaceOnlyAttribute"/> component, and stays put otherwise; how far one change moves it is unspecified.</summary>
+    /// <summary>Rises whenever the world changes in a way a <see cref="LogKind"/> names, except a value write (an overwrite of a
+    /// <see cref="ReplaceOnlyAttribute"/> component or an edge payload change), and stays put otherwise; how far one change moves it is
+    /// unspecified.</summary>
     public long StructuralChanges => world.changes.structuralChanges;
 
     /// <summary>Chunks a query run handed to its body, since the world was created.</summary>

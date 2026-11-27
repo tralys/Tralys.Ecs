@@ -21,12 +21,13 @@ public struct EntityWatch<T>(Entity entity)
     where T : struct, IComponent, ITracked
 {
     ulong seen;
+    ulong epoch;
 
     /// <summary>The watched handle.</summary>
     public readonly Entity Entity => entity;
 
     /// <summary>Compares the component's change stamp with the one the previous poll saw and remembers it, so poll a mutable
-    /// location, not a copy.</summary>
+    /// location, not a copy; the first poll after <see cref="World.Reset"/> reports a present component as changed.</summary>
     public WatchResult Poll(World world)
     {
         if (!world.Exists(entity))
@@ -35,6 +36,12 @@ public struct EntityWatch<T>(Entity entity)
         {
             seen = 0;
             return WatchResult.Removed;
+        }
+        // A reset rewinds versions, so a stamp from the abandoned timeline says nothing about this one.
+        if (world.changes.Epoch != epoch)
+        {
+            epoch = world.changes.Epoch;
+            seen = 0;
         }
         var stamp = world.changes.VersionOf<T>(entity);
         if (stamp > seen)

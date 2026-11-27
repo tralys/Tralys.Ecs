@@ -341,7 +341,8 @@ public sealed class CachedQuery
         snapshot[snapshotCount++] = entity;
     }
 
-    /// <summary>Runs <paramref name="kernel"/> over every matched chunk on the calling thread, in archetype then row order.</summary>
+    /// <summary>Runs <paramref name="kernel"/> over every matched chunk on the calling thread, in archetype then row order; a run driven by
+    /// a sparse term that holds fewer entities than the matched archetypes visits them in that sparse storage's order instead.</summary>
     public void Run<TKernel>(ref TKernel kernel)
         where TKernel : IChunkKernel, allows ref struct
     {
@@ -495,7 +496,8 @@ public sealed class CachedQuery
         }
     }
 
-    /// <summary>Folds every matched chunk on the calling thread, in archetype then row order, and returns the combined partials.</summary>
+    /// <summary>Folds every matched chunk on the calling thread, in archetype then row order, or in a driving sparse term's order as
+    /// <see cref="Run{TKernel}"/> does, and returns the combined partials.</summary>
     public TAccumulator Reduce<TAccumulator, TKernel>(ref TKernel kernel)
         where TAccumulator : struct, IReduction<TAccumulator>
         where TKernel : IReducingKernel<TAccumulator>, allows ref struct
@@ -888,6 +890,9 @@ public sealed class CachedQuery
     public ChunkEnumerator GetEnumerator() => new(this);
 
     /// <summary>Walks the matched chunks of a serial run; disposing it closes the iteration.</summary>
+    [MustDispose(
+        "the walk never closes, so every later structural write records and playback throws"
+    )]
     public ref struct ChunkEnumerator
     {
         readonly CachedQuery query;
