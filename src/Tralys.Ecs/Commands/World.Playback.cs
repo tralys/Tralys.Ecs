@@ -117,6 +117,9 @@ public sealed partial class World
         public bool Enable;
         public bool Tracked;
 
+        // Kept apart from Tracked: flips that cancel must not make an untracked value write stamp.
+        public bool FlipTracked;
+
         // A tracked record brought it into presence, so its stamp counts as an add; a later tracked write alone stamps a change.
         public bool AddTracked;
         public bool RemoveTracked;
@@ -819,7 +822,7 @@ public sealed partial class World
                     }
                     if (state.Enable == enable)
                         break;
-                    state.Tracked |= !record.Untracked;
+                    state.FlipTracked |= !record.Untracked;
                     if (enable)
                         state.AddTracked |= !record.Untracked;
                     state.Enable = enable;
@@ -1475,7 +1478,8 @@ public sealed partial class World
         var flips = enable >= 0 && archetype.IsEnabled(enable, row) != state.Enable;
         if (flips)
             archetype.SetEnabled(enable, row, state.Enable);
-        if (state.Tracked && typeSlot.Tracked >= 0 && (written || flips))
+        var stamps = state.Tracked ? written || flips : state.FlipTracked && flips;
+        if (stamps && typeSlot.Tracked >= 0)
             Stamp(StampsAdded(in state), archetype, typeSlot.Tracked, row);
         if (flips && layout.InheritedSlot[type] > 0 && hierarchy.HasChildren(entity))
             RefreshChildren(entity);

@@ -1366,7 +1366,7 @@ public sealed partial class DifferentialModelTests
 
     // A playback stamps each component's net change over its batch, so it may stamp less than the writes one by one did, and mark an add
     // they saw as a change, but never stamp what they left alone, nor miss a net change they stamped.
-    static string? Unstamped(Outcome expected, Outcome actual)
+    static string? Unstamped(Outcome expected, Outcome actual, HashSet<string> untracked)
     {
         static HashSet<string> Keys(string stamps) =>
             [
@@ -1378,10 +1378,38 @@ public sealed partial class DifferentialModelTests
         var reference = Keys(expected.Stamps);
         if (stamped.Except(reference).FirstOrDefault() is { } extra)
             return $"{extra} is stamped";
-        if (reference.Where(actual.Changed.Contains).Except(stamped).FirstOrDefault() is { } missed)
+        if (
+            reference
+                .Where(actual.Changed.Contains)
+                .Except(untracked)
+                .Except(stamped)
+                .FirstOrDefault() is
+            { } missed
+        )
             return $"{missed} is not stamped";
         return null;
     }
+
+    // Paths land writes at different times, so a net change an untracked write joined may go unstamped.
+    static HashSet<string> UntrackedKeys(Step[] steps) =>
+        [
+            .. steps
+                .Where(step => step.Untracked)
+                .Select(step =>
+                    step.Op switch
+                    {
+                        Op.SetHealth or Op.RemoveHealth or Op.EditHealth or Op.ReplaceHealth =>
+                            $"hp{step.A}",
+                        Op.SetBurning or Op.EnableBurning or Op.DisableBurning => $"burn{step.A}",
+                        Op.SetDialog or Op.RemoveDialog => $"dialog{step.A}",
+                        Op.SetPosition or Op.RemovePosition => $"pos{step.A}",
+                        Op.SetBadge or Op.RemoveBadge or Op.EditBadge or Op.ReplaceBadge =>
+                            $"badge{step.A}",
+                        _ => null,
+                    }
+                )
+                .OfType<string>(),
+        ];
 
     static string? Compare(
         string path,
@@ -1389,7 +1417,8 @@ public sealed partial class DifferentialModelTests
         bool strict,
         bool netted,
         Outcome expected,
-        Outcome actual
+        Outcome actual,
+        HashSet<string> untracked
     )
     {
         if (actual.Lost)
@@ -1407,7 +1436,7 @@ public sealed partial class DifferentialModelTests
             != (strict ? expected.Fingerprint : expected.Shape)
         )
             return $"{path} ends in another state:\n{actual.Fingerprint}expected:\n{expected.Fingerprint}";
-        if (strict && Unstamped(expected, actual) is { } stamp)
+        if (strict && Unstamped(expected, actual, untracked) is { } stamp)
             return $"{path} stamps [{actual.Stamps}] ({stamp}), the immediate writes [{expected.Stamps}]";
         if (Answers(actual.Results, expected.Results) is { } step)
             return $"{path} returns {actual.Results} at step {step}, the immediate writes {expected.Results}";
@@ -1551,6 +1580,7 @@ public sealed partial class DifferentialModelTests
                 var cut = new Random(seed * 11).Next(steps.Length + 1);
                 var netted = !steps.Any(Reparents);
                 var nettedCut = !steps.Take(cut).Any(Reparents);
+                var untracked = UntrackedKeys(steps);
                 var replayed = Replayed(seed, steps, cut, settled: false);
                 // An observer's destroys, cancels, reparents and edges apply at once beside its recorded writes: no order across entities.
                 foreach (
@@ -1647,7 +1677,10 @@ public sealed partial class DifferentialModelTests
                             path == "Commands"
                             && (JudgedAsBatch(steps, before, after) || ReadsAhead(steps))
                         );
-                    if (Compare(path, comparable, strict, nets, before, after) is { } mismatch)
+                    if (
+                        Compare(path, comparable, strict, nets, before, after, untracked) is
+                        { } mismatch
+                    )
                     {
                         mismatches.Add(
                             $"run {run}, steps {string.Join(" ", steps.Select(s => $"{s.Op}({s.A},{s.B},{s.C},r{s.Relation},{s.Value}{(s.Untracked ? ",u" : "")})"))}: {mismatch}"

@@ -41,6 +41,26 @@ public sealed class DeferredStampTests
     }
 
     [Test]
+    public async Task Recorded_flips_that_cancel_leave_an_untracked_value_write_unstamped()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Burning { Ticks = 1 });
+        var stamped = world.Changes.VersionOf<Burning>(entity);
+
+        var buffer = world.RentBuffer(world.runSequence, 0);
+        using (world.Untracked())
+            buffer.Commands.Set(entity, new Burning { Ticks = 5 });
+        buffer.Commands.SetEnabled<Burning>(entity, false);
+        buffer.Commands.SetEnabled<Burning>(entity, true);
+        world.Submit(buffer);
+        world.Playback();
+
+        await Assert.That(world.Get<Burning>(entity).Ticks).IsEqualTo(5);
+        await Assert.That(world.Changes.VersionOf<Burning>(entity)).IsEqualTo(stamped);
+    }
+
+    [Test]
     public async Task A_type_not_marked_tracked_carries_no_stamps()
     {
         using var world = TestWorlds.Create();

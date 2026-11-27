@@ -52,6 +52,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `WorldHarness.RunUntilQuiescent` timed out when an edge's payload changed every tick: a payload change is a value
   write, not a structural change.
 - A `ScheduleBuilder.Add` whose `configure` threw left a half-configured system behind, and a retry was rejected.
+- A playback stamped a component whose only value change was written under `Untracked()` when recorded enable flips on it
+  cancelled out; flips that cancel now leave it unstamped, as a walk or batch already did.
 
 ### Changed
 
