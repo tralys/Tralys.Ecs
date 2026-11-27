@@ -15,6 +15,61 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the value it came from could settle in different orders. Waiting serial records now apply first.
 - Two parallel claims of one singleton in a playback were judged in the order their entities first appeared in it, not
   the order of the claims, so an earlier claim could be rejected for a later one.
+- A serial `[Query]` body that threw after writing a `ref` column left that row unstamped and unindexed, and kept the
+  buffers it replaced. The row in flight is now released before the exception leaves the run.
+- A parallel run whose body threw dropped the index edits of the chunks that had finished, leaving the index stale for
+  good. It now applies them and throws an `AggregateException` holding the fault and any index conflict.
+- A `RowEdit` whose dispose refused a key change left the row under the new key, with its key map, presence bit and
+  reverse index still on the old one. The row is now restored before the refusal throws.
+- `Edit` of a managed component that owns a `BufferHandle` leaked the buffer it replaced.
+- A `ref` query over a `[ComponentInstance]` closed generic whose type argument owns a buffer threw on every run.
+- A recorded `ClearTargets` or `ClearSources` on a symmetric relation, followed by a `Relate` from the other end, lost the
+  later edge.
+- A destroy observer's `Retarget` off a target being released dropped the edge. It now relates to the new target; when
+  the payload owns buffers it is a command failure, since the release has already freed them.
+- A destroy observer's `CancelDestroy` of an entity that was not yet dying returned false, yet spared it when the cascade
+  doomed it later. It now does nothing.
+- Nested batches that destroyed a `Throw` source and then its target threw a spurious `TargetPolicyException`: a batch's
+  close now holds its destroy back while another entity's destroy waits.
+- In a walk, an exclusive `Relate` followed by a `Retarget` from the target it dropped, and a `PresenceMask` row key out
+  of range, threw when the walk closed instead of at the call; a parallel body's out-of-range key threw at playback.
+- `EntityWatch` polled real changes as `Unchanged` after `World.Reset`.
+- Capture merged rows keyed by entities that no longer exist; it now leaves them out.
+- An entity created after an `Extract` whose destroy observer wrote to a leaving entity could inherit that entity's index
+  and stay invisible to queries.
+- An `Extract` whose leave-behind hit an index conflict had already unparented some children; it now unparents them all,
+  then throws before anything is removed.
+- `CaptureImage.Compare` found no difference when children under an external parent were in a different order.
+- Restoring a detached entity logged `Detached` without telling observers, and an entity detached only through an
+  ancestor was placed as detached itself, so restoring its parent link reported a spurious reattach.
+- A capture column over 2 GiB overflowed while being written or read.
+- A restored row dropped for a key it cannot place no longer lists its other references in `RestoreResult.Deferred`.
+- `Registry.Build` bound an `[Alias]` two types share silently to the first; it now throws.
+- `Observers.Remove(default)` removed the first observer registered; it now throws.
+- `ChangeWatch.Dispose` off the owner thread under `CheckThread` left a half-disposed watch; it now throws before
+  changing anything.
+- A negative `WorldOptions.WatchQueueCap` was accepted and made every collect mark `Everything`; it now throws.
+- `WorldHarness.RunUntilQuiescent` timed out when an edge's payload changed every tick: a payload change is a value
+  write, not a structural change.
+- A `ScheduleBuilder.Add` whose `configure` threw left a half-configured system behind, and a retry was rejected.
+
+### Changed
+
+- Every end of an edge write that waits, and the owner of a row write that waits, records its later structural writes
+  until that write applies, so they keep their order. Only one end used to wait.
+- `Unrelate` and `Rows.Remove` answer counting the writes that wait, as the other recorded verbs do, rather than reading
+  storage.
+- An exclusive symmetric `Relate` drops both ends' old edges before it links, so observers hear both removals before the
+  add.
+- A `SystemConfig` throws once its system's schedule is built or the system is added to one; configure a system in the
+  call that adds it.
+- `ChunkEnumerator` is `[MustDispose]`, so TECS0032 reports one that is neither disposed nor handed on.
+- Generated `ref` queries release each written row through one runtime call; rebuild with the matching generator.
+
+### Removed
+
+- `Plumbing.Changed`, `Plumbing.StampIfChanged`, `Plumbing.StampOnly` and the three-argument sparse `Plumbing.Release`,
+  which only generated code called.
 
 ## [0.2.0] - 2026-11-27
 
