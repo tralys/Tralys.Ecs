@@ -132,6 +132,8 @@ public sealed partial class World
     // A cancel under a dying ancestor records a move to no parent, since it unparents when it applies.
     readonly Dictionary<uint, Entity> recordedParents = [];
 
+    readonly HashSet<uint> reparented = [];
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     bool Holds(bool byDelivery) => context.Holds(byDelivery);
 
@@ -344,12 +346,31 @@ public sealed partial class World
             return false;
         Stage(CommandKind.CancelDestroy, entity);
         if (cancel == CancelKind.Unparent)
-            recordedParents[entity.Index] = default;
+            NoteRecordedParent(entity, default);
         return true;
     }
 
-    internal void NoteRecordedParent(Entity child, Entity parent) =>
+    // Every end a waiting reparent reaches waits with it, so a later reparent of the child or either parent keeps call order.
+    internal void NoteRecordedParent(Entity child, Entity parent)
+    {
+        if (ParentAsRecorded(child) is { IsDefault: false } left)
+            reparented.Add(left.Index);
+        reparented.Add(child.Index);
+        if (!parent.IsDefault)
+            reparented.Add(parent.Index);
         recordedParents[child.Index] = parent;
+    }
+
+    bool ReparentWaits(Entity child, Entity parent) =>
+        reparented.Count > 0
+        && (
+            reparented.Contains(child.Index)
+            || (!parent.IsDefault && reparented.Contains(parent.Index))
+            || (
+                ParentAsRecorded(child) is { IsDefault: false } left
+                && reparented.Contains(left.Index)
+            )
+        );
 
     internal Entity ParentAsRecorded(Entity entity) =>
         recordedParents.Count > 0 && recordedParents.TryGetValue(entity.Index, out var parent)
@@ -381,6 +402,7 @@ public sealed partial class World
         recordedTargets.Clear();
         waitingRows.Clear();
         recordedParents.Clear();
+        reparented.Clear();
     }
 
     // Not submitted: parallel commands apply after every serial write, a walk's included.

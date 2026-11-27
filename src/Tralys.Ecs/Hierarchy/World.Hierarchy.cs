@@ -56,7 +56,11 @@ public sealed partial class World
         CheckWritable();
         Structural();
         ref var slot = ref Slot(child);
-        if (!RecordsLifecycle(slot) && (parent.IsDefault || !RecordsLifecycle(Slot(parent))))
+        if (
+            !RecordsLifecycle(slot)
+            && (parent.IsDefault || !RecordsLifecycle(Slot(parent)))
+            && !ReparentWaits(child, parent)
+        )
         {
             if (!parent.IsDefault && recordedParents.Count > 0)
                 CheckCycle(child, parent, asRecorded: true);

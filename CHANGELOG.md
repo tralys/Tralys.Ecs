@@ -68,6 +68,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   removal against the live entity and mark it pending; they now do nothing.
 - `Commands.Create<TBundle>` skipped the check that the world's registry holds every type in the bundle, and failed out of
   range instead; it now refuses such a bundle before recording anything, as `World.Create<TBundle>` does.
+- A reparent that waited for its child let a later reparent onto the same parent apply first, reordering the parent's
+  children. The parents a waiting reparent leaves and joins now wait with it.
 
 ### Changed
 

@@ -16,6 +16,25 @@ public sealed class ReparentTests
         await Assert.That(world.Parent(b).IsDefault).IsTrue();
     }
 
+    [Test]
+    public async Task A_reparent_onto_a_parent_with_a_waiting_child_keeps_call_order()
+    {
+        using var world = TestWorlds.Create();
+        Entity waiting;
+        using (world.BeginDelivery())
+            waiting = world.Create();
+        var parent = world.Create();
+        var later = world.Create();
+
+        world.SetParent(waiting, parent);
+        world.SetParent(later, parent);
+        world.Playback();
+
+        await Assert
+            .That(world.Children(parent).ToArray())
+            .IsEquivalentTo([waiting, later], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    }
+
     static bool SecondCallThrows(World world, Entity a, Entity b)
     {
         using var walk = world.BeginIteration();
