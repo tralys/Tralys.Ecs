@@ -3,8 +3,8 @@ namespace Tralys.Ecs;
 /// <summary>Receives adds of component or row <typeparamref name="T"/>, enabling an <see cref="EnableableAttribute"/> one included; register it with <see cref="ObserverRegistry.OnAdd{T}"/> or <see cref="ObserverRegistry.OnRowAdd{T}"/>.</summary>
 public interface IAddObserver<T>
 {
-    /// <summary>Called at playback for an add, with the value then. A playback reports each component's net change over the batch, so an
-    /// add the batch also undid is not heard.</summary>
+    /// <summary>Called at playback for an add, with the value then. A playback reports each component's net change over each round it
+    /// applies, so an add the same round undid is not heard.</summary>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -20,7 +20,8 @@ public interface IAddObserver<T>
 public interface IRemoveObserver<T>
 {
     /// <summary>Called at playback for a removal, with the value observers last heard. A playback reports each component's net change over
-    /// the batch, so a removal the batch also undid is not heard; one re-added in the same batch is heard as a removal then an add.</summary>
+    /// each round it applies, so a removal the same round undid is not heard; one re-added in the same round is heard as a removal then an
+    /// add.</summary>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
