@@ -21,6 +21,7 @@ public readonly ref struct Commands
 
     /// <summary>Creates an entity with the whole bundle at the next playback, and returns a placeholder valid only in this
     /// buffer.</summary>
+    /// <exception cref="InvalidOperationException">The bundle holds a type outside the world's registry.</exception>
     [Effect(Effects.Structural)]
     public Entity Create<TBundle>(
         in TBundle bundle,
@@ -30,10 +31,11 @@ public readonly ref struct Commands
         where TBundle : struct, IBundle
     {
         buffer.At(file, line);
+        var info = buffer.world.registry.BundleOf<TBundle>();
         var entity = buffer.NewPlaceholder();
         var writer = new BundleWriter(buffer, entity);
         bundle.Write(ref writer);
-        foreach (var type in BundleTags<TBundle>.Of(buffer.world.registry))
+        foreach (var type in info.Tags)
             buffer.Record(CommandKind.Set, entity, type, -1);
         return entity;
     }

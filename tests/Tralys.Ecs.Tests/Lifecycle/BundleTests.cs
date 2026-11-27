@@ -43,6 +43,19 @@ public sealed class BundleTests
         await Assert.That(holders.All(entity => world.Has<Rare>(entity))).IsTrue();
     }
 
+    [Test]
+    public async Task A_recorded_bundle_of_a_type_outside_the_registry_is_refused()
+    {
+        _ = TestWorlds.Registry;
+        using var world = World.Create(Registry.Build(Downstream.Fixture.EcsModule.Module));
+        var buffer = world.RentBuffer(1, 0);
+
+        await Assert
+            .That(() => buffer.Commands.Create(TetheredAt))
+            .Throws<InvalidOperationException>()
+            .WithMessageContaining("outside this world's registry");
+    }
+
     static List<Entity> Holders<T>(World world)
         where T : struct, IComponent
     {

@@ -66,6 +66,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   write there leaves its stamp.
 - `Rows.Remove` and `Rows.Clear` through a handle to a destroyed entity whose index a live one reuses could record a
   removal against the live entity and mark it pending; they now do nothing.
+- `Commands.Create<TBundle>` skipped the check that the world's registry holds every type in the bundle, and failed out of
+  range instead; it now refuses such a bundle before recording anything, as `World.Create<TBundle>` does.
 
 ### Changed
 
@@ -96,6 +98,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only a move of the storage it points into invalidates it.
 - Generated `ref` queries ask `Plumbing.Before` and `Plumbing.Owes` what a release compares and whether it is owed, the
   rule the release itself applies; rebuild with the matching generator.
+- `Registry.Build` rejects an index on a component without a value and a registry over the sparse type limit, which the
+  first world made from it used to reject.
 - An `[Effect]` outside the runtime, generated code included, must equal what its body can reach (TECS0047), so a
   declaration cannot hide a move from TECS0019. Every runtime method whose body can reach an effect declares it, so
   `CachedQuery`'s runs, `SystemBase.Run`, the edit disposals and the kernel, executor, visitor and fault-sink seams now

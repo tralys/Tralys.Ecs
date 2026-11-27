@@ -43,9 +43,10 @@ public sealed class Registry
         this.byAlias = byAlias;
         byName = sorted.ToDictionary(d => d.Name, StringComparer.Ordinal);
         Optimized = optimized;
+        Layout = new RegistryLayout(this);
     }
 
-    /// <summary>A registry of every descriptor in <paramref name="modules"/>, counting a repeated descriptor once; throws <see cref="InvalidOperationException"/> for a type name two modules declare, an alias two types take or that names another type, or a missing required type, <see cref="NotSupportedException"/> for a sparse enableable type.</summary>
+    /// <summary>A registry of every descriptor in <paramref name="modules"/>, counting a repeated descriptor once; throws <see cref="InvalidOperationException"/> for a type name two modules declare, an alias two types take or that names another type, or a missing required type, <see cref="NotSupportedException"/> for a sparse enableable type, an indexed tag, or more than 65535 sparse types.</summary>
     public static Registry Build(params ReadOnlySpan<ComponentModule> modules)
     {
         var seen = new HashSet<ComponentDescriptor>(ReferenceEqualityComparer.Instance);
@@ -169,10 +170,36 @@ public sealed class Registry
     internal ComponentDescriptor? FindByNameOrAlias(string name) =>
         byName.GetValueOrDefault(name) ?? byAlias.GetValueOrDefault(name);
 
-    internal RegistryLayout Layout => layout ??= new RegistryLayout(this);
-    RegistryLayout? layout;
+    internal RegistryLayout Layout { get; }
     QueryShape?[] shapes = [];
     readonly Lock shapeGate = new();
+    BundleInfo?[] bundles = [];
+    readonly Lock bundleGate = new();
+
+    internal BundleInfo BundleOf<TBundle>()
+        where TBundle : struct, IBundle
+    {
+        var id = BundleSlot<TBundle>.Id;
+        var known = Volatile.Read(ref bundles);
+        return id < known.Length && known[id] is { } info ? info : AddBundle<TBundle>(id);
+    }
+
+    BundleInfo AddBundle<TBundle>(int id)
+        where TBundle : struct, IBundle
+    {
+        var info = BundleInfo.Of<TBundle>(this);
+        lock (bundleGate)
+        {
+            var current = bundles;
+            if (id < current.Length && current[id] is { } raced)
+                return raced;
+            if (id >= current.Length)
+                Array.Resize(ref current, Math.Max(id + 1, current.Length * 2));
+            current[id] = info;
+            Volatile.Write(ref bundles, current);
+            return info;
+        }
+    }
 
     internal QueryShape ShapeOf(QueryDesc desc)
     {

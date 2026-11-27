@@ -331,10 +331,10 @@ public sealed partial class World
             for (var i = common; i < archetypes.Count; i++)
                 query.OnArchetype(archetypes[i]);
         }
-        foreach (var bundle in bundles)
+        for (var i = 0; i < bundleArchetypes.Length; i++)
         {
-            if (bundle?.Archetype is { } cached && !Archetype.Kept(cached, archetypes))
-                bundle.Archetype = null;
+            if (bundleArchetypes[i] is { } cached && !Archetype.Kept(cached, archetypes))
+                bundleArchetypes[i] = null;
         }
     }
 

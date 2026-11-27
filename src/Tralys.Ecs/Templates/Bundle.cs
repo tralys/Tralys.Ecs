@@ -25,37 +25,55 @@ internal static class BundleIds
     public static int Next() => Interlocked.Increment(ref next) - 1;
 }
 
-internal sealed class BundleInfo(
-    int[] signatureTypes,
-    int[] sparseTags,
-    int[] singletons,
-    int[] indexedTypes
-)
+// Fixed per registry and built without touching a world, so parallel bodies may read it.
+internal sealed class BundleInfo
 {
-    public readonly int[] SignatureTypes = signatureTypes;
-    public readonly int[] SparseTags = sparseTags;
-    public readonly int[] Singletons = singletons;
-    public readonly int[] IndexedTypes = indexedTypes;
-    public Archetype? Archetype;
-}
+    public readonly int Id;
+    public readonly int[] SignatureTypes;
+    public readonly int[] Tags;
+    public readonly int[] SparseTags;
+    public readonly int[] Singletons;
+    public readonly int[] IndexedTypes;
 
-// Computed without touching any world, so parallel bodies may read it.
-internal static class BundleTags<TBundle>
-    where TBundle : struct, IBundle
-{
-    static int[]? tags;
-
-    public static int[] Of(Registry registry)
+    BundleInfo(int id, List<int> types, RegistryLayout layout)
     {
-        if (tags is { } known)
-            return known;
+        Id = id;
+        SignatureTypes =
+        [
+            .. types.Where(t =>
+                layout.Class[t] is StorageClass.Column or StorageClass.SignatureTag
+            ),
+        ];
+        SparseTags = [.. types.Where(t => layout.Class[t] == StorageClass.SparseTag)];
+        Tags =
+        [
+            .. SignatureTypes.Where(t => layout.Class[t] == StorageClass.SignatureTag),
+            .. SparseTags,
+        ];
+        Singletons = [.. types.Where(t => layout.SingletonSlot[t] >= 0)];
+        IndexedTypes = [.. types.Where(t => layout.IndexBase[t] >= 0)];
+    }
+
+    public static BundleInfo Of<TBundle>(Registry registry)
+        where TBundle : struct, IBundle
+    {
         var types = new List<int>();
         var shape = new BundleShape(types);
         TBundle.Describe(ref shape);
-        return tags = [
-            .. types.Where(t =>
-                registry.Layout.Class[t] is StorageClass.SignatureTag or StorageClass.SparseTag
-            ),
-        ];
+        foreach (var type in types)
+        {
+            if (!registry.Contains(type))
+                throw new InvalidOperationException(
+                    $"Bundle {typeof(TBundle).Name} holds a type outside this world's registry."
+                );
+            foreach (var required in registry[type].Requires)
+            {
+                if (!types.Contains(required))
+                    throw new InvalidOperationException(
+                        $"Bundle {typeof(TBundle).Name}: {registry[type].Name} requires {registry[required].Name}."
+                    );
+            }
+        }
+        return new BundleInfo(BundleSlot<TBundle>.Id, types, registry.Layout);
     }
 }

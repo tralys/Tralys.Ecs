@@ -12,7 +12,7 @@ public sealed partial class World
     static readonly LogKinds SpawnLogs =
         ComponentChange.Added.Logged | ComponentChange.Of(false, false, true, false).Logged;
 
-    readonly List<BundleInfo?> bundles = [];
+    Archetype?[] bundleArchetypes = [];
 
     /// <summary>Creates an entity. Inside a query walk or an observer it is reserved: usable by handle at once, matched by queries once the
     /// walk closes or after playback.</summary>
@@ -41,7 +41,8 @@ public sealed partial class World
 
     /// <summary>Creates an entity with a whole bundle in one archetype move; inside a query walk or an observer it is reserved, as
     /// <see cref="Create(string, int)"/> makes it.</summary>
-    /// <exception cref="InvalidOperationException">A singleton in the bundle is held.</exception>
+    /// <exception cref="InvalidOperationException">A singleton in the bundle is held, or the bundle holds a type outside the world's
+    /// registry.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
     public Entity Create<TBundle>(
         in TBundle bundle,
@@ -53,7 +54,7 @@ public sealed partial class World
         At(file, line);
         CheckWritable();
         Structural();
-        var info = BundleFor<TBundle>();
+        var info = registry.BundleOf<TBundle>();
         foreach (var type in info.Singletons)
         {
             if (SingletonRival(default, layout.SingletonSlot[type]) is { IsDefault: false } holder)
@@ -61,29 +62,30 @@ public sealed partial class World
                     SingletonConflict(type, holder, "a new entity")
                 );
         }
-        if (RecordsCreate)
-        {
-            var reserved = NewEntity();
-            var recorder = new BundleWriter(stage, reserved);
-            bundle.Write(ref recorder);
-            foreach (var type in info.SignatureTypes)
-            {
-                if (layout.Class[type] == StorageClass.SignatureTag)
-                    Stage(CommandKind.Set, reserved, type);
-            }
-            foreach (var type in info.SparseTags)
-                Stage(CommandKind.Set, reserved, type);
-            foreach (var type in info.Singletons)
-                ClaimSingleton(reserved, type);
-            foreach (var type in info.IndexedTypes)
-                RefreshIndexes(reserved, type);
-            ThrowIndexConflicts();
-            return reserved;
-        }
+        var entity = RecordsCreate ? Reserve(in bundle, info) : Spawn(in bundle, info);
+        foreach (var type in info.IndexedTypes)
+            RefreshIndexes(entity, type);
+        ThrowIndexConflicts();
+        return entity;
+    }
 
-        var archetype = info.Archetype ??= ArchetypeFor(
-            root.Signature.WithAll(info.SignatureTypes, detached: false)
-        );
+    Entity Reserve<TBundle>(in TBundle bundle, BundleInfo info)
+        where TBundle : struct, IBundle
+    {
+        var entity = NewEntity();
+        var recorder = new BundleWriter(stage, entity);
+        bundle.Write(ref recorder);
+        foreach (var type in info.Tags)
+            Stage(CommandKind.Set, entity, type);
+        foreach (var type in info.Singletons)
+            ClaimSingleton(entity, type);
+        return entity;
+    }
+
+    Entity Spawn<TBundle>(in TBundle bundle, BundleInfo info)
+        where TBundle : struct, IBundle
+    {
+        var archetype = ArchetypeOf(info);
         var entity = allocator.Allocate(LifecycleState.Alive);
         ref var slot = ref allocator.Slots[entity.Index];
         Place(entity, ref slot, archetype);
@@ -94,9 +96,6 @@ public sealed partial class World
         foreach (var type in info.SparseTags)
             AddStored(entity, ref slot, type, ref Unsafe.NullRef<byte>());
         Spawned(entity, archetype, row, info.SignatureTypes, default);
-        foreach (var type in info.IndexedTypes)
-            RefreshIndexes(entity, type);
-        ThrowIndexConflicts();
         return entity;
     }
 
@@ -142,44 +141,16 @@ public sealed partial class World
         }
     }
 
-    internal BundleInfo BundleFor<TBundle>()
-        where TBundle : struct, IBundle
+    Archetype ArchetypeOf(BundleInfo bundle)
     {
-        var id = BundleSlot<TBundle>.Id;
-        while (bundles.Count <= id)
-            bundles.Add(null);
-        if (bundles[id] is { } known)
-            return known;
-
-        var types = new List<int>();
-        var shape = new BundleShape(types);
-        TBundle.Describe(ref shape);
-        foreach (var type in types)
-        {
-            if (!registry.Contains(type))
-                throw new InvalidOperationException(
-                    $"Bundle {typeof(TBundle).Name} holds a type outside this world's registry."
-                );
-            foreach (var required in registry[type].Requires)
-            {
-                if (!types.Contains(required))
-                    throw new InvalidOperationException(
-                        $"Bundle {typeof(TBundle).Name}: {registry[type].Name} requires {registry[required].Name}."
-                    );
-            }
-        }
-        var info = new BundleInfo(
-            [
-                .. types.Where(t =>
-                    layout.Class[t] is StorageClass.Column or StorageClass.SignatureTag
-                ),
-            ],
-            [.. types.Where(t => layout.Class[t] == StorageClass.SparseTag)],
-            [.. types.Where(t => layout.SingletonSlot[t] >= 0)],
-            [.. types.Where(t => layout.IndexBase[t] >= 0)]
+        if (bundle.Id >= bundleArchetypes.Length)
+            Array.Resize(
+                ref bundleArchetypes,
+                Math.Max(bundle.Id + 1, bundleArchetypes.Length * 2)
+            );
+        return bundleArchetypes[bundle.Id] ??= ArchetypeFor(
+            root.Signature.WithAll(bundle.SignatureTypes, detached: false)
         );
-        bundles[id] = info;
-        return info;
     }
 
     /// <summary>Marks the entity pending destroy: still readable by handle, excluded from queries by default, finalised by the next playback
