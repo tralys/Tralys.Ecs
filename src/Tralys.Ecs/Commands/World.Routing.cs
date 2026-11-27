@@ -6,7 +6,7 @@ public sealed partial class World
 {
     internal int iterationDepth;
 
-    // Serial walks only; iterationDepth also counts observer delivery.
+    // Serial walks only; iterationDepth also counts observer delivery and partitioned runs.
     internal int walkDepth;
     bool walkApplies;
 

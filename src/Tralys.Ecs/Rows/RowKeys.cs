@@ -2,8 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace Tralys.Ecs;
 
-internal static class RowRules<TKey>
-    where TKey : notnull
+internal static class RowKeys
 {
     public static bool HasPresenceMask(ComponentDescriptor descriptor) =>
         (descriptor.Traits & ComponentTraits.PresenceMask) != 0;
@@ -11,7 +10,8 @@ internal static class RowRules<TKey>
     public static bool HasReverseIndex(ComponentDescriptor descriptor) =>
         (descriptor.Traits & ComponentTraits.ReverseKeyIndex) != 0;
 
-    public static void CheckKeyType(ComponentDescriptor descriptor)
+    public static void CheckKeyType<TKey>(ComponentDescriptor descriptor)
+        where TKey : notnull
     {
         if (
             HasPresenceMask(descriptor)
@@ -25,20 +25,23 @@ internal static class RowRules<TKey>
             );
     }
 
-    public static void CheckAdded(ComponentDescriptor descriptor, in TKey key)
+    public static void CheckAdded<TKey>(ComponentDescriptor descriptor, in TKey key)
+        where TKey : notnull
     {
         if (!HasPresenceMask(descriptor))
             return;
-        CheckKeyType(descriptor);
+        CheckKeyType<TKey>(descriptor);
         _ = Bit(key);
     }
 
-    public static ulong Bit(in TKey key) =>
+    public static ulong Bit<TKey>(in TKey key)
+        where TKey : notnull =>
         TryBit(key, out var bit)
             ? bit
             : throw new InvalidOperationException($"Presence-mask key {key} is outside 0..63.");
 
-    public static bool TryBit(in TKey key, out ulong bit)
+    public static bool TryBit<TKey>(in TKey key, out ulong bit)
+        where TKey : notnull
     {
         long value = Unsafe.SizeOf<TKey>() switch
         {

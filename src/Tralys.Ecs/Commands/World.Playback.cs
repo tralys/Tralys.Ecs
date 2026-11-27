@@ -56,7 +56,7 @@ public sealed partial class World
     readonly List<int> sideRecords = [];
     int[] emissionRecords = [];
     int[] destroyRecords = [];
-    Entity[] batchClaims = [];
+    Entity[] roundClaims = [];
     Claim[] claims = new Claim[4];
     readonly List<string> rejections = [];
     readonly List<Exception> commandFailures = [];
@@ -64,7 +64,7 @@ public sealed partial class World
     bool playing;
     internal PlaybackStats lastPlayback;
 
-    // A destroy recorded in the batch being applied is judged once the batch has landed, and may yet be spared.
+    // A destroy recorded in the round being applied is judged once the round has landed, and may yet be spared.
     readonly List<Entity> destroyedRoots = [];
     readonly HashSet<Entity> provisional = [];
 
@@ -90,9 +90,9 @@ public sealed partial class World
     {
         public Entity Entity;
         public bool Created;
-        public bool Cancelled;
+        public bool CreateCancelled;
 
-        // Only an entity the batch created destroys in the fold; every other destroy and cancel replays in record order.
+        // Only an entity the round created destroys in the fold; every other destroy and cancel replays in record order.
         public bool Destroy;
         public LifecycleReason DestroyReason;
         public sbyte Partition;
@@ -125,7 +125,7 @@ public sealed partial class World
         public bool RemoveTracked;
         public bool Unchecked;
 
-        // Present through a Set after being absent at some point in the batch; with Before, the component was re-added.
+        // Present through a Set after being absent at some point in the round; with Before, the component was re-added.
         public bool Added;
         public int AddedBy;
         public int Emission;
@@ -134,7 +134,7 @@ public sealed partial class World
         public int ReplacedOld;
         public int ReplacedNew;
 
-        // The records the log credits: the one that ended the presence the batch started with, and the last that changed anything.
+        // The records the log credits: the one that ended the presence the round started with, and the last that changed anything.
         public int RemovedBy;
         public int ChangedBy;
         public int Sequence;
@@ -403,7 +403,7 @@ public sealed partial class World
         }
         catch
         {
-            AbandonBatch(records);
+            AbandonRound(records);
             throw;
         }
         finally
@@ -432,7 +432,7 @@ public sealed partial class World
 
     readonly List<int> partitionCascades = [];
 
-    // A moved entity's descendants follow it after the batch's own entries, as a cascade's consequences.
+    // A moved entity's descendants follow it after the round's own entries, as a cascade's consequences.
     void CascadePartitions(Span<CommandRecord> records)
     {
         foreach (var e in partitionCascades)
@@ -492,7 +492,7 @@ public sealed partial class World
         ApplyOutsidePlayback(batchRecords.AsSpan(0, count), entity, "batch");
     }
 
-    // Applied after every fold of its batch, in record order, beside the edges, reparents and destroys it is judged with.
+    // Applied after every fold of its round, in record order, beside the edges, reparents and destroys it is judged with.
     static bool AppliesAsSide(CommandKind kind) =>
         kind is >= CommandKind.Relate or CommandKind.Destroy or CommandKind.CancelDestroy;
 
@@ -703,7 +703,7 @@ public sealed partial class World
                 DropRecordedValue(in record);
                 continue;
             }
-            if (AppliesAsSide(record.Kind) && !CreatedInBatch(record.Entity))
+            if (AppliesAsSide(record.Kind) && !CreatedInRound(record.Entity))
             {
                 sideRecords.Add(r);
                 continue;
@@ -726,14 +726,14 @@ public sealed partial class World
                         );
                     break;
                 case CommandKind.Destroy:
-                    if (!fold.Cancelled)
+                    if (!fold.CreateCancelled)
                         fold.DestroyReason = record.Reason;
                     if (attributed is not null)
                         TrackDestroy(f, r);
-                    fold.Cancelled = true;
+                    fold.CreateCancelled = true;
                     break;
                 case CommandKind.CancelDestroy:
-                    fold.Cancelled = false;
+                    fold.CreateCancelled = false;
                     fold.DestroyReason = default;
                     break;
                 case CommandKind.Detach:
@@ -834,17 +834,17 @@ public sealed partial class World
         for (var f = 0; f < foldCount; f++)
         {
             ref var fold = ref folds[f];
-            if (fold.Cancelled && !CreateCancellable(fold.Entity, records))
+            if (fold.CreateCancelled && !CreateCancellable(fold.Entity, records))
             {
-                fold.Cancelled = false;
+                fold.CreateCancelled = false;
                 fold.Destroy = true;
             }
-            if (fold.Cancelled)
+            if (fold.CreateCancelled)
                 folded++;
         }
     }
 
-    bool CreatedInBatch(Entity entity) =>
+    bool CreatedInRound(Entity entity) =>
         foldOf[entity.Index] is var mark and > 0 && folds[mark - 1].Created;
 
     int FoldFor(Entity entity)
@@ -1003,7 +1003,7 @@ public sealed partial class World
         var count = 0;
         for (var f = 0; f < foldCount; f++)
         {
-            if (folds[f].Cancelled)
+            if (folds[f].CreateCancelled)
                 continue;
             for (var s = folds[f].FirstState; s >= 0; s = states[s].Next)
             {
@@ -1022,10 +1022,10 @@ public sealed partial class World
         if (count == 0)
             return false;
         claims.AsSpan(0, count).Sort(static (a, b) => a.Record.CompareTo(b.Record));
-        if (batchClaims.Length < layout.SingletonCount)
-            batchClaims = new Entity[layout.SingletonCount];
+        if (roundClaims.Length < layout.SingletonCount)
+            roundClaims = new Entity[layout.SingletonCount];
         else
-            Array.Clear(batchClaims);
+            Array.Clear(roundClaims);
         var rejected = false;
         foreach (ref readonly var claim in claims.AsSpan(0, count))
         {
@@ -1033,12 +1033,12 @@ public sealed partial class World
             var entity = folds[claim.Fold].Entity;
             var singleton = layout.SingletonSlot[state.Type];
             var holder = SingletonRival(entity, singleton);
-            if (!holder.IsDefault && ReleasedInBatch(holder, state.Type))
+            if (!holder.IsDefault && ReleasedInRound(holder, state.Type))
                 holder = default;
             if (holder.IsDefault)
-                holder = batchClaims[singleton];
+                holder = roundClaims[singleton];
             if (holder.IsDefault || holder == entity)
-                batchClaims[singleton] = entity;
+                roundClaims[singleton] = entity;
             else
             {
                 Reject(ref state, SingletonConflict(state.Type, holder, entity.ToString()));
@@ -1063,7 +1063,7 @@ public sealed partial class World
             rejected = false;
             for (var f = 0; f < foldCount; f++)
             {
-                if (folds[f].Cancelled)
+                if (folds[f].CreateCancelled)
                     continue;
                 for (var s = folds[f].FirstState; s >= 0; s = states[s].Next)
                 {
@@ -1152,13 +1152,13 @@ public sealed partial class World
         return StoredIn(allocator.Slots[fold.Entity.Index], fold.Entity, type);
     }
 
-    bool ReleasedInBatch(Entity holder, int type)
+    bool ReleasedInRound(Entity holder, int type)
     {
         var mark = foldOf[holder.Index];
         if (mark == 0 || folds[mark - 1].Entity != holder)
             return false;
         ref readonly var fold = ref folds[mark - 1];
-        if (fold.Cancelled)
+        if (fold.CreateCancelled)
             return true;
         for (var s = fold.FirstState; s >= 0; s = states[s].Next)
         {
@@ -1191,7 +1191,7 @@ public sealed partial class World
         return true;
     }
 
-    void AbandonBatch(Span<CommandRecord> records)
+    void AbandonRound(Span<CommandRecord> records)
     {
         foreach (ref readonly var record in records)
         {
@@ -1223,7 +1223,7 @@ public sealed partial class World
         for (var f = 0; f < foldCount; f++)
         {
             ref var fold = ref folds[f];
-            if (!fold.Cancelled)
+            if (!fold.CreateCancelled)
                 fold.Target = TargetOf(ref fold).Id;
             applyOrder[f] = f;
             applyKeys[f] = ((long)fold.Source << 32) | (uint)fold.Target;
@@ -1236,7 +1236,7 @@ public sealed partial class World
             ref var fold = ref folds[f];
             var entity = fold.Entity;
             ref var slot = ref allocator.Slots[entity.Index];
-            if (fold.Cancelled)
+            if (fold.CreateCancelled)
             {
                 for (var s = fold.FirstState; s >= 0; s = states[s].Next)
                 {
@@ -1300,7 +1300,7 @@ public sealed partial class World
         var edits = 0;
         for (var f = 0; f < foldCount; f++)
         {
-            if (!folds[f].Cancelled)
+            if (!folds[f].CreateCancelled)
                 edits = AddFoldIndexEdits(records, in folds[f], edits);
         }
         JoinIndexEdits(indexEdits.AsSpan(0, edits));
@@ -1369,7 +1369,7 @@ public sealed partial class World
         return ArchetypeFor(words, detached);
     }
 
-    // From the batch's final flags, so a fold lands where it ends up whichever of its ancestors' folds applies first.
+    // From the round's final flags, so a fold lands where it ends up whichever of its ancestors' folds applies first.
     bool FinalDetached(Entity entity)
     {
         for (var node = entity; !node.IsDefault; node = hierarchy.ParentOf(node))
@@ -1557,7 +1557,7 @@ public sealed partial class World
             replaced: state.Replaced
         );
 
-    // A recorded destroy is guarded once the batch's reparents have landed; one that breaks a Throw relation is spared and reported.
+    // A recorded destroy is guarded once the round's reparents have landed; one that breaks a Throw relation is spared and reported.
     void GuardRecordedDestroys()
     {
         provisional.Clear();
@@ -1768,7 +1768,7 @@ public sealed partial class World
         {
             ref readonly var emission = ref emissions[i];
             ref readonly var fold = ref folds[emission.Fold];
-            if (emission.Dead || fold.Cancelled)
+            if (emission.Dead || fold.CreateCancelled)
                 continue;
             if (log is not null)
                 log.BeginReplay(TagOf(records[emissionRecords[i]]));

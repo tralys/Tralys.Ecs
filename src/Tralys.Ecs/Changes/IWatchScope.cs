@@ -1,7 +1,8 @@
 namespace Tralys.Ecs;
 
-/// <summary>What a <see cref="ChangeWatch{TBits}"/> marks when changes cannot be followed one by one: everything when its log was
-/// trimmed, and the whole of an entity that comes back from detached, pending destroy or a restore. Static, so it cannot capture state.</summary>
+/// <summary>What a <see cref="ChangeWatch{TBits}"/> marks when changes cannot be followed one by one: everything when its queue
+/// overflowed or the world was reset to a snapshot, and the whole of an entity that comes back from detached, pending destroy or a
+/// restore. Static, so it cannot capture state.</summary>
 public interface IWatchScope<TBits>
     where TBits : unmanaged, Enum
 {

@@ -1,6 +1,6 @@
 namespace Tralys.Ecs;
 
-// The one decision every write path makes: the log follows storage, observers follow presence (stored and enabled).
+// The one decision every add, remove, flip and replace makes: the log follows storage, observers follow presence (stored and enabled).
 internal readonly struct ComponentChange
 {
     public readonly bool LogRemoved;
@@ -46,10 +46,6 @@ internal readonly struct ComponentChange
     ) => new(storedBefore, enabledBefore, storedAfter, enabledAfter, readded, replaced);
 
     public static readonly ComponentChange Added = Of(false, false, true, true);
-
-    public static ComponentChange Toggled(bool enabled) => Of(true, !enabled, true, enabled);
-
-    public static ComponentChange Removed(bool enabled) => Of(true, enabled, false, false);
 }
 
 public sealed partial class World

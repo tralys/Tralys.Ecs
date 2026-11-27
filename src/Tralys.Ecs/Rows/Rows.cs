@@ -120,7 +120,7 @@ public readonly ref struct Rows<TKey, TRow>
         world.CheckWritable();
         world.Slot(entity);
         var type = world.registry.IndexOf<TRow>();
-        RowRules<TKey>.CheckAdded(world.registry[type], key);
+        RowKeys.CheckAdded(world.registry[type], key);
         if (world.RecordsRow<TKey, TRow>(entity, type, key, adds: true))
         {
             added = !world.WaitingRow(entity, type, key, out TRow current);
@@ -143,7 +143,7 @@ public readonly ref struct Rows<TKey, TRow>
         world.CheckWritable();
         world.Slot(entity);
         var type = world.registry.IndexOf<TRow>();
-        RowRules<TKey>.CheckAdded(world.registry[type], row.RowKey);
+        RowKeys.CheckAdded(world.registry[type], row.RowKey);
         if (world.RecordsRow<TKey, TRow>(entity, type, row.RowKey, adds: true))
         {
             world.RecordRow(entity, type, CommandKind.UpsertRow, row);
@@ -588,8 +588,8 @@ public sealed partial class World
         var store = FindRows<TKey, TRow>();
         if (store is not null)
             return store.ListOwners(key);
-        if (!RowRules<TKey>.HasReverseIndex(registry.Get<TRow>()))
-            throw RowRules<TKey>.NoReverseIndex(registry.Get<TRow>());
+        if (!RowKeys.HasReverseIndex(registry.Get<TRow>()))
+            throw RowKeys.NoReverseIndex(registry.Get<TRow>());
         return default;
     }
 }

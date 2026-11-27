@@ -16,8 +16,6 @@ internal abstract class PayloadStore : IMoveCount
 
     public abstract ref byte RowRef(int index);
 
-    public abstract bool WriteToColumn(int index, Array column, int row, bool unlessEqual);
-
     public abstract int Capture(ref byte value);
 
     public abstract void Reset();
@@ -44,22 +42,6 @@ internal sealed class PayloadStore<T> : PayloadStore
     }
 
     public override ref byte RowRef(int index) => ref Unsafe.As<T, byte>(ref this[index]);
-
-    public override bool WriteToColumn(int index, Array column, int row, bool unlessEqual)
-    {
-        ref var cell = ref Unsafe.As<T[]>(column)[row];
-        ref var incoming = ref this[index];
-        if (
-            unlessEqual
-            && ComponentOpsOf<T>.Equals(
-                ref Unsafe.As<T, byte>(ref cell),
-                ref Unsafe.As<T, byte>(ref incoming)
-            )
-        )
-            return false;
-        cell = incoming;
-        return true;
-    }
 
     public override int Capture(ref byte value) => Add(in Unsafe.As<byte, T>(ref value));
 

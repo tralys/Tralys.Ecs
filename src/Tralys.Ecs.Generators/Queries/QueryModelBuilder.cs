@@ -146,8 +146,7 @@ static class QueryModelBuilder
                     new TermModel(
                         Symbols.Full(type),
                         kind,
-                        kind == TermKind.AnyOf ? Symbols.Named(use, "Group", 0) : -1,
-                        facts.IsSparse
+                        kind == TermKind.AnyOf ? Symbols.Named(use, "Group", 0) : -1
                     )
                 );
             }
@@ -241,7 +240,7 @@ static class QueryModelBuilder
             int termIndex = -1,
             bool sparse = false,
             string modifier = ""
-        ) => new(p.Name, kind, full, termIndex, sparse, modifier, refStruct);
+        ) => new(p.Name, kind, full, termIndex, sparse, modifier);
 
         Problem Invalid(string why) => new(Diagnostics.InvalidQueryParameter, null, "", why);
 
@@ -307,7 +306,7 @@ static class QueryModelBuilder
                 );
                 return null;
             }
-            return new ParamModel(p.Name, hierarchyKind, Symbols.Full(inner), -1, false, "", false);
+            return new ParamModel(p.Name, hierarchyKind, Symbols.Full(inner), -1, false, "");
         }
         var optional =
             Symbols.Is(type, Symbols.Optional) ? ParamKind.Optional
@@ -338,8 +337,7 @@ static class QueryModelBuilder
             term = new TermModel(
                 Symbols.Full(inner),
                 write ? TermKind.OptionalWrite : TermKind.Optional,
-                -1,
-                innerFacts.IsSparse
+                -1
             );
             return new ParamModel(
                 p.Name,
@@ -347,8 +345,7 @@ static class QueryModelBuilder
                 Symbols.Full(inner),
                 nextTerm,
                 innerFacts.IsSparse,
-                "",
-                false
+                ""
             );
         }
         if (p.RefKind == RefKind.Ref && Symbols.Implements(type, Symbols.Reduction))
@@ -381,10 +378,10 @@ static class QueryModelBuilder
                 );
                 return null;
             }
-            term = new TermModel(full, TermKind.Write, -1, facts.IsSparse);
+            term = new TermModel(full, TermKind.Write, -1);
             return Make(ParamKind.Ref, nextTerm, facts.IsSparse);
         }
-        term = new TermModel(full, TermKind.Read, -1, facts.IsSparse);
+        term = new TermModel(full, TermKind.Read, -1);
         return Make(
             ParamKind.In,
             nextTerm,

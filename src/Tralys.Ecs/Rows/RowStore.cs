@@ -139,9 +139,9 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         var descriptor = world.registry[type];
         tracked = descriptor.IsStamped;
         ownsBuffers = world.layout.OwnsBuffers[type];
-        presence = RowRules<TKey>.HasPresenceMask(descriptor);
-        RowRules<TKey>.CheckKeyType(descriptor);
-        if (RowRules<TKey>.HasReverseIndex(descriptor))
+        presence = RowKeys.HasPresenceMask(descriptor);
+        RowKeys.CheckKeyType<TKey>(descriptor);
+        if (RowKeys.HasReverseIndex(descriptor))
             owners = [];
     }
 
@@ -545,9 +545,9 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         }
     }
 
-    static ulong Bit(in TKey key) => RowRules<TKey>.Bit(key);
+    static ulong Bit(in TKey key) => RowKeys.Bit(key);
 
-    static bool TryBit(in TKey key, out ulong bit) => RowRules<TKey>.TryBit(key, out bit);
+    static bool TryBit(in TKey key, out ulong bit) => RowKeys.TryBit(key, out bit);
 
     void AddOwner(Dictionary<TKey, int> byKey, in TKey key, Entity entity)
     {
@@ -575,7 +575,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
     public EntityList ListOwners(in TKey key)
     {
         if (owners is null)
-            throw RowRules<TKey>.NoReverseIndex(world.registry[Type]);
+            throw RowKeys.NoReverseIndex(world.registry[Type]);
         return owners.TryGetValue(key, out var list) ? new EntityList(ownerLists, list) : default;
     }
 

@@ -47,11 +47,10 @@ sealed record ParamModel(
     string Type,
     int Term,
     bool Sparse,
-    string Modifier,
-    bool RefStruct
+    string Modifier
 );
 
-sealed record TermModel(string Type, TermKind Kind, int Group, bool Sparse);
+sealed record TermModel(string Type, TermKind Kind, int Group);
 
 sealed record ActArgModel(ActArgKind Kind, string Name, string Modifier);
 

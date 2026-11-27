@@ -337,7 +337,7 @@ public readonly ref struct CommandRows<TKey, TRow>
     {
         buffer.At(file, line);
         buffer.CheckLive(entity);
-        RowRules<TKey>.CheckAdded(buffer.world.registry.Get<TRow>(), row.RowKey);
+        RowKeys.CheckAdded(buffer.world.registry.Get<TRow>(), row.RowKey);
         buffer.RecordValue(CommandKind.UpsertRow, entity, row);
     }
 

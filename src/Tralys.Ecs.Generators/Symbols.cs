@@ -17,13 +17,8 @@ static class Symbols
     public const string Requires = "Tralys.Ecs.RequiresAttribute`1";
     public const string Entity = "Tralys.Ecs.Entity";
     public const string BufferHandle = "Tralys.Ecs.BufferHandle`1";
-    public const string BufferArena = "Tralys.Ecs.BufferArena`1";
     public const string Commands = "Tralys.Ecs.Commands";
     public const string ChunkView = "Tralys.Ecs.ChunkView";
-    public const string CommandRows = "Tralys.Ecs.CommandRows`2";
-    public const string ComponentEdit = "Tralys.Ecs.ComponentEdit`1";
-    public const string RowEdit = "Tralys.Ecs.RowEdit`2";
-    public const string ScratchBuffer = "Tralys.Ecs.ScratchBuffer`1";
     public const string IComponent = "Tralys.Ecs.IComponent";
     public const string IDeclared = "Tralys.Ecs.IDeclared";
     public const string IRow = "Tralys.Ecs.IRow";

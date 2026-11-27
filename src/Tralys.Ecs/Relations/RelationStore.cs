@@ -11,8 +11,6 @@ internal abstract class RelationStore(int type, ComponentDescriptor descriptor)
 
     public abstract ReadOnlySpan<Entity> SourcesOf(Entity target);
 
-    public abstract EntityList ListSources(Entity target);
-
     public abstract bool HasTargets { get; }
 
     // A free node reads as the null entity.
@@ -195,7 +193,7 @@ internal sealed class RelationStore<R> : RelationStore
         return Unsafe.IsNullRef(ref node) ? default : reverse.Span(node.List);
     }
 
-    public override EntityList ListSources(Entity target)
+    public EntityList ListSources(Entity target)
     {
         ref var node = ref Find(targets, targetMap, target);
         return Unsafe.IsNullRef(ref node) ? default : new EntityList(reverse, node.List);

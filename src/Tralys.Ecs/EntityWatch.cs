@@ -3,7 +3,7 @@ namespace Tralys.Ecs;
 /// <summary>What <see cref="EntityWatch{T}.Poll"/> saw since the previous poll.</summary>
 public enum WatchResult
 {
-    /// <summary>The component is present and not stamped since the last poll; always so for an untracked component.</summary>
+    /// <summary>The component is present and not stamped since the last poll.</summary>
     Unchanged,
 
     /// <summary>The component was added or changed since the last poll.</summary>

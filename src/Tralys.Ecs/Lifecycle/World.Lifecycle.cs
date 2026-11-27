@@ -187,7 +187,7 @@ public sealed partial class World
         if (!allocator.IsCurrent(entity))
             return;
         ref var slot = ref allocator.Slots[entity.Index];
-        // Guarded at playback, once the batch's reparents have landed.
+        // Guarded at playback, once the round's reparents have landed.
         if (RecordsLifecycle(slot))
         {
             Stage(CommandKind.Destroy, entity, reason: reason);
@@ -201,7 +201,7 @@ public sealed partial class World
 
     static bool OwnsDestroy(in EntitySlot slot) => slot.State == LifecycleState.PendingDestroy;
 
-    // A recorded mark is judged against target policies once its batch has landed, and may yet be spared.
+    // A recorded mark is judged against target policies once its round has landed, and may yet be spared.
     void MarkDestroyed(
         Entity entity,
         ref EntitySlot slot,
@@ -426,9 +426,9 @@ public sealed partial class World
     {
         if (pendingDestroys.Count == 0)
             return 0;
-        var batch = pendingDestroys.Count;
-        SpareViolatingRoots(pendingDestroys, batch);
-        PlanRelease(batch);
+        var rootCount = pendingDestroys.Count;
+        SpareViolatingRoots(pendingDestroys, rootCount);
+        PlanRelease(rootCount);
         var errors = NotifyDestroying(CollectionsMarshal.AsSpan(finalising), null, freeze: true);
         foreach (var entity in finalising)
         {
@@ -438,13 +438,13 @@ public sealed partial class World
         attributed?.EndReplay();
         var finalised = finalising.Count;
         VerifyReleased(finalising);
-        for (var i = 0; i < batch; i++)
+        for (var i = 0; i < rootCount; i++)
         {
             ref var slot = ref allocator.Current(pendingDestroys[i]);
             if (!Unsafe.IsNullRef(ref slot))
                 slot.DestroyQueued = false;
         }
-        pendingDestroys.RemoveRange(0, batch);
+        pendingDestroys.RemoveRange(0, rootCount);
         foreach (var source in cascadeRoots)
         {
             ref var slot = ref allocator.Current(source);
@@ -460,12 +460,12 @@ public sealed partial class World
     }
 
     // The sources a cascade destroys next are read now, before a release clears the edges that name them.
-    void PlanRelease(int batch)
+    void PlanRelease(int rootCount)
     {
         finalising.Clear();
         cascadeRoots.Clear();
         BeginDoomed();
-        for (var i = 0; i < batch; i++)
+        for (var i = 0; i < rootCount; i++)
         {
             var root = pendingDestroys[i];
             ref var slot = ref allocator.Current(root);

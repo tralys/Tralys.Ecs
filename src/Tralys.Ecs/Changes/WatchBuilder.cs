@@ -18,7 +18,7 @@ public sealed class WatchBuilder<TBits>
         Add(
             registry.IndexOf<T>(),
             ChangedHolders<T>.Collect,
-            registry.Get<T>().IsTag ? TagEntries : ComponentEntries,
+            registry.Get<T>().IsTag ? PresenceEntries : ComponentEntries,
             bits,
             hop
         );
@@ -51,7 +51,8 @@ public sealed class WatchBuilder<TBits>
     /// <summary>Owes <paramref name="bits"/> where <typeparamref name="T"/> was added, removed, enabled or disabled, from the structural
     /// changes alone, so <typeparamref name="T"/> needs no stamps; value writes are not seen.</summary>
     public WatchBuilder<TBits> Presence<T>(TBits bits, Hop hop = default)
-        where T : struct, IComponent => Add(registry.IndexOf<T>(), null, TagEntries, bits, hop);
+        where T : struct, IComponent =>
+        Add(registry.IndexOf<T>(), null, PresenceEntries, bits, hop);
 
     /// <summary>Owes <paramref name="bits"/> on each entity holding <typeparamref name="TOwner"/> whose
     /// <see cref="ChangeTracking.DescendantVersionOf"/> rose since the last collect, a descendant leaving included. An owner pending
@@ -70,7 +71,7 @@ public sealed class WatchBuilder<TBits>
         LogKind.Disabled
     );
 
-    static readonly LogKinds TagEntries = ComponentEntries | LogKinds.Of(LogKind.Added);
+    static readonly LogKinds PresenceEntries = ComponentEntries | LogKinds.Of(LogKind.Added);
 
     WatchBuilder<TBits> Add(
         int type,
