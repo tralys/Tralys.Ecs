@@ -191,6 +191,19 @@ public sealed class ChangeWatchTests
     }
 
     [Test]
+    public async Task A_set_made_for_its_world_drops_a_mark_made_before_any_collect_on_a_reset()
+    {
+        using var world = TestWorlds.Create();
+        var baseline = world.Snapshot();
+        var owed = new ChangeSet<Owed>(world);
+        owed.Mark(world.Create(), Owed.Rows);
+
+        world.Reset(baseline);
+
+        await Assert.That(owed.Count).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task A_watch_queues_only_the_changes_it_acts_on()
     {
         using var world = TestWorlds.Create();

@@ -125,6 +125,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CachedQuery`'s runs, `SystemBase.Run`, the edit disposals and the kernel, executor, visitor and fault-sink seams now
   carry `[Effect]`, and TECS0019 reads a call to a query run by that declaration.
 
+### Added
+
+- `ChangeSet(World)` makes a set that belongs to its world from the start. A set made with `new()` joins a world only when
+  a watch first collects into it, so a mark made by hand before then survived a `Clear` or `Reset`; one made for its world
+  is emptied by either.
+
 ### Removed
 
 - `Plumbing.Changed`, `Plumbing.StampIfChanged`, `Plumbing.StampOnly` and the three-argument sparse `Plumbing.Release`,

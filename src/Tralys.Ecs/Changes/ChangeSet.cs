@@ -5,14 +5,29 @@ using System.Runtime.InteropServices;
 namespace Tralys.Ecs;
 
 /// <summary>Entities and what each owes, as flag bits a consumer defines; <see cref="ChangeWatch{TBits}.Collect"/> fills it and the
-/// consumer clears what it has done. Clearing the world or resetting it to a snapshot empties every set a watch has collected into, so
-/// none holds a handle from before; several watches of one world may fill one set, and a watch of another world empties it first.</summary>
+/// consumer clears what it has done. Clearing the world or resetting it to a snapshot empties every set a watch has collected into, or
+/// that was made for that world, so none holds a handle from before; several watches of one world may fill one set, and a watch of
+/// another world empties it first.</summary>
 public sealed class ChangeSet<TBits>
     where TBits : unmanaged, Enum
 {
     readonly Dictionary<Entity, ulong> marks = [];
     ChangeTracking? source;
     ulong epoch;
+
+    /// <summary>A set no world claims until a watch first collects into it; a mark made by hand before then survives a clear or
+    /// reset.</summary>
+    public ChangeSet() { }
+
+    /// <summary>A set that belongs to <paramref name="world"/> from the start, so clearing or resetting it empties a mark made by
+    /// hand before any watch has collected into the set.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="world"/> is null.</exception>
+    public ChangeSet(World world)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        source = world.changes;
+        epoch = source.Epoch;
+    }
 
     /// <summary>How many entities owe something.</summary>
     public int Count => Stale ? 0 : marks.Count;
