@@ -1477,3 +1477,18 @@ virtual Tralys.Ecs.SystemBase.BindLookups(Tralys.Ecs.World! world) -> void
 ~override Tralys.Ecs.WorldDifference.Equals(object obj) -> bool
 ~override Tralys.Ecs.WorldOptions.Equals(object obj) -> bool
 ~override Tralys.Ecs.WorldOptions.ToString() -> string
+static Tralys.Ecs.Generated.Plumbing.Edit<T>(in Tralys.Ecs.TrackedSpan<T> span, int row, bool pending, out Tralys.Ecs.Generated.TermWrite<T> write) -> T
+static Tralys.Ecs.Generated.Plumbing.Find<T>(in Tralys.Ecs.ChunkView chunk, System.Span<T> column, int term, int row, bool pending) -> T
+static Tralys.Ecs.Generated.Plumbing.Find<T>(in Tralys.Ecs.SparseTerm<T> term, Tralys.Ecs.Entity entity, bool pending) -> T
+static Tralys.Ecs.Generated.Plumbing.FindEdit<T>(in Tralys.Ecs.SparseTerm<T> term, Tralys.Ecs.Entity entity, bool pending, out Tralys.Ecs.Generated.TermWrite<T> write) -> T
+static Tralys.Ecs.Generated.Plumbing.FindEdit<T>(in Tralys.Ecs.TrackedSpan<T> span, int row, bool pending, out Tralys.Ecs.Generated.TermWrite<T> write) -> T
+static Tralys.Ecs.Generated.Plumbing.Get<T>(in Tralys.Ecs.ChunkView chunk, System.Span<T> column, int term, int row, bool pending) -> T
+static Tralys.Ecs.Generated.Plumbing.Owes<T>(in Tralys.Ecs.SparseTerm<T> term, in Tralys.Ecs.Generated.TermWrite<T> write, in T value) -> bool
+static Tralys.Ecs.Generated.Plumbing.Owes<T>(in Tralys.Ecs.TrackedSpan<T> span, in Tralys.Ecs.Generated.TermWrite<T> write, in T value) -> bool
+static Tralys.Ecs.Generated.Plumbing.Release<T>(in Tralys.Ecs.SparseTerm<T> term, Tralys.Ecs.Entity entity, ref T value, in Tralys.Ecs.Generated.TermWrite<T> write) -> void
+static Tralys.Ecs.Generated.Plumbing.Release<T>(in Tralys.Ecs.TrackedSpan<T> span, int row, ref T value, in Tralys.Ecs.Generated.TermWrite<T> write) -> void
+Tralys.Ecs.ChangeSet<TBits>.ChangeSet(Tralys.Ecs.World! world) -> void
+Tralys.Ecs.Generated.TermWrite<T>
+Tralys.Ecs.Generated.TermWrite<T>.TermWrite() -> void
+Tralys.Ecs.ICaptureBoundary.Include(Tralys.Ecs.WorldReader world, Tralys.Ecs.Entity candidate) -> bool
+Tralys.Ecs.IExternalRefTranslator.Translate(Tralys.Ecs.WorldReader world, Tralys.Ecs.Entity outside) -> Tralys.Ecs.ExternalRef

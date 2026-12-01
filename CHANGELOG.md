@@ -5,7 +5,7 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-01
 
 ### Fixed
 
@@ -75,7 +75,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   children. The parents a waiting reparent leaves and joins now wait with it.
 - An exclusive `Relate`, or a `Retarget`, whose target was released before it applied was dropped whole, so the source kept
   the edges the write would have cleared; it now applies every step but the link to the released target.
-
 - After a playback, the close of a walk or an `EntityBatch`, a unique or ordered index could give a shared key to another
   entity than the same calls made one by one: a key changed and changed back within one round kept its old place, a key
   changed in a round took the place of the round's last write to its value rather than of the write that changed it, and

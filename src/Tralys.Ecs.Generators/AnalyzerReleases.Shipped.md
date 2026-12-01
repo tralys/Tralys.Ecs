@@ -63,3 +63,12 @@ TECS0017 | Tralys.Ecs.Queries | Error | Parallel query body changes the world di
 TECS0038 | Tralys.Ecs.Queries | Error | Query body calls an API that needs a settled world
 TECS0043 | Tralys.Ecs.Queries | Error | Parallel query body uses world scratch
 TECS0045 | Tralys.Ecs.Queries | Error | Query body or collect predicate changes structure
+
+## Release 0.3.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|------
+TECS0049 | Tralys.Ecs.Declarations | Error | Owned protocol step reached outside its owner
+TECS0050 | Tralys.Ecs.Declarations | Error | Owner name does not name exactly one member
