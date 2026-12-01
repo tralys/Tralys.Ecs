@@ -84,3 +84,22 @@ jobs:
           name: packages
           path: artifacts/packages/
           retention-days: 7
+
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DOTNET_NOLOGO: true
+      TRALYS_ORACLE_SEQUENCES: 50000
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - run: dotnet build tests/Tralys.Ecs.Tests -c Release
+
+      - run: >-
+          dotnet run --project tests/Tralys.Ecs.Tests -c Release --no-build --
+          --treenode-filter '/*/*/DifferentialModelTests/Every_write_path_ends_where_the_immediate_writes_do'

@@ -4,7 +4,16 @@ namespace Tralys.Ecs.Tests;
 
 public sealed partial class DifferentialModelTests
 {
-    const int Sequences = 1000;
+    static readonly int Sequences = Environment.GetEnvironmentVariable(
+        "TRALYS_ORACLE_SEQUENCES"
+    ) switch
+    {
+        null or "" => 1000,
+        var text when int.TryParse(text, out var count) && count > 0 => count,
+        var text => throw new InvalidOperationException(
+            $"TRALYS_ORACLE_SEQUENCES must be a positive count, not '{text}'."
+        ),
+    };
     const int Seeded = 6;
     const int Length = 14;
 

@@ -7,6 +7,7 @@ A source-generated C# ECS (.NET 11, NativeAOT, no reflection in the core). Packa
 - `dotnet build Tralys.Ecs.slnx` — warnings are errors.
 - `dotnet run --project tests/Tralys.Ecs.Tests --no-build`, and the same for `tests/Tralys.Ecs.Generators.Tests` and `tests/Tralys.Ecs.Scheduling.Tests`.
 - `dotnet run --project tests/Tralys.Ecs.Aot.Smoke --no-build`; CI also runs `dotnet publish tests/Tralys.Ecs.Aot.Smoke -c Release` and the published binary.
+- The differential oracle (`DifferentialModelTests`) runs 1,000 sequences; `TRALYS_ORACLE_SEQUENCES` sets the count, and CI's `oracle` job runs 50,000. A failure past the default is pinned in its `Pinned` list once shrunk.
 
 ## Release
 
