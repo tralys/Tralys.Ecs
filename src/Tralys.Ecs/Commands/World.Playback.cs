@@ -782,6 +782,9 @@ public sealed partial class World
                     if (state.Before && state.RemovedBy < 0)
                         state.RemovedBy = r;
                     state.RemoveTracked |= !record.Untracked;
+                    // The removed value takes its stamp with it, so only later writes decide what a re-added one stamps.
+                    state.Tracked = false;
+                    state.FlipTracked = false;
                     state.ChangedBy = r;
                     ComponentChange.Transition(
                         CommandKind.Remove,
