@@ -15,7 +15,7 @@ internal struct IndexEdit
 
 public sealed partial class World
 {
-    internal readonly IndexStore?[] indexStores;
+    internal readonly IndexStore[] indexStores;
     internal readonly bool hasIndexes;
     int indexBatch;
     readonly int[] indexRefreshes;
@@ -78,7 +78,6 @@ public sealed partial class World
             );
         return indexStores[slot] switch
         {
-            null => null,
             TStore store => store,
             _ => throw new InvalidOperationException(
                 $"Index {ordinal} of {typeof(TComponent).Name} is a {registry[type].Indexes[ordinal].Kind} index."
@@ -127,17 +126,13 @@ public sealed partial class World
             && (!layout.Enableable[type] || IsPresent(entity, type));
         for (var slot = first; slot < slotTypes.Length && slotTypes[slot] == type; slot++)
         {
-            if (
-                KeyMoved(slot, ref before, ref after)
-                && StoreFor(slot, type, entity) is { } refreshed
-            )
-            {
-                indexRefreshes[type]++;
-                if (written)
-                    refreshed.Refresh(entity, ref after, context.ApplyingAt);
-                else
-                    refreshed.Refresh(entity, context.ApplyingAt);
-            }
+            if (!KeyMoved(slot, ref before, ref after))
+                continue;
+            indexRefreshes[type]++;
+            if (written)
+                indexStores[slot].Refresh(entity, ref after, context.ApplyingAt);
+            else
+                indexStores[slot].Refresh(entity, context.ApplyingAt);
         }
     }
 
@@ -156,9 +151,8 @@ public sealed partial class World
         return false;
     }
 
-    // A slot with no store yet has nothing to compare, so any write may move its key.
-    bool KeyMoved(int slot, ref byte before, ref byte after) =>
-        indexStores[slot] is not { } store || store.KeyChanged(ref before, ref after);
+    internal bool KeyMoved(int slot, ref byte before, ref byte after) =>
+        indexStores[slot].KeyChanged(ref before, ref after);
 
     void RefreshSlots(Entity entity, int type, int first)
     {
@@ -169,20 +163,17 @@ public sealed partial class World
 
     void RefreshSlot(int slot, int type, Entity entity)
     {
-        if (StoreFor(slot, type, entity) is not { } store)
-            return;
         indexRefreshes[type]++;
-        store.Refresh(entity, context.ApplyingAt);
+        indexStores[slot].Refresh(entity, context.ApplyingAt);
     }
 
-    IndexStore? StoreFor(int slot, int type, Entity entity)
+    internal void RefreshIndex(Entity entity, int slot) =>
+        RefreshSlot(slot, layout.IndexSlotType[slot], entity);
+
+    internal void ClaimIndex(Entity entity, int slot, long position)
     {
-        if (indexStores[slot] is { } store)
-            return store;
-        if (IndexLane(entity) < 0 || !IsPresent(entity, type))
-            return null;
-        var declaration = registry[type].Indexes[slot - layout.IndexBase[type]];
-        return indexStores[slot] = declaration.Factory.Invoke(this, type, declaration);
+        indexRefreshes[layout.IndexSlotType[slot]]++;
+        indexStores[slot].Claim(entity, position);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -231,7 +222,7 @@ public sealed partial class World
         if (held is null)
         {
             foreach (var store in indexStores)
-                store?.Remove(entity);
+                store.Remove(entity);
             return;
         }
         foreach (var type in held.Types)
@@ -247,7 +238,7 @@ public sealed partial class World
         if (first < 0)
             return;
         for (var slot = first; slot < slotTypes.Length && slotTypes[slot] == type; slot++)
-            indexStores[slot]?.Remove(entity);
+            indexStores[slot].Remove(entity);
     }
 
     internal bool UnderPendingDestroy(Entity entity)
@@ -266,17 +257,18 @@ public sealed partial class World
         return false;
     }
 
-    internal int IndexLane(Entity entity)
+    internal KeyLane IndexLane(Entity entity)
     {
         ref var slot = ref allocator.Current(entity);
-        if (
-            Unsafe.IsNullRef(ref slot)
-            || slot.State is not (LifecycleState.Alive or LifecycleState.Reserved)
-        )
-            return -1;
+        if (Unsafe.IsNullRef(ref slot))
+            return KeyLane.Gone;
+        if (slot.State == LifecycleState.PendingDestroy)
+            return KeyLane.Dormant;
+        if (slot.State is not (LifecycleState.Alive or LifecycleState.Reserved))
+            return KeyLane.Gone;
         if (UnderPendingDestroy(entity))
-            return -1;
-        return slot.Detached ? 1 : 0;
+            return KeyLane.Dormant;
+        return slot.Detached ? KeyLane.Detached : KeyLane.Live;
     }
 
     [OwnedBy(typeof(ComponentSlot<>))]
@@ -380,19 +372,6 @@ public sealed partial class World
             else
                 RefreshIndexes(edit.Entity, edit.Type);
         }
-    }
-
-    int AddIndexEdit(int count, Entity entity, int type, long position)
-    {
-        if (count == indexEdits.Length)
-            Array.Resize(ref indexEdits, Math.Max(16, count * 2));
-        indexEdits[count] = new IndexEdit
-        {
-            Entity = entity,
-            Type = type,
-            Position = position,
-        };
-        return count + 1;
     }
 
     void ClearIndexes()

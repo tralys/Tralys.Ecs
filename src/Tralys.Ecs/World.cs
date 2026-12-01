@@ -81,7 +81,13 @@ public sealed partial class World : IDisposable, IMoveCount
         guardsTargets = HasThrowRelation();
         rowStores = new RowStore?[layout.RowCount];
         singletonHolders = new Entity[layout.SingletonCount];
-        indexStores = new IndexStore?[layout.IndexSlotType.Length];
+        indexStores = new IndexStore[layout.IndexSlotType.Length];
+        for (var slot = 0; slot < indexStores.Length; slot++)
+        {
+            var type = layout.IndexSlotType[slot];
+            var declaration = registry[type].Indexes[slot - layout.IndexBase[type]];
+            indexStores[slot] = declaration.Factory.Invoke(this, type, declaration);
+        }
         hasIndexes = layout.IndexedTypes.Length > 0;
         indexRefreshes = new int[hasIndexes ? layout.IndexBase.Length : 0];
         if (options.AttributedLogCapacity < 0)

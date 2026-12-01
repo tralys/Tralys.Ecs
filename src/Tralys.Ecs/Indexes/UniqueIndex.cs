@@ -45,14 +45,16 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
     internal struct Entry : IKeyedEntry<TKey>
     {
         public TKey Key;
-        public bool Detached;
-        public long Position;
+        public KeyLane Lane;
+        public long Claim;
         public int Prev;
         public int Next;
 
         readonly TKey IKeyedEntry<TKey>.Key => Key;
 
-        readonly bool IKeyedEntry<TKey>.Detached => Detached;
+        readonly KeyLane IKeyedEntry<TKey>.Lane => Lane;
+
+        readonly long IKeyedEntry<TKey>.Claim => Claim;
     }
 
     struct Head
@@ -65,7 +67,7 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
     struct Conflict
     {
         public TKey Key;
-        public bool Detached;
+        public KeyLane Lane;
         public Entity Incoming;
     }
 
@@ -132,9 +134,9 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
             if (id < 0)
                 continue;
             ref readonly var entry = ref entries.Items[id];
-            if (entry.Detached != conflict.Detached || !Keys.Equals(entry.Key, conflict.Key))
+            if (entry.Lane != conflict.Lane || !Keys.Equals(entry.Key, conflict.Key))
                 continue;
-            var holder = Lane(entry.Detached)[entry.Key].Holder;
+            var holder = Heads(entry.Lane)[entry.Key].Holder;
             if (holder == conflict.Incoming)
                 continue;
             var found = new IndexConflict(name, conflict.Key, holder, conflict.Incoming);
@@ -145,26 +147,27 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
         conflictCount = 0;
     }
 
-    Dictionary<TKey, Head> Lane(bool isDetached) => isDetached ? detached ??= [] : live;
+    Dictionary<TKey, Head> Heads(KeyLane lane) => lane == KeyLane.Detached ? detached ??= [] : live;
 
     // A chain stays in write order, so its holder is the latest or earliest write whatever order a playback applied them in.
-    protected override void Link(int id, TKey key, bool detached, long position)
+    protected override void Link(int id, TKey key, KeyLane lane, long claim)
     {
         var items = entries.Items;
         ref var entry = ref items[id];
         entry.Key = key;
-        entry.Detached = detached;
-        entry.Next = -1;
-        entry.Position = position;
+        entry.Lane = lane;
+        entry.Claim = claim;
+        entry.Prev = entry.Next = -1;
+        if (lane == KeyLane.Dormant)
+            return;
         var owner = entries.Owners[id];
         ref var head = ref CollectionsMarshal.GetValueRefOrAddDefault(
-            Lane(entry.Detached),
+            Heads(entry.Lane),
             entry.Key,
             out var exists
         );
         if (!exists)
         {
-            entry.Prev = -1;
             head = new Head
             {
                 First = id,
@@ -174,7 +177,7 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
             return;
         }
         var after = head.Last;
-        while (after >= 0 && items[after].Position > entry.Position)
+        while (after >= 0 && Precedes(id, after))
             after = items[after].Prev;
         entry.Prev = after;
         entry.Next = after >= 0 ? items[after].Next : head.First;
@@ -190,7 +193,7 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
         if (throws)
             Contest(
                 entry.Key,
-                entry.Detached,
+                entry.Lane,
                 head.Holder == owner ? entries.Owners[entry.Next] : owner
             );
     }
@@ -199,7 +202,9 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
     {
         var items = entries.Items;
         ref readonly var entry = ref items[id];
-        var lane = Lane(entry.Detached);
+        if (entry.Lane == KeyLane.Dormant)
+            return;
+        var lane = Heads(entry.Lane);
         if (entry.Prev < 0 && entry.Next < 0)
         {
             lane.Remove(entry.Key);
@@ -218,14 +223,14 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
             head.Holder = entries.Owners[latestWins ? head.Last : head.First];
     }
 
-    void Contest(in TKey key, bool isDetached, Entity incoming)
+    void Contest(in TKey key, KeyLane lane, Entity incoming)
     {
         if (conflictCount == conflicts.Length)
             Array.Resize(ref conflicts, Math.Max(4, conflictCount * 2));
         conflicts[conflictCount++] = new Conflict
         {
             Key = key,
-            Detached = isDetached,
+            Lane = lane,
             Incoming = incoming,
         };
         if (conflictCount == 1)

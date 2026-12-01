@@ -76,8 +76,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An exclusive `Relate`, or a `Retarget`, whose target was released before it applied was dropped whole, so the source kept
   the edges the write would have cleared; it now applies every step but the link to the released target.
 
+- After a playback, the close of a walk or an `EntityBatch`, a unique or ordered index could give a shared key to another
+  entity than the same calls made one by one: a key changed and changed back within one round kept its old place, a key
+  changed in a round took the place of the round's last write to its value rather than of the write that changed it, and
+  a reattach, reparent or rescue applied after a later key write moved the entry back to its own call.
+
 ### Changed
 
+- A unique index orders the entities sharing a key, and an ordered index those with equal keys, by the call that last
+  wrote the key. Detaching, reattaching, a pending destroy and its cancel keep an entity's place, where they used to
+  re-enter it as the newest: a reattached or rescued entity no longer takes a `ReplaceExisting` key written while it was
+  away, and under `KeepExisting` and `Throw` it takes the key back when its own write was earlier, a `Throw` conflict then
+  naming it `Holder`. A key written while the entity is pending destroy counts at the write.
 - Every end of an edge write that waits, and the owner of a row write that waits, records its later structural writes
   until that write applies, so they keep their order. Only one end used to wait.
 - `Unrelate` and `Rows.Remove` answer counting the writes that wait, as the other recorded verbs do, rather than reading

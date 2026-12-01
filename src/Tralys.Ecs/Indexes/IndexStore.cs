@@ -17,8 +17,8 @@ public readonly record struct IndexConflict(
 }
 
 /// <summary>Thrown when a unique index declared with <see cref="ConflictPolicy.Throw"/> sees a second entity take a key, once the world
-/// operation that made the conflict has finished and only if the key is still shared then. The index stays consistent: the earlier holder
-/// keeps the key and the newcomer takes it once the holder leaves it. <see cref="Index"/>, <see cref="Key"/>, <see cref="Holder"/> and
+/// operation that made the conflict has finished and only if the key is still shared then. The index stays consistent: the entity that
+/// wrote the key earlier keeps it and the later one takes it once the holder leaves it. <see cref="Index"/>, <see cref="Key"/>, <see cref="Holder"/> and
 /// <see cref="Incoming"/> describe the first conflict; <see cref="Conflicts"/> lists every one the operation made.</summary>
 public sealed class IndexConflictException : InvalidOperationException
 {
@@ -42,7 +42,7 @@ public sealed class IndexConflictException : InvalidOperationException
     /// <summary>The first conflict's earlier holder, which keeps the key.</summary>
     public Entity Holder => Conflicts[0].Holder;
 
-    /// <summary>The first conflict's newcomer, which takes the key once the holder leaves it.</summary>
+    /// <summary>The first conflict's later writer of the key, which takes it once the holder leaves it.</summary>
     public Entity Incoming => Conflicts[0].Incoming;
 }
 
@@ -75,6 +75,9 @@ internal abstract class IndexStore
 
     public abstract void Refresh(Entity entity, ref byte value, long position);
 
+    // The key was written at the position even if it reads as it did, as a key changed and changed back within one playback round.
+    public abstract void Claim(Entity entity, long position);
+
     public abstract bool KeyChanged(ref byte before, ref byte after);
 
     public abstract void Remove(Entity entity);
@@ -86,14 +89,25 @@ internal abstract class IndexStore
     public virtual bool HasConflicts => false;
 }
 
+// Dormant holds a pending-destroy entity's entry out of every lookup, so a rescue returns it to its place.
+internal enum KeyLane : sbyte
+{
+    Gone = -1,
+    Live,
+    Detached,
+    Dormant,
+}
+
 internal interface IKeyedEntry<TKey>
 {
     TKey Key { get; }
 
-    bool Detached { get; }
+    KeyLane Lane { get; }
+
+    long Claim { get; }
 }
 
-// Every keyed index refreshes alike: an entity out of both lanes leaves, and one whose key or lane changed relinks at its position.
+// An entry sits at the call that last wrote its key: a lane move keeps it there, and a write applied after a later one never lowers it.
 internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
     where TKey : notnull
     where TEntry : struct, IKeyedEntry<TKey>
@@ -114,7 +128,7 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
     public sealed override void Refresh(Entity entity, long position)
     {
         if (reader.TryRead(world, entity, out var key))
-            Refresh(entity, key, position);
+            Refresh(entity, key, position, claims: false);
         else
             Unkey(entity);
     }
@@ -122,7 +136,15 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
     public sealed override void Refresh(Entity entity, ref byte value, long position)
     {
         if (reader.TryReadFrom(world, entity, ref value, out var key))
-            Refresh(entity, key, position);
+            Refresh(entity, key, position, claims: false);
+        else
+            Unkey(entity);
+    }
+
+    public sealed override void Claim(Entity entity, long position)
+    {
+        if (reader.TryRead(world, entity, out var key))
+            Refresh(entity, key, position, claims: true);
         else
             Unkey(entity);
     }
@@ -134,27 +156,39 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
             Drop(id);
     }
 
-    void Refresh(Entity entity, TKey key, long position)
+    void Refresh(Entity entity, TKey key, long position, bool claims)
     {
         var id = Own(entity);
         var lane = world.IndexLane(entity);
-        if (lane < 0)
+        if (lane == KeyLane.Gone)
         {
             if (id >= 0)
                 Drop(id);
             return;
         }
-        var isDetached = lane == 1;
-        if (id >= 0)
+        if (id < 0)
         {
-            ref var entry = ref entries.Items[id];
-            if (entry.Detached == isDetached && Keys.Equals(entry.Key, key))
-                return;
-            Unlink(id);
+            Link(entries.Add(entity), key, lane, ClaimAt(position));
+            return;
         }
-        else
-            id = entries.Add(entity);
-        Link(id, key, isDetached, position != 0 ? position : world.IndexTick());
+        ref readonly var entry = ref entries.Items[id];
+        var rekeyed = !Keys.Equals(entry.Key, key);
+        var claim = claims || rekeyed ? Math.Max(entry.Claim, ClaimAt(position)) : entry.Claim;
+        if (!rekeyed && entry.Lane == lane && claim == entry.Claim)
+            return;
+        Unlink(id);
+        Link(id, key, lane, claim);
+    }
+
+    long ClaimAt(long position) => position != 0 ? position : world.IndexTick();
+
+    // Entries sharing a claim come from one call, so the entity index orders them alike on every path.
+    protected bool Precedes(int a, int b)
+    {
+        ref readonly var x = ref entries.Items[a];
+        ref readonly var y = ref entries.Items[b];
+        return x.Claim < y.Claim
+            || (x.Claim == y.Claim && entries.Owners[a].Index < entries.Owners[b].Index);
     }
 
     public sealed override bool KeyChanged(ref byte before, ref byte after) =>
@@ -184,7 +218,7 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
         entries.Free(id);
     }
 
-    protected abstract void Link(int id, TKey key, bool detached, long position);
+    protected abstract void Link(int id, TKey key, KeyLane lane, long claim);
 
     protected abstract void Unlink(int id);
 }

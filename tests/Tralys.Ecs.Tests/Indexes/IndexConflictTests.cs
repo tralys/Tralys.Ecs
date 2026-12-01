@@ -34,8 +34,8 @@ public sealed partial class IndexConflictTests
         }
         world.LotByCode().TryGet(7, out var restored);
 
-        await Assert.That(conflict?.Holder).IsEqualTo(respawned);
-        await Assert.That(conflict?.Incoming).IsEqualTo(parent);
+        await Assert.That(conflict?.Holder).IsEqualTo(parent);
+        await Assert.That(conflict?.Incoming).IsEqualTo(respawned);
         await Assert.That(restored).IsEqualTo(child);
     }
 

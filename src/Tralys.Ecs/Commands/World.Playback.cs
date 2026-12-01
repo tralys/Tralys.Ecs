@@ -44,6 +44,10 @@ public sealed partial class World
     int foldCount;
     TypeState[] states = new TypeState[64];
     int stateCount;
+
+    // Per index slot of a folded state, the last record whose value moved that slot's key.
+    int[] claimedBy = new int[16];
+    int claimCount;
     Emission[] emissions = new Emission[64];
     int emissionCount;
     ulong[]? targetWords;
@@ -93,8 +97,6 @@ public sealed partial class World
         public sbyte Partition;
         public int PartitionEmission;
 
-        // The last record that moved the entity into or out of an index lane: its create or partition change.
-        public int LaneRecord;
         public int FirstState;
         public int Source;
         public int Target;
@@ -134,6 +136,7 @@ public sealed partial class World
         public int ChangedBy;
         public int Sequence;
         public int Next;
+        public int Claims;
     }
 
     enum EmissionKind : byte
@@ -415,18 +418,17 @@ public sealed partial class World
         Apply(records);
         FreeSuperseded();
         Emit(records);
-        CascadePartitions(records);
+        CascadePartitions();
     }
 
     readonly List<int> partitionCascades = [];
 
     // A moved entity's descendants follow it after the round's own entries, as a cascade's consequences.
-    void CascadePartitions(Span<CommandRecord> records)
+    void CascadePartitions()
     {
         foreach (var e in partitionCascades)
         {
             ref readonly var emission = ref emissions[e];
-            using var at = ApplyingAt(IndexPositionOf(records, folds[emission.Fold].LaneRecord));
             foreach (var child in hierarchy.ChildrenOf(folds[emission.Fold].Entity))
                 RefreshPartitions(child, emission.Reason);
         }
@@ -660,6 +662,7 @@ public sealed partial class World
             Array.Resize(ref foldOf, Math.Max(allocator.Capacity, foldOf.Length * 2));
         foldCount = 0;
         stateCount = 0;
+        claimCount = 0;
         emissionCount = 0;
         supersededCount = 0;
         for (var r = 0; r < records.Length; r++)
@@ -687,7 +690,6 @@ public sealed partial class World
             {
                 case CommandKind.Create:
                     fold.Created = true;
-                    fold.LaneRecord = r;
                     AddEmission(EmissionKind.Created, f, -1, default, r);
                     if (partitionsUsed)
                         fold.PartitionEmission = AddEmission(
@@ -714,7 +716,6 @@ public sealed partial class World
                 {
                     var detach = record.Kind == CommandKind.Detach;
                     fold.Partition = (sbyte)(detach ? 1 : 0);
-                    fold.LaneRecord = r;
                     if (fold.PartitionEmission >= 0)
                         emissions[fold.PartitionEmission].Dead = true;
                     fold.PartitionEmission = AddEmission(
@@ -731,6 +732,7 @@ public sealed partial class World
                     ref var state = ref State(f, record.Type, r);
                     var changes =
                         !state.Present || !state.Enable || Differs(fold.Entity, state, record);
+                    ClaimKeys(fold.Entity, state, record, r);
                     var tracked = !record.Untracked;
                     if (!state.Present)
                     {
@@ -810,7 +812,10 @@ public sealed partial class World
                         break;
                     state.FlipTracked |= !record.Untracked;
                     if (enable)
+                    {
                         state.AddTracked |= !record.Untracked;
+                        ClaimAllKeys(state, r);
+                    }
                     ComponentChange.Transition(record.Kind, ref state.Present, ref state.Enable);
                     state.ChangedBy = r;
                     break;
@@ -846,7 +851,6 @@ public sealed partial class World
             Entity = entity,
             Partition = -1,
             PartitionEmission = -1,
-            LaneRecord = -1,
             FirstState = -1,
             Source = slot.Archetype?.Id ?? -1,
             Target = -1,
@@ -899,6 +903,7 @@ public sealed partial class World
             RemovedBy = -1,
             ChangedBy = -1,
             Next = fold.FirstState,
+            Claims = ReserveClaims(type),
         };
         ref var created = ref states[stateCount];
         emissions[created.Emission].State = stateCount;
@@ -912,6 +917,63 @@ public sealed partial class World
         }
         fold.FirstState = stateCount;
         return ref states[stateCount++];
+    }
+
+    int ReserveClaims(int type)
+    {
+        var first = layout.IndexBase[type];
+        if (first < 0)
+            return -1;
+        var slots = 0;
+        while (
+            first + slots < layout.IndexSlotType.Length
+            && layout.IndexSlotType[first + slots] == type
+        )
+            slots++;
+        if (claimCount + slots > claimedBy.Length)
+            Array.Resize(ref claimedBy, Math.Max(claimCount + slots, claimedBy.Length * 2));
+        claimedBy.AsSpan(claimCount, slots).Fill(-1);
+        claimCount += slots;
+        return claimCount - slots;
+    }
+
+    void ClaimKeys(Entity entity, in TypeState state, in CommandRecord record, int r)
+    {
+        if (state.Claims < 0)
+            return;
+        var first = layout.IndexBase[state.Type];
+        ref var current = ref state.Present && state.Enable
+            ? ref FoldedValue(entity, state)
+            : ref Unsafe.NullRef<byte>();
+        ref var incoming = ref record.Payload >= 0
+            ? ref buffersById[record.Buffer].Payload(record.Type).RowRef(record.Payload)
+            : ref Unsafe.NullRef<byte>();
+        for (
+            var slot = first;
+            slot < layout.IndexSlotType.Length && layout.IndexSlotType[slot] == state.Type;
+            slot++
+        )
+        {
+            if (
+                Unsafe.IsNullRef(ref current)
+                || Unsafe.IsNullRef(ref incoming)
+                || KeyMoved(slot, ref current, ref incoming)
+            )
+                claimedBy[state.Claims + slot - first] = r;
+        }
+    }
+
+    void ClaimAllKeys(in TypeState state, int r)
+    {
+        if (state.Claims < 0)
+            return;
+        var first = layout.IndexBase[state.Type];
+        for (
+            var slot = first;
+            slot < layout.IndexSlotType.Length && layout.IndexSlotType[slot] == state.Type;
+            slot++
+        )
+            claimedBy[state.Claims + slot - first] = r;
     }
 
     unsafe bool Differs(Entity entity, in TypeState state, in CommandRecord record)
@@ -1282,40 +1344,42 @@ public sealed partial class World
         }
         if (!hasIndexes)
             return;
-        // Folds are in record order and the loop above is not; the order picks which entity a shared unique key goes to.
-        var edits = 0;
         for (var f = 0; f < foldCount; f++)
         {
             if (!folds[f].CreateCancelled)
-                edits = AddFoldIndexEdits(records, in folds[f], edits);
+                JoinFoldIndexes(records, in folds[f]);
         }
-        JoinIndexEdits(indexEdits.AsSpan(0, edits));
     }
 
     // Joined once the slot is no longer pending, so the index reads stored values rather than the overlay.
-    int AddFoldIndexEdits(Span<CommandRecord> records, in EntityFold fold, int count)
+    void JoinFoldIndexes(Span<CommandRecord> records, in EntityFold fold)
     {
-        var moved =
-            fold.Created
-            || fold.Destroy
-            || (fold.PartitionEmission >= 0 && !emissions[fold.PartitionEmission].Dead);
-        var lane = moved ? fold.LaneRecord : -1;
         for (var s = fold.FirstState; s >= 0; s = states[s].Next)
         {
-            if (layout.IndexBase[states[s].Type] >= 0)
-                count = AddIndexEdit(
-                    count,
-                    fold.Entity,
-                    states[s].Type,
-                    Math.Max(
-                        IndexPositionOf(records, states[s].ChangedBy),
-                        IndexPositionOf(records, lane)
-                    )
-                );
+            ref readonly var state = ref states[s];
+            if (state.Claims < 0)
+                continue;
+            var first = layout.IndexBase[state.Type];
+            for (
+                var slot = first;
+                slot < layout.IndexSlotType.Length && layout.IndexSlotType[slot] == state.Type;
+                slot++
+            )
+            {
+                var by = claimedBy[state.Claims + slot - first];
+                if (by >= 0)
+                    ClaimIndex(fold.Entity, slot, records[by].Position);
+                else
+                    RefreshIndex(fold.Entity, slot);
+            }
         }
-        if (moved || fold.Partition >= 0)
-            count = AddIndexEdit(count, fold.Entity, -1, IndexPositionOf(records, lane));
-        return count;
+        if (
+            fold.Created
+            || fold.Destroy
+            || fold.Partition >= 0
+            || (fold.PartitionEmission >= 0 && !emissions[fold.PartitionEmission].Dead)
+        )
+            RefreshAllIndexes(fold.Entity);
     }
 
     Archetype TargetOf(ref EntityFold fold)

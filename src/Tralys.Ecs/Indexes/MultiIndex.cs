@@ -34,12 +34,15 @@ internal sealed class MultiStore<TKey> : KeyedIndexStore<TKey, MultiStore<TKey>.
     internal struct Entry : IKeyedEntry<TKey>
     {
         public TKey Key;
-        public bool Detached;
+        public KeyLane Lane;
+        public long Claim;
         public int Position;
 
         readonly TKey IKeyedEntry<TKey>.Key => Key;
 
-        readonly bool IKeyedEntry<TKey>.Detached => Detached;
+        readonly KeyLane IKeyedEntry<TKey>.Lane => Lane;
+
+        readonly long IKeyedEntry<TKey>.Claim => Claim;
     }
 
     // Both lanes live as long as the key does, so a list over both sees a holder joining either.
@@ -77,11 +80,15 @@ internal sealed class MultiStore<TKey> : KeyedIndexStore<TKey, MultiStore<TKey>.
         entries.Clear();
     }
 
-    protected override void Link(int id, TKey key, bool detached, long position)
+    protected override void Link(int id, TKey key, KeyLane lane, long claim)
     {
         ref var entry = ref entries.Items[id];
         entry.Key = key;
-        entry.Detached = detached;
+        entry.Lane = lane;
+        entry.Claim = claim;
+        entry.Position = -1;
+        if (lane == KeyLane.Dormant)
+            return;
         ref var held = ref CollectionsMarshal.GetValueRefOrAddDefault(
             lanes,
             entry.Key,
@@ -89,7 +96,7 @@ internal sealed class MultiStore<TKey> : KeyedIndexStore<TKey, MultiStore<TKey>.
         );
         if (!exists)
             held = new Lanes { Live = lists.New(), Detached = lists.New() };
-        var list = entry.Detached ? held.Detached : held.Live;
+        var list = entry.Lane == KeyLane.Detached ? held.Detached : held.Live;
         entry.Position = lists.Count(list);
         lists.Add(list, entries.Owners[id]);
     }
@@ -97,8 +104,10 @@ internal sealed class MultiStore<TKey> : KeyedIndexStore<TKey, MultiStore<TKey>.
     protected override void Unlink(int id)
     {
         ref readonly var entry = ref entries.Items[id];
+        if (entry.Lane == KeyLane.Dormant)
+            return;
         var held = lanes[entry.Key];
-        var list = entry.Detached ? held.Detached : held.Live;
+        var list = entry.Lane == KeyLane.Detached ? held.Detached : held.Live;
         var last = lists.Count(list) - 1;
         if (entry.Position != last)
         {

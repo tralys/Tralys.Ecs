@@ -380,6 +380,7 @@ public sealed partial class DifferentialModelTests
         int Type { get; }
         string Key { get; }
         string? Value(World world, Entity entity);
+        (string Value, bool Enabled)? Stored(World world, Entity entity);
         void Changed(ChangeSample sample, Action<Entity, bool> note);
     }
 
@@ -392,6 +393,11 @@ public sealed partial class DifferentialModelTests
 
         public string? Value(World world, Entity entity) =>
             world.TryGet<T>(entity, out var stored) ? value(stored).ToString() : null;
+
+        public (string Value, bool Enabled)? Stored(World world, Entity entity) =>
+            world.TryGetStored<T>(entity, out var stored)
+                ? (value(stored).ToString() ?? "", world.Has<T>(entity))
+                : null;
 
         public void Changed(ChangeSample sample, Action<Entity, bool> note)
         {
@@ -813,7 +819,7 @@ public sealed partial class DifferentialModelTests
     sealed record Outcome(
         string Fingerprint,
         string Stamps,
-        HashSet<string> Changed,
+        HashSet<string> Owed,
         string? Results,
         CaptureImage Capture,
         Dictionary<int, List<bool>> Partitions,
@@ -845,13 +851,65 @@ public sealed partial class DifferentialModelTests
     sealed class Watch(World world, List<Entity> handles, LogTail tail)
     {
         public readonly LogTail Tail = tail;
-        public readonly Dictionary<string, string> Start = Values(world, handles);
+        public readonly Dictionary<string, (string Value, bool Enabled)> Start = Stored(
+            world,
+            handles
+        );
         public readonly CursorId Cursor = world.Changes.Register("oracle");
+        readonly HashSet<string> written = [];
+        readonly HashSet<string> flipped = [];
+        Dictionary<string, (string Value, bool Enabled)>? settled;
+
+        public bool Attempt(IWriter writer, in Step step, List<Entity> handles)
+        {
+            var before = Stored(writer.World, handles);
+            var policed = DifferentialModelTests.Attempt(writer, step, handles);
+            var after = settled = Stored(writer.World, handles);
+            foreach (var key in before.Keys.Where(key => !after.ContainsKey(key)))
+            {
+                written.Remove(key);
+                flipped.Remove(key);
+            }
+            if (step.Untracked)
+                return policed;
+            foreach (var (key, now) in after)
+            {
+                var had = before.TryGetValue(key, out var was);
+                if (!had || was.Value != now.Value)
+                    written.Add(key);
+                if (had && was.Enabled != now.Enabled)
+                    flipped.Add(key);
+            }
+            return policed;
+        }
+
+        // A net change over the steps that a tracked step of its kind made, and that nothing after the steps rewrote.
+        public HashSet<string> Owed(World world, List<Entity> visible)
+        {
+            var owed = new HashSet<string>();
+            if (settled is null)
+                return owed;
+            foreach (var (key, end) in Stored(world, visible))
+            {
+                if (!end.Enabled || !settled.TryGetValue(key, out var after) || after != end)
+                    continue;
+                var had = Start.TryGetValue(key, out var start);
+                if (
+                    (written.Contains(key) && (!had || start.Value != end.Value))
+                    || (flipped.Contains(key) && had && !start.Enabled)
+                )
+                    owed.Add(key);
+            }
+            return owed;
+        }
     }
 
-    static Dictionary<string, string> Values(World world, List<Entity> handles)
+    static Dictionary<string, (string Value, bool Enabled)> Stored(
+        World world,
+        List<Entity> handles
+    )
     {
-        var values = new Dictionary<string, string>();
+        var values = new Dictionary<string, (string, bool)>();
         for (var i = 0; i < handles.Count; i++)
         {
             var entity = handles[i];
@@ -859,7 +917,7 @@ public sealed partial class DifferentialModelTests
                 continue;
             foreach (var component in ComponentCases)
             {
-                if (component.Value(world, entity) is { } value)
+                if (component.Stored(world, entity) is { } value)
                     values[component.Key + i] = value;
             }
         }
@@ -897,14 +955,10 @@ public sealed partial class DifferentialModelTests
         }
         var alive = handles.Where(e => world.StateOf(e) == LifecycleState.Alive).ToArray();
         var visible = handles.Select(e => alive.Contains(e) && !world.IsDetached(e) ? e : default);
-        var changed = Values(world, [.. visible])
-            .Where(end => watch.Start.GetValueOrDefault(end.Key) != end.Value)
-            .Select(end => end.Key)
-            .ToHashSet();
         return new Outcome(
             Fingerprint(world, handles, ids, ordered: true),
             Stamps(world, watch.Cursor, ids),
-            changed,
+            watch.Owed(world, [.. visible]),
             writer?.Results is { } results ? new string([.. results]) : null,
             world.Capture(alive),
             partitions,
@@ -1053,23 +1107,31 @@ public sealed partial class DifferentialModelTests
         return text.ToString();
     }
 
-    static Outcome Immediate(int seed, Random random, out Step[] steps, out List<Entity> created)
+    static Outcome Immediate(
+        int seed,
+        Random random,
+        out Step[] steps,
+        out List<Entity> created,
+        Step[]? pinned = null
+    )
     {
         using var world = TestWorlds.Logged();
         var (handles, _) = Setup(world, seed);
         var watch = new Watch(world, handles, new LogTail(world));
         bool[] start = [.. handles.Select(world.IsDetached)];
         var writer = new WorldWriter(world);
-        var script = new List<Step>();
+        var drawn = new List<Step>();
         var policed = false;
         var later = new Random(seed * 19);
-        for (var i = 0; i < Length; i++)
+        for (var i = 0; i < (pinned?.Length ?? Length); i++)
         {
-            var step = Next(random, later, world, handles, script.Count > 0 ? script[^1] : null);
-            script.Add(step);
-            policed |= Attempt(writer, step, handles);
+            var step =
+                pinned?[i]
+                ?? Next(random, later, world, handles, drawn.Count > 0 ? drawn[^1] : null);
+            drawn.Add(step);
+            policed |= watch.Attempt(writer, step, handles);
         }
-        steps = [.. script];
+        steps = [.. drawn];
         created = handles;
         return Finish(world, handles, watch, start, writer, () => policed);
     }
@@ -1085,7 +1147,7 @@ public sealed partial class DifferentialModelTests
         var writer = new WorldWriter(world);
         var policed = false;
         for (var i = 0; i < count; i++)
-            policed |= Attempt(writer, steps[i], handles);
+            policed |= watch.Attempt(writer, steps[i], handles);
         return Finish(world, handles, watch, start, writer, () => policed);
     }
 
@@ -1373,7 +1435,7 @@ public sealed partial class DifferentialModelTests
             });
         else
             foreach (var step in steps)
-                policed.Set |= Attempt(writer, step, handles);
+                policed.Set |= watch.Attempt(writer, step, handles);
         return Finish(world, handles, watch, start, writer, () => policed.Set || refused);
     }
 
@@ -1382,7 +1444,7 @@ public sealed partial class DifferentialModelTests
         step.Op is Op.SetParent or Op.ClearParent or Op.CancelDestroy;
 
     // A playback stamps each component's net change over its batch, so it may stamp less than the writes one by one did, and mark an add
-    // they saw as a change, but never stamp what they left alone, nor miss a net change they stamped.
+    // they saw as a change, but never stamp what they left alone, nor miss a net change a tracked write of its kind made.
     static string? Unstamped(Outcome expected, Outcome actual)
     {
         static HashSet<string> Keys(string stamps) =>
@@ -1395,7 +1457,7 @@ public sealed partial class DifferentialModelTests
         var reference = Keys(expected.Stamps);
         if (stamped.Except(reference).FirstOrDefault() is { } extra)
             return $"{extra} is stamped";
-        if (reference.Where(actual.Changed.Contains).Except(stamped).FirstOrDefault() is { } missed)
+        if (expected.Owed.Except(stamped).FirstOrDefault() is { } missed)
             return $"{missed} is not stamped";
         return null;
     }
@@ -1436,6 +1498,47 @@ public sealed partial class DifferentialModelTests
     {
         JudgedAsBatch,
         ReadsAhead,
+        CreatedAndDestroyed,
+    }
+
+    // Shortest sequences that once broke a path, which the draw reaches only far past Sequences; a negative run is one of these.
+    static readonly (int Seed, Step[] Steps)[] Pinned =
+    [
+        (8987, [new(Op.ReplaceBadge, 2, 5, 0, 4, 2, false), new(Op.SetBadge, 2, 0, 0, 3, 1, true)]),
+        (
+            27704,
+            [
+                new(Op.SetHealth, 0, 3, 5, 5, 2, false),
+                new(Op.RemoveHealth, 0, 2, 1, 6, 1, true),
+                new(Op.SetHealth, 0, 2, 1, 2, 2, true),
+            ]
+        ),
+        (
+            3181,
+            [
+                new(Op.Create, 4, 2, 2, 8, 3, false),
+                new(Op.SetClock, 6, 0, 2, 1, 2, true),
+                new(Op.Destroy, 6, 1, 0, 0, 3, false),
+            ]
+        ),
+    ];
+
+    // A round that creates and destroys an entity frees a singleton it claimed at once; the calls one by one hold it until finalisation.
+    static bool ClaimsThenReleases(Step[] steps)
+    {
+        var created = new HashSet<int>();
+        var claimed = new HashSet<int>();
+        var handles = Seeded;
+        foreach (var step in steps)
+        {
+            if (step.Op == Op.Create)
+                created.Add(handles++);
+            else if (Claims(step) && created.Contains(step.A))
+                claimed.Add(step.A);
+            else if (step.Op == Op.Destroy && claimed.Contains(step.A))
+                return true;
+        }
+        return false;
     }
 
     static readonly HashSet<Tolerance> excused = [];
@@ -1558,13 +1661,19 @@ public sealed partial class DifferentialModelTests
         var kinds = new HashSet<CommandKind>();
         var drawn = new HashSet<Op>();
         var mismatches = new List<string>();
-        for (var run = 0; run < Sequences && mismatches.Count < 3; run++)
+        for (var run = -Pinned.Length; run < Sequences && mismatches.Count < 3; run++)
         {
-            var seed = 1000 + run;
+            var seed = run < 0 ? Pinned[run + Pinned.Length].Seed : 1000 + run;
             Step[] steps = [];
             try
             {
-                var expected = Immediate(seed, new Random(seed * 7), out steps, out var real);
+                var expected = Immediate(
+                    seed,
+                    new Random(seed * 7),
+                    out steps,
+                    out var real,
+                    run < 0 ? Pinned[run + Pinned.Length].Steps : null
+                );
                 drawn.UnionWith(steps.Select(step => step.Op));
                 if (expected.Replay is { } replay)
                     mismatches.Add($"run {run}: a second immediate playback threw {replay}");
@@ -1674,6 +1783,15 @@ public sealed partial class DifferentialModelTests
                     else if (equal && path == "Commands" && ReadsAhead(steps))
                     {
                         Excused(Tolerance.ReadsAhead);
+                        comparable = false;
+                    }
+                    else if (
+                        equal
+                        && path == "Walk after parallel commands"
+                        && ClaimsThenReleases(steps)
+                    )
+                    {
+                        Excused(Tolerance.CreatedAndDestroyed);
                         comparable = false;
                     }
                     if (Compare(path, comparable, strict, nets, before, after) is { } mismatch)

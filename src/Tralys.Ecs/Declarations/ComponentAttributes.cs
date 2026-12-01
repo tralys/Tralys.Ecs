@@ -119,8 +119,8 @@ public enum IndexKind
 }
 
 /// <summary>Which entity a unique index returns for a key two entities share. The other stays recorded, and takes the key when the
-/// holder leaves it. Earlier and later follow the writes: a write recorded for later counts at its call, a parallel command at the
-/// playback that applies it.</summary>
+/// holder leaves it. Earlier and later follow the writes of the key: a write recorded for later counts at its call, a parallel command at
+/// the playback that applies it, and detaching, reattaching, a pending destroy or its cancel never change an entity's place.</summary>
 public enum ConflictPolicy
 {
     /// <summary>The earlier holder keeps the key, and <see cref="IndexConflictException"/> is thrown once the world operation that made
@@ -130,7 +130,7 @@ public enum ConflictPolicy
     /// <summary>The earlier holder keeps the key, and nothing throws.</summary>
     KeepExisting,
 
-    /// <summary>The entity that took the key last holds it, and nothing throws.</summary>
+    /// <summary>The entity that wrote the key last holds it, and nothing throws.</summary>
     ReplaceExisting,
 }
 

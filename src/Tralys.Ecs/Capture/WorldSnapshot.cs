@@ -17,7 +17,7 @@ public sealed class WorldSnapshot
         SparseTagStorage?[] sparseTags,
         RelationStore?[] relations,
         RowStore?[] rows,
-        IndexStore?[] indexes,
+        IndexStore[] indexes,
         HierarchyStore hierarchy,
         object?[] arenas,
         Entity[] singletonHolders,
@@ -62,7 +62,7 @@ public sealed class WorldSnapshot
     internal SparseTagStorage?[] SparseTags { get; }
     internal RelationStore?[] Relations { get; }
     internal RowStore?[] Rows { get; }
-    internal IndexStore?[] Indexes { get; }
+    internal IndexStore[] Indexes { get; }
     internal HierarchyStore Hierarchy { get; }
     internal object?[] Arenas { get; }
     internal Entity[] SingletonHolders { get; }
@@ -145,7 +145,7 @@ public sealed partial class World
             sparseTags: [.. sparseTags.Select(s => s?.Clone())],
             relations: [.. relations.Select(s => s?.Clone())],
             rows: [.. rowStores.Select(s => s?.Clone())],
-            indexes: [.. indexStores.Select(s => s?.Clone())],
+            indexes: [.. indexStores.Select(s => s.Clone())],
             hierarchy: hierarchy.Clone(),
             arenas: arenaStates,
             singletonHolders: [.. singletonHolders],
@@ -244,17 +244,9 @@ public sealed partial class World
         contested.Clear();
         for (var i = 0; i < indexStores.Length; i++)
         {
-            if (baseline.Indexes[i] is not { } saved)
-            {
-                indexStores[i]?.Clear();
-                indexStores[i] = null;
-            }
-            else if (indexStores[i] is { } live)
-                live.Load(saved);
-            else
-                indexStores[i] = saved.Clone();
-            if (indexStores[i] is { HasConflicts: true } store)
-                contested.Add(store);
+            indexStores[i].Load(baseline.Indexes[i]);
+            if (indexStores[i].HasConflicts)
+                contested.Add(indexStores[i]);
         }
         hierarchy.Load(baseline.Hierarchy);
         for (var i = 0; i < arenas.Length; i++)

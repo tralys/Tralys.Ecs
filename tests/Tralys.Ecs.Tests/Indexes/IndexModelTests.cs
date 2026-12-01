@@ -95,7 +95,7 @@ public sealed partial class IndexModelTests
                 if (seen.Add(entity))
                     known.Add(entity);
             }
-            if (model.Check(known) is { } problem)
+            if (model.Check(known, step) is { } problem)
                 failure = $"step {step}, {op}: {problem}";
         }
 
@@ -192,16 +192,14 @@ public sealed partial class IndexModelTests
         }
     }
 
+    // A unique index orders holders by the step that last changed their key; lane moves and pending destroy keep that place.
     sealed class Model(World world)
     {
-        readonly Dictionary<Entity, (int, int)> codes = [];
-        readonly Dictionary<Entity, ((Entity, int), int)> parented = [];
-        readonly Dictionary<Entity, (int, int)> sparseCodes = [];
-        readonly Dictionary<(int, int), Entity> codeHolders = [];
-        readonly Dictionary<((Entity, int), int), Entity> parentedHolders = [];
-        readonly Dictionary<(int, int), Entity> sparseHolders = [];
+        readonly Dictionary<Entity, (int Key, int Step)> codes = [];
+        readonly Dictionary<Entity, ((Entity, int) Key, int Step)> parented = [];
+        readonly Dictionary<Entity, (int Key, int Step)> sparseCodes = [];
 
-        public string? Check(List<Entity> known)
+        public string? Check(List<Entity> known, int step)
         {
             var lots = new List<(Entity Entity, Lot Lot, int Lane)>();
             var nowCodes = new Dictionary<Entity, (int, int)>();
@@ -209,12 +207,13 @@ public sealed partial class IndexModelTests
             var nowSparse = new Dictionary<Entity, (int, int)>();
             foreach (var entity in known)
             {
-                var lane = Lane(entity);
-                if (lane < 0)
+                if (world.StateOf(entity) == LifecycleState.Dead)
                     continue;
+                var lane = Lane(entity);
                 if (world.TryGet<Lot>(entity, out var lot))
                 {
-                    lots.Add((entity, lot, lane));
+                    if (lane >= 0)
+                        lots.Add((entity, lot, lane));
                     nowCodes[entity] = (lot.Code, lane);
                     nowParented[entity] = ((world.Parent(entity), lot.Code), lane);
                 }
@@ -223,9 +222,9 @@ public sealed partial class IndexModelTests
             }
             return Unique(
                     "Lot.ByCode",
+                    step,
                     nowCodes,
                     codes,
-                    codeHolders,
                     false,
                     (key, detached) =>
                     {
@@ -239,9 +238,9 @@ public sealed partial class IndexModelTests
                 )
                 ?? Unique(
                     "Lot.ByCodeUnderParent",
+                    step,
                     nowParented,
                     parented,
-                    parentedHolders,
                     true,
                     (key, detached) =>
                     {
@@ -255,9 +254,9 @@ public sealed partial class IndexModelTests
                 )
                 ?? Unique(
                     "SparseLot.ByCode",
+                    step,
                     nowSparse,
                     sparseCodes,
-                    sparseHolders,
                     false,
                     (key, detached) =>
                     {
@@ -275,35 +274,35 @@ public sealed partial class IndexModelTests
 
         int Lane(Entity entity)
         {
-            if (world.StateOf(entity) is LifecycleState.Dead or LifecycleState.PendingDestroy)
+            if (world.StateOf(entity) == LifecycleState.PendingDestroy)
                 return -1;
             return world.IsDetached(entity) ? 1 : 0;
         }
 
         static string? Unique<TKey>(
             string name,
+            int step,
             Dictionary<Entity, (TKey Key, int Lane)> now,
-            Dictionary<Entity, (TKey Key, int Lane)> before,
-            Dictionary<(TKey, int), Entity> holders,
+            Dictionary<Entity, (TKey Key, int Step)> claims,
             bool latestWins,
             Func<TKey, bool, (bool Hit, Entity Holder)> lookup
         )
             where TKey : notnull
         {
+            foreach (var entity in claims.Keys.Where(e => !now.ContainsKey(e)).ToList())
+                claims.Remove(entity);
             var groups = new Dictionary<(TKey, int), List<Entity>>();
             foreach (var (entity, at) in now)
             {
-                if (!groups.TryGetValue(at, out var members))
-                    groups[at] = members = [];
+                if (!claims.TryGetValue(entity, out var claim) || !claim.Key.Equals(at.Key))
+                    claims[entity] = (at.Key, step);
+                if (at.Lane < 0)
+                    continue;
+                if (!groups.TryGetValue((at.Key, at.Lane), out var members))
+                    groups[(at.Key, at.Lane)] = members = [];
                 members.Add(entity);
             }
-            var keys = new HashSet<TKey>();
-            foreach (var (_, at) in now)
-                keys.Add(at.Key);
-            foreach (var (_, at) in before)
-                keys.Add(at.Key);
-            var elected = new Dictionary<(TKey, int), Entity>();
-            foreach (var key in keys)
+            foreach (var key in claims.Values.Select(c => c.Key).Distinct())
             {
                 for (var lane = 0; lane < 2; lane++)
                 {
@@ -319,33 +318,12 @@ public sealed partial class IndexModelTests
                     }
                     if (!hit || !members.Contains(holder))
                         return $"{name} returns {(hit ? holder : "nothing")} for {key}, held by {string.Join(", ", members)}";
-                    var arrived = members
-                        .Where(e => !before.TryGetValue(e, out var was) || !was.Equals((key, lane)))
-                        .ToList();
-                    var stayed = members.Except(arrived).ToList();
-                    holders.TryGetValue((key, lane), out var previous);
-                    var allowed = latestWins
-                        ? arrived.Count > 0
-                            ? arrived
-                            : stayed.Contains(previous)
-                                ? [previous]
-                                : members
-                        : stayed.Contains(previous)
-                            ? [previous]
-                            : stayed.Count > 0
-                                ? stayed
-                                : arrived;
-                    if (!allowed.Contains(holder))
-                        return $"{name} gives {key} to {holder}; the policy allows {string.Join(", ", allowed)}";
-                    elected[(key, lane)] = holder;
+                    var steps = members.Select(e => claims[e].Step).ToList();
+                    var winning = latestWins ? steps.Max() : steps.Min();
+                    if (claims[holder].Step != winning)
+                        return $"{name} gives {key} to {holder}, which claimed it at step {claims[holder].Step}; the policy wants a claim from step {winning}";
                 }
             }
-            before.Clear();
-            foreach (var (entity, at) in now)
-                before[entity] = at;
-            holders.Clear();
-            foreach (var (at, holder) in elected)
-                holders[at] = holder;
             return null;
         }
 
