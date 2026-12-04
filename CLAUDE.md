@@ -11,7 +11,7 @@ A source-generated C# ECS (.NET 11, NativeAOT, no reflection in the core). Packa
 
 ## Release
 
-- Give `CHANGELOG.md` a `## [version]` section, move every `PublicAPI.Unshipped.txt` entry into `PublicAPI.Shipped.txt` and the generator's `AnalyzerReleases.Unshipped.md` rules into a `## Release <version>` section of `AnalyzerReleases.Shipped.md`, then push `v<version>` from `master`. `release.yml` runs CI with that version, publishes to nuget.org and cuts the GitHub Release from the section; a `-` in the tag makes a prerelease.
+- Give `CHANGELOG.md` a `## [version]` section, move every `PublicAPI.Unshipped.txt` entry into `PublicAPI.Shipped.txt` and the generator's `AnalyzerReleases.Unshipped.md` rules into a `## Release <version>` section of `AnalyzerReleases.Shipped.md`, then push `v<version>` from `master` and move `VersionPrefix` in `Directory.Build.props` on to the next version, the one a CI build or a local pack stamps. `release.yml` runs CI with that version, publishes to nuget.org and cuts the GitHub Release from the section; a `-` in the tag makes a prerelease.
 
 ## Rules the build enforces
 
