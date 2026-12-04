@@ -8,7 +8,7 @@ namespace Tralys.Ecs;
 internal static class CaptureFormat
 {
     const uint Magic = 0x49434C54;
-    const ushort Version = 2;
+    const ushort Version = 3;
 
     public static void Write(CaptureImage image, Stream stream)
     {
@@ -159,6 +159,15 @@ internal static class CaptureFormat
         Mix((ulong)descriptor.Size);
         Mix((ulong)descriptor.SchemaVersion);
         Mix(descriptor.LayoutHash);
+        foreach (var field in descriptor.Fields)
+        {
+            Mix((ulong)field.Offset);
+            Mix((ulong)field.Size);
+        }
+        foreach (var offset in descriptor.EntityRefOffsets)
+            Mix((ulong)offset);
+        foreach (var offset in descriptor.BufferHandleOffsets)
+            Mix((ulong)offset);
         return hash;
     }
 

@@ -12,6 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An `EntityBatch` whose changes wait for the next playback is open until disposed, as one that applies at its dispose is:
   `Playback`, capture and the other settled-only calls throw inside it, and a walk opened in it leaves its records for the
   next playback.
+- A type's capture shape covers the offset and size of each field and the offset of every entity and buffer handle it
+  holds, as measured at run time, so reading refuses bytes laid out at other offsets with the same field types and order.
+  Capture images are format version 3; images written by 0.3.0 are refused.
 
 ## [0.3.0] - 2026-12-01
 

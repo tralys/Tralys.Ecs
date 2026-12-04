@@ -249,6 +249,27 @@ public sealed class ImageBytesTests
     }
 
     [Test]
+    public async Task A_field_moved_to_another_offset_changes_the_shape()
+    {
+        static ulong ShapeWithYAt(int offset) =>
+            CaptureFormat.Shape(
+                ComponentDescriptor.Create<Position>(
+                    new Generated.ComponentInfo
+                    {
+                        Name = "Moved",
+                        Fields =
+                        [
+                            new("X", 0, sizeof(float), "float", default, []),
+                            new("Y", offset, sizeof(float), "float", default, []),
+                        ],
+                    }
+                )
+            );
+
+        await Assert.That(ShapeWithYAt(8)).IsNotEqualTo(ShapeWithYAt(4));
+    }
+
+    [Test]
     public async Task An_image_holding_a_managed_component_has_no_byte_form()
     {
         using var world = TestWorlds.Create();
