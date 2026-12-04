@@ -84,7 +84,7 @@ sealed record InstanceModel(
     EquatableArray<Problem> Problems
 );
 
-sealed record BundleMember(string Field, string Type, bool IsTag);
+sealed record BundleMember(string Argument, string Type, bool IsTag);
 
 sealed record BundleModel(
     string Namespace,

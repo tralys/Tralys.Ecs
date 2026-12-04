@@ -79,6 +79,21 @@ public sealed class EntityBatchTests
     }
 
     [Test]
+    public async Task A_batch_whose_entity_a_waiting_reparent_joins_leaves_it_settled_after_playback()
+    {
+        using var world = TestWorlds.Create();
+        var parent = world.Create();
+        var child = world.Create();
+
+        using (world.Batch(parent))
+            world.SetParent(child, parent);
+        world.Playback();
+
+        await Assert.That(world.Parent(child)).IsEqualTo(parent);
+        await Assert.That(world.allocator.Slots[parent.Index].Pending).IsFalse();
+    }
+
+    [Test]
     public async Task A_reset_recovers_a_world_whose_batch_an_exception_left_open()
     {
         using var world = TestWorlds.Create();

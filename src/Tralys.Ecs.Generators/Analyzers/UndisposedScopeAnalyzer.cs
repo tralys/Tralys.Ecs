@@ -31,7 +31,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         var invocation = (IInvocationOperation)context.Operation;
         if (invocation.Type is not { } type || Consequence(type) is not { } lost)
             return;
-        if (HandedOn(invocation, new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default)))
+        if (HandedOn(invocation, new HashSet<ISymbol>(SymbolEqualityComparer.Default)))
             return;
         context.ReportDiagnostic(
             Diagnostic.Create(
@@ -50,7 +50,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             ? attribute.ConstructorArguments[0].Value as string
             : null;
 
-    static bool HandedOn(IOperation operation, HashSet<ILocalSymbol> followed)
+    static bool HandedOn(IOperation operation, HashSet<ISymbol> followed)
     {
         var parent = operation.Parent;
         while (
@@ -80,18 +80,26 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                             Parent: IUsingOperation or IUsingDeclarationOperation
                         }
                     || initializer.Parent is IVariableDeclaratorOperation { Symbol: var local }
-                        && LaterHandedOn(local, initializer, followed);
-            case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment
+                        && LaterHandedOn(new HeldValue(local, []), initializer, followed);
+            case ISimpleAssignmentOperation { Target: var target } assignment
                 when assignment.Value == operation:
-                return LaterHandedOn(target.Local, assignment, followed);
+                return HeldValue.Of(target) is { } held
+                    ? LaterHandedOn(held, assignment, followed)
+                    : EffectGraph.Unwrap(target)
+                        is IParameterReferenceOperation
+                            {
+                                Parameter.RefKind: RefKind.Out or RefKind.Ref
+                            }
+                            or IFieldReferenceOperation
+                            or IPropertyReferenceOperation;
             default:
                 return false;
         }
     }
 
-    static bool LaterHandedOn(ILocalSymbol local, IOperation from, HashSet<ILocalSymbol> followed)
+    static bool LaterHandedOn(HeldValue held, IOperation from, HashSet<ISymbol> followed)
     {
-        if (!followed.Add(local))
+        if (!followed.Add(held.Variable))
             return false;
         var root = from;
         while (root.Parent is not null)
@@ -100,22 +108,18 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         var elsewhere = false;
         foreach (var operation in root.Descendants())
         {
-            if (
-                operation is ILocalReferenceOperation reference
-                && SymbolEqualityComparer.Default.Equals(reference.Local, local)
-                && HandedOn(reference, followed)
-            )
+            if (held.Is(operation) && HandedOn(held.Reach(operation), followed))
             {
-                handOns.Add(reference.Syntax);
-                elsewhere |= Function(reference) != Function(from);
+                handOns.Add(operation.Syntax);
+                elsewhere |= Function(operation) != Function(from);
             }
         }
         if (handOns.Count == 0)
             return false;
         return elsewhere
             || Graph(root) is not { } graph
-            || Start(graph, local, from.Syntax.Span) is not { } start
-            || Settled(start.Graph, start.Block, start.Index, local, handOns);
+            || Start(graph, held, from.Syntax.Span) is not { } start
+            || Settled(start.Graph, start.Block, start.Index, held, handOns);
     }
 
     static IOperation? Function(IOperation operation)
@@ -139,7 +143,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
 
     static (ControlFlowGraph Graph, BasicBlock Block, int Index)? Start(
         ControlFlowGraph graph,
-        ILocalSymbol local,
+        HeldValue held,
         TextSpan assigned
     )
     {
@@ -152,7 +156,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                         .Operations[i]
                         .DescendantsAndSelf()
                         .Any(operation =>
-                            Assigns(operation, local) && operation.Syntax.Span.Contains(assigned)
+                            Assigns(operation, held) && operation.Syntax.Span.Contains(assigned)
                         )
                 )
                     return (graph, block, i + 1);
@@ -161,8 +165,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         foreach (var function in graph.LocalFunctions)
         {
             if (
-                Start(graph.GetLocalFunctionControlFlowGraph(function), local, assigned) is
-                { } found
+                Start(graph.GetLocalFunctionControlFlowGraph(function), held, assigned) is { } found
             )
                 return found;
         }
@@ -177,11 +180,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                 )
                 {
                     if (
-                        Start(
-                            graph.GetAnonymousFunctionControlFlowGraph(lambda),
-                            local,
-                            assigned
-                        ) is
+                        Start(graph.GetAnonymousFunctionControlFlowGraph(lambda), held, assigned) is
                         { } found
                     )
                         return found;
@@ -191,9 +190,9 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
-    static bool Assigns(IOperation operation, ILocalSymbol local) =>
-        operation is ISimpleAssignmentOperation { Target: ILocalReferenceOperation target }
-        && SymbolEqualityComparer.Default.Equals(target.Local, local);
+    static bool Assigns(IOperation operation, HeldValue held) =>
+        operation is ISimpleAssignmentOperation { Target: var target }
+        && held.OverwrittenBy(target);
 
     enum Step
     {
@@ -202,18 +201,14 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         Overwritten,
     }
 
-    static Step Of(IOperation operation, ILocalSymbol local, HashSet<SyntaxNode> handOns)
+    static Step Of(IOperation operation, HeldValue held, HashSet<SyntaxNode> handOns)
     {
         var overwritten = false;
         foreach (var inner in operation.DescendantsAndSelf())
         {
-            if (
-                inner is ILocalReferenceOperation reference
-                && SymbolEqualityComparer.Default.Equals(reference.Local, local)
-                && handOns.Contains(reference.Syntax)
-            )
+            if (held.Is(inner) && handOns.Contains(inner.Syntax))
                 return Step.HandedOn;
-            overwritten |= Assigns(inner, local);
+            overwritten |= Assigns(inner, held);
         }
         return overwritten ? Step.Overwritten : Step.None;
     }
@@ -223,7 +218,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         ControlFlowGraph graph,
         BasicBlock start,
         int index,
-        ILocalSymbol local,
+        HeldValue held,
         HashSet<SyntaxNode> handOns
     )
     {
@@ -236,9 +231,9 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             var (block, from) = work.Pop();
             var step = Step.None;
             for (var i = from; i < block.Operations.Length && step == Step.None; i++)
-                step = Of(block.Operations[i], local, handOns);
+                step = Of(block.Operations[i], held, handOns);
             if (step == Step.None && block.BranchValue is { } value)
-                step = Of(value, local, handOns);
+                step = Of(value, held, handOns);
             if (step == Step.Overwritten)
                 return false;
             if (step == Step.HandedOn)
@@ -267,7 +262,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                     {
                         foreach (var operation in blocks[ordinal].Operations)
                         {
-                            through = Of(operation, local, handOns);
+                            through = Of(operation, held, handOns);
                             if (through != Step.None)
                                 break;
                         }

@@ -193,7 +193,7 @@ public sealed partial class World
     void ForgetStage()
     {
         stage.Clear();
-        ForgetWaiting();
+        waiting.Clear();
         overlay.Clear();
     }
 
@@ -322,19 +322,26 @@ public sealed partial class World
             folded = 0,
             stale = 0,
             rounds = 0,
+            fedBack = 0,
             finalized = 0;
         while (true)
         {
-            if (rounds == MaxPlaybackRounds)
+            if (fedBack == MaxPlaybackRounds)
                 throw new InvalidOperationException(
                     $"Observers kept queueing work for {MaxPlaybackRounds} playback rounds."
                 );
             var progress = ApplyCommands(ref applied, ref folded, ref stale);
+            var destroys = pendingDestroys.Count;
             int delivered;
             using (BeginDelivery())
                 delivered = observers.Deliver(observerFailures);
             if (delivered > 0)
+            {
                 rounds++;
+                // Only rounds whose observers left work count, so a deep cascade releasing one wave per round is not a loop.
+                if (PlaybackOwed || pendingDestroys.Count != destroys)
+                    fedBack++;
+            }
             var finalisedAny = false;
             if (finalize && !progress && delivered == 0 && stage.IsEmpty)
             {
@@ -437,7 +444,8 @@ public sealed partial class World
 
     /// <summary>Opens a batch of changes to <paramref name="entity"/> that land in one archetype move when it is disposed. Inside a query
     /// walk they wait until the walk closes; inside an observer, or while the entity already has changes waiting for playback, they wait
-    /// for the next playback instead.</summary>
+    /// for the next playback instead. Either way the batch is open until disposed, and playback and the other settled-only calls throw
+    /// inside it.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist.</exception>
     [Effect(Effects.Structural | Effects.Mutates)]
     public EntityBatch Batch(Entity entity)
@@ -446,14 +454,14 @@ public sealed partial class World
         Structural();
         ref var slot = ref Slot(entity);
         if (RecordsStructure(slot))
-            return new EntityBatch(this, entity, -1);
+            return new EntityBatch(this, entity, context.OpenBatch(), waits: true);
         MarkPending(ref slot);
-        return new EntityBatch(this, entity, context.OpenBatch());
+        return new EntityBatch(this, entity, context.OpenBatch(), waits: false);
     }
 
-    internal void CloseBatch(Entity entity, int epoch)
+    internal void CloseBatch(Entity entity, long id, bool waits)
     {
-        if (!context.CloseBatch(epoch))
+        if (!context.CloseBatch(id) || waits)
             return;
         ref var slot = ref allocator.Current(entity);
         if (Unsafe.IsNullRef(ref slot) || !slot.Pending || context.Iterating || context.Playing)
@@ -526,11 +534,7 @@ public sealed partial class World
             if (batch.IsDefault)
                 ForgetStage();
             else
-            {
-                ClearPending(ref allocator.Slots[batch.Index]);
-                stage.Drop(batch);
-                overlay.Drop(batch.Index);
-            }
+                ForgetBatch(batch);
             conflict = EndIndexBatch();
         }
         Close(closing, null, conflict);
@@ -1078,6 +1082,13 @@ public sealed partial class World
         foreach (ref readonly var claim in claims.AsSpan(0, count))
         {
             ref var state = ref states[claim.State];
+            // A claim rejected earlier in this pass may have been this one's requirement.
+            if (UnmetRequirement(claim.Fold, state.Type) is { } missing)
+            {
+                Reject(ref state, missing);
+                rejected = true;
+                continue;
+            }
             var entity = folds[claim.Fold].Entity;
             var singleton = layout.SingletonSlot[state.Type];
             var holder = SingletonRival(entity, singleton);
@@ -1116,23 +1127,24 @@ public sealed partial class World
                 for (var s = folds[f].FirstState; s >= 0; s = states[s].Next)
                 {
                     ref var state = ref states[s];
-                    if (!IsUnchecked(state))
+                    if (!IsUnchecked(state) || UnmetRequirement(f, state.Type) is not { } missing)
                         continue;
-                    var descriptor = registry[state.Type];
-                    foreach (var required in descriptor.Requires)
-                    {
-                        if (FoldHas(f, required))
-                            continue;
-                        Reject(
-                            ref state,
-                            MissingRequirement(descriptor, required, folds[f].Entity)
-                        );
-                        rejected = true;
-                        break;
-                    }
+                    Reject(ref state, missing);
+                    rejected = true;
                 }
             }
         } while (rejected);
+    }
+
+    string? UnmetRequirement(int f, int type)
+    {
+        var descriptor = registry[type];
+        foreach (var required in descriptor.Requires)
+        {
+            if (!FoldHas(f, required))
+                return MissingRequirement(descriptor, required, folds[f].Entity);
+        }
+        return null;
     }
 
     static bool IsUnchecked(in TypeState state) => state.Unchecked && state.Present && state.Added;
@@ -1660,7 +1672,13 @@ public sealed partial class World
         if (record.Kind is not (CommandKind.Relate or CommandKind.Retarget))
             return false;
         if (
-            Unrelatable(record.Type, record.Entity, MayLive(record.Entity), record.Other, false) is
+            Unrelatable(
+                record.Type,
+                record.Entity,
+                Lives(record.Entity, Liveness.Applying),
+                record.Other,
+                false
+            ) is
             { } error
         )
         {

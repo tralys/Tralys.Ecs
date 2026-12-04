@@ -316,6 +316,8 @@ static class Symbols
             current = current.ContainingType
         )
         {
+            if (current.IsFileLocal)
+                return null;
             switch (current.DeclaredAccessibility)
             {
                 case Microsoft.CodeAnalysis.Accessibility.Public:
@@ -332,6 +334,19 @@ static class Symbols
             access = Visibility(argument, access);
         return access;
     }
+
+    public static bool IsKernelExecute(IMethodSymbol method) =>
+        method.ContainingType.AllInterfaces.Any(contract =>
+            (Is(contract, ChunkKernel) || Is(contract, ReducingKernel))
+            && contract
+                .GetMembers(Member.Execute)
+                .Any(member =>
+                    SymbolEqualityComparer.Default.Equals(
+                        method.ContainingType.FindImplementationForInterfaceMember(member),
+                        method
+                    )
+                )
+        );
 
     public static bool InGenericType(INamedTypeSymbol type)
     {
@@ -440,9 +455,22 @@ static class Symbols
         if (constant.Kind == TypedConstantKind.Type && constant.Value is ITypeSymbol type)
             return "typeof(" + Full(type) + ")";
         if (constant.Kind == TypedConstantKind.Enum && constant.Type is not null)
-            return "(" + Full(constant.Type) + ")" + Convert.ToInt64(constant.Value);
+            return "(("
+                + Full(constant.Type)
+                + ")("
+                + Convert.ToString(
+                    constant.Value,
+                    global::System.Globalization.CultureInfo.InvariantCulture
+                )
+                + "))";
         return constant.ToCSharpString();
     }
+
+    public static string Identifier(string name) =>
+        SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
+
+    public static string StringLiteral(string text) =>
+        SymbolDisplay.FormatLiteral(text, quote: true);
 }
 
 sealed class ComponentFacts

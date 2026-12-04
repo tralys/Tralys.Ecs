@@ -14,6 +14,7 @@ public ref struct ChunkView
     readonly CommandBuffer? buffer;
     readonly bool tracking;
     internal bool stopped;
+    internal bool enumerated;
 
     internal ChunkView(
         CachedQuery query,
@@ -78,13 +79,18 @@ public ref struct ChunkView
     /// <summary>The chunk's position and worker.</summary>
     public readonly ChunkContext Context => new(world, ChunkIndexInQuery, Worker);
 
-    /// <summary>Ends a serial run after this chunk.</summary>
-    /// <exception cref="InvalidOperationException">The run is parallel; which chunks had run would depend on the workers.</exception>
+    /// <summary>Ends a serial kernel run after this chunk.</summary>
+    /// <exception cref="InvalidOperationException">The run is parallel, so which chunks had run would depend on the workers; or the chunk
+    /// comes from a <c>foreach</c> over the query, which ends with <c>break</c>.</exception>
     public void Stop()
     {
         if (buffer is not null)
             throw new InvalidOperationException(
                 "A parallel run cannot stop early, since which chunks had run would depend on the workers; filter the rows or make the query serial."
+            );
+        if (enumerated)
+            throw new InvalidOperationException(
+                "A foreach over a query cannot be stopped from its chunk; break out of the loop instead."
             );
         stopped = true;
     }
@@ -472,7 +478,11 @@ public readonly ref struct SparseTerm<T>
 
     ref T FindSlot(Entity entity, out int slot)
     {
-        if (storage is null || storage.SlotOf(entity.Index) is not (var at and >= 0))
+        if (
+            storage is null
+            || storage.SlotOf(entity.Index) is not (var at and >= 0)
+            || storage.Owners[at] != entity
+        )
         {
             slot = -1;
             return ref Unsafe.NullRef<T>();

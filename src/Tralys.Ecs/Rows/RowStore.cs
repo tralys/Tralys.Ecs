@@ -660,6 +660,9 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         var block = blocks[slot];
         block.Editing = 0;
         RemoveAll(block, reason);
+        Array.Clear(block.Rows, 0, block.Count);
+        Array.Clear(block.Dead, 0, block.Count);
+        block.Count = block.Live = 0;
         Unlink(block);
         block.Release();
         map.Remove(entity.Index);

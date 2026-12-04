@@ -63,6 +63,15 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
                         Symbols.Name(field.Type)
                     )
                 );
+            if (LayoutWalker.ContainsBufferHandle(field.Type))
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        Diagnostics.InvalidDeclaration,
+                        field.Locations.FirstOrDefault() ?? location,
+                        Symbols.Name(type),
+                        $"holds buffer handles in '{field.Name}', of managed type '{Symbols.Name(field.Type)}', where the arena can neither free nor copy them; keep each BufferHandle in a struct field"
+                    )
+                );
         }
 
         var facts = Symbols.Declaration(type);

@@ -233,7 +233,7 @@ static class SystemModelBuilder
             )
                 return false;
         }
-        return type.TypeParameters.Length == 0 && !type.IsAbstract;
+        return type.TypeParameters.Length == 0 && !Symbols.InGenericType(type) && !type.IsAbstract;
     }
 
     static bool IsLookup(ITypeSymbol type) =>

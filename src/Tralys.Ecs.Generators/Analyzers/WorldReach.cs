@@ -30,6 +30,8 @@ sealed class WorldReach(Compilation compilation)
             }
         )
             return new Move(Effects.Moves, EffectGraph.Name(invoke));
+        if (operation is IFunctionPointerInvocationOperation pointer)
+            return new Move(Effects.Moves, pointer.Target.Syntax.ToString());
         var move = default(Move);
         foreach (var callee in EffectGraph.Callees(operation))
         {
@@ -303,7 +305,7 @@ sealed class WorldReach(Compilation compilation)
                         yield return property.Type;
                         break;
                     case IMethodSymbol { MethodKind: MethodKind.Constructor } constructor
-                        when instance:
+                        when instance && Primary(constructor):
                         foreach (var parameter in constructor.Parameters)
                             yield return parameter.Type;
                         break;
@@ -311,4 +313,8 @@ sealed class WorldReach(Compilation compilation)
             }
         }
     }
+
+    // A primary constructor's parameters may be captured without a field in source; any other constructor stores only into members.
+    static bool Primary(IMethodSymbol constructor) =>
+        constructor.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is TypeDeclarationSyntax);
 }

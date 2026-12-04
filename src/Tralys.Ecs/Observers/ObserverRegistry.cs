@@ -325,8 +325,8 @@ public sealed class ObserverRegistry
     }
 
     /// <summary>Entities about to be released by finalisation or by <see cref="World.Extract"/>, called while every component is still readable.
-    /// During finalisation the release is already decided: every write the observer makes, destroys, cancels and reparents included, applies
-    /// after it, later in the same playback.</summary>
+    /// During finalisation the release is already decided: every structural write the observer makes, destroys, cancels, reparents and edge
+    /// and row adds and removes included, applies after it, later in the same playback, while a value write applies at once.</summary>
     public ObserverId OnDestroy(IDestroyObserver observer)
     {
         var id = nextId++;

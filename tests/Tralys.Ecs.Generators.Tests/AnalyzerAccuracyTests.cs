@@ -78,6 +78,110 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task A_placeholder_held_in_a_field_of_a_struct_local_escapes_only_through_that_field()
+    {
+        var ids = await Analyze(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Made { public Entity Child; public int Count; }
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity Last;
+                public static int Total;
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    var commands = chunk.Commands;
+                    var kept = default(Made);
+                    kept.Child = commands.Create();
+                    kept.Count++;
+                    Total = kept.Count;
+                    var lost = default(Made);
+                    lost.Child = commands.Create();
+                    Last = lost.Child;
+                }
+            }
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0011"]);
+    }
+
+    [Test]
+    public async Task A_scope_held_in_a_field_of_a_struct_local_or_parameter_must_be_disposed_through_that_field()
+    {
+        var ids = await Analyze(
+            new UndisposedScopeAnalyzer(),
+            """
+            public ref struct Guard { public UntrackedScope Scope; public int Depth; }
+            public static class Uses
+            {
+                public static void Lost(World world)
+                {
+                    var guard = default(Guard);
+                    guard.Scope = world.Untracked();
+                    guard.Depth++;
+                }
+
+                public static void Kept(World world)
+                {
+                    var guard = default(Guard);
+                    guard.Scope = world.Untracked();
+                    guard.Depth++;
+                    guard.Scope.Dispose();
+                }
+
+                public static void Copied(World world, Guard guard)
+                {
+                    guard.Scope = world.Untracked();
+                    guard.Depth++;
+                }
+            }
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0032", "TECS0032"]);
+    }
+
+    [Test]
+    public async Task A_placeholder_escaping_through_a_copy_or_a_conversion_is_reported_once_where_it_leaves()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Accuracy",
+            Prelude
+                + """
+                public struct Spawner : IChunkKernel
+                {
+                    public static Entity Last;
+                    public static Entity? Maybe;
+
+                    public void Execute(ref ChunkView chunk)
+                    {
+                        var commands = chunk.Commands;
+                        var made = commands.Create();
+                        var copy = made;
+                        Last = copy;
+                        var lifted = commands.Create();
+                        Maybe = lifted;
+                    }
+                }
+                """,
+            []
+        );
+        var diagnostics = await compilation
+            .WithAnalyzers([new PlaceholderEscapeAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        await Assert
+            .That(
+                diagnostics.Select(d =>
+                    d.Location.SourceTree?.GetText().ToString(d.Location.SourceSpan) ?? ""
+                )
+            )
+            .IsEquivalentTo(["Last = copy", "Maybe = lifted"]);
+    }
+
+    [Test]
     public async Task A_ref_taken_again_after_a_structural_change_is_not_flagged()
     {
         var ids = await Analyze(

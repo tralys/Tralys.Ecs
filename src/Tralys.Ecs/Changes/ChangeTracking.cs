@@ -222,19 +222,25 @@ public sealed class ChangeTracking
         }
     }
 
-    // Only an ancestor's first raise since the watch's commit finds it at or below Since.
+    // Only an ancestor's first raise since the watch last took its queue finds it at or below TakenAt.
     internal void Raised(Entity ancestor, ulong prior)
     {
         foreach (var queue in raisers)
         {
-            if (prior <= cursors[queue.Slot].Since)
+            if (prior <= queue.TakenAt)
                 queue.PushRaised(ancestor);
         }
     }
 
     internal WatchQueue Subscribe(CursorId cursor, LogKinds[] kinds, bool takesRaises)
     {
-        var queue = new WatchQueue(cursor.Slot, kinds, takesRaises, queueCap);
+        var queue = new WatchQueue(
+            cursor.Slot,
+            kinds,
+            takesRaises,
+            queueCap,
+            cursors[cursor.Slot].Since
+        );
         queues = [.. queues, queue];
         if (takesRaises)
             raisers = [.. raisers, queue];

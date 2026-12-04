@@ -66,11 +66,16 @@ static class ModuleEmitter
                     IndexEmitter.Keyer(writer, model, index);
                 }
             }
-            if (model.Kind == DeclKind.Rows && model.KeyType is { } key)
+            if (
+                model.Kind == DeclKind.Rows
+                && model.KeyType is { } key
+                && model.KeyField is { } keyField
+            )
             {
+                var field = Symbols.Identifier(keyField);
                 writer.Line();
                 writer.Line(
-                    $"{key} global::Tralys.Ecs.IRow<{key}>.RowKey {{ readonly get => {model.KeyField}; set => {model.KeyField} = value; }}"
+                    $"{key} global::Tralys.Ecs.IRow<{key}>.RowKey {{ readonly get => {field}; set => {field} = value; }}"
                 );
             }
         }
@@ -389,7 +394,7 @@ static class ModuleEmitter
             );
             writer.Line($"Categories = {shape.Categories}UL,");
             writer.Line(
-                $"Aliases = [{string.Join(", ", shape.Aliases.Items.Select(a => "\"" + a + "\""))}],"
+                $"Aliases = [{string.Join(", ", shape.Aliases.Items.Select(Symbols.StringLiteral))}],"
             );
             writer.Line(
                 $"RequiresNames = [{string.Join(", ", shape.RequiresNames.Items.Select(r => "\"" + r + "\""))}],"

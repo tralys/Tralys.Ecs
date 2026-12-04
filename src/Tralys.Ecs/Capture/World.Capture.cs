@@ -63,15 +63,11 @@ public sealed partial class World
         try
         {
             // Not frozen: a write recorded onto a leaving entity would get a dying target's policy at playback, and leaving is not dying.
-            errors = NotifyDestroying(sources, reason, freeze: false, lastFirst: true);
+            errors = NotifyDestroying(ReleaseOrder(sources), reason, freeze: false);
             LeaveBehind(image, reason);
             attributed?.BeginReplay(tag);
-            for (var i = sources.Length - 1; i >= 0; i--)
-            {
-                Release(sources[i], reason, LogKind.Extracted);
-                // An observer's write staged onto a leaving entity must not mark the next entity its index goes to.
-                overlay.Drop(sources[i].Index);
-            }
+            foreach (var entity in ReleaseOrder(sources))
+                Release(entity, reason, LogKind.Extracted);
         }
         finally
         {
@@ -226,8 +222,8 @@ internal sealed class Capturer(World world, in CaptureOptions options)
                         continue;
                     var ops = registry[store.Type].Column;
                     var rows = ops.Create(count);
-                    store.CopyRows(entity, rows, 0);
-                    for (var r = 0; r < count; r++)
+                    var kept = CopyCapturedRows(store, entity, rows, 0);
+                    for (var r = 0; r < kept; r++)
                         Gather(store.Type, ref RowBytes.At(rows, r, ops.Size));
                 }
             }
@@ -510,6 +506,33 @@ internal sealed class Capturer(World world, in CaptureOptions options)
         return false;
     }
 
+    // The closure and the image take the same rows, so a row the image leaves out pulls nothing in.
+    int CopyCapturedRows(RowStore store, Entity owner, Array into, int start)
+    {
+        var count = store.LiveRows(owner);
+        if (count == 0)
+            return 0;
+        store.CopyRows(owner, into, start);
+        var ops = registry[store.Type].Column;
+        var plan = CapturePlan.For(registry[store.Type]);
+        var kept = start;
+        for (var at = start; at < start + count; at++)
+        {
+            // Keys naming entities that are gone would all encode alike and merge on restore.
+            if (DeadKey(plan, ref RowBytes.At(into, at, ops.Size)))
+                continue;
+            if (at != kept)
+            {
+                if (ops.Managed)
+                    ops.CopyManaged(into, at, into, kept);
+                else
+                    RowBytes.Copy(into, at, into, kept, ops.Size);
+            }
+            kept++;
+        }
+        return kept - start;
+    }
+
     RowRecord[] Rows(Entity[] sources)
     {
         var records = new List<RowRecord>();
@@ -525,29 +548,14 @@ internal sealed class Capturer(World world, in CaptureOptions options)
             var ops = registry[store.Type].Column;
             var values = ops.Create(total);
             var owners = new int[total];
-            var plan = CapturePlan.For(registry[store.Type]);
             var k = 0;
             for (var local = 0; local < sources.Length; local++)
             {
-                var count = store.LiveRows(sources[local]);
-                var start = k;
-                store.CopyRows(sources[local], values, start);
-                for (var r = 0; r < count; r++)
+                var kept = CopyCapturedRows(store, sources[local], values, k);
+                for (var end = k + kept; k < end; k++)
                 {
-                    var at = start + r;
-                    // Keys naming entities that are gone would all encode alike and merge on restore.
-                    if (DeadKey(plan, ref RowBytes.At(values, at, ops.Size)))
-                        continue;
-                    if (at != k)
-                    {
-                        if (ops.Managed)
-                            ops.CopyManaged(values, at, values, k);
-                        else
-                            RowBytes.Copy(values, at, values, k, ops.Size);
-                    }
                     owners[k] = local;
                     Encode(store.Type, ref RowBytes.At(values, k, ops.Size));
-                    k++;
                 }
             }
             if (k == 0)

@@ -28,15 +28,19 @@ static class BundleEmitter
         var requirements = new List<(ITypeSymbol Member, ITypeSymbol Required)>();
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
         {
-            if (field.IsStatic || field.IsConst || field.AssociatedSymbol is not null)
+            if (field.IsStatic || field.IsConst)
                 continue;
-            if (!Symbols.IsDeclared(field.Type))
+            var property = field.AssociatedSymbol as IPropertySymbol;
+            if (field.AssociatedSymbol is not null && property is null)
+                continue;
+            var member = (ISymbol?)property ?? field;
+            if (Symbols.Facts(field.Type) is null)
             {
                 problems.Add(
                     new Problem(
                         Diagnostics.BundleFieldNotComponent,
-                        LocationInfo.From(field.Locations.FirstOrDefault()),
-                        field.Name,
+                        LocationInfo.From(member.Locations.FirstOrDefault()),
+                        member.Name,
                         Symbols.Name(type),
                         Symbols.Name(field.Type)
                     )
@@ -44,7 +48,14 @@ static class BundleEmitter
                 continue;
             }
             var isTag = field.Type.GetAttributes().Any(a => Symbols.IsAttribute(a, Symbols.Tag));
-            members.Add(new BundleMember(field.Name, Symbols.Full(field.Type), isTag));
+            var name = Symbols.Identifier(member.Name);
+            members.Add(
+                new BundleMember(
+                    property is null ? "in " + name : name,
+                    Symbols.Full(field.Type),
+                    isTag
+                )
+            );
             present.Add(Symbols.Name(field.Type));
             foreach (var attribute in field.Type.GetAttributes())
             {
@@ -116,7 +127,7 @@ static class BundleEmitter
                 foreach (var member in model.Members.Items)
                 {
                     if (!member.IsTag)
-                        writer.Line($"writer.Write(in {member.Field});");
+                        writer.Line($"writer.Write({member.Argument});");
                 }
             }
         }

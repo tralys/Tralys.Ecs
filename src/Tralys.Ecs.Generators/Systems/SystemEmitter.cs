@@ -30,7 +30,7 @@ static class SystemEmitter
             {
                 writer.Line("base.BindLookups(world);");
                 foreach (var field in model.Lookups.Items)
-                    writer.Line($"{field} = new(world);");
+                    writer.Line($"this.{Symbols.Identifier(field)} = new(world);");
             }
             writer.Line();
             using (writer.Block("static class __EcsSystem"))

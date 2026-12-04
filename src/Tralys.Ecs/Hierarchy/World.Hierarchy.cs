@@ -62,7 +62,7 @@ public sealed partial class World
             && !ReparentWaits(child, parent)
         )
         {
-            if (!parent.IsDefault && recordedParents.Count > 0)
+            if (!parent.IsDefault && waiting.HasParents)
                 CheckCycle(child, parent, asRecorded: true);
             return false;
         }
@@ -80,8 +80,8 @@ public sealed partial class World
         if (parent == child)
             throw new InvalidOperationException($"{child} cannot be its own parent.");
         CheckCycle(child, parent, asRecorded);
-        // A recorded destroy of the parent is judged with this reparent at playback, so only settled liveness counts here.
-        if (!MayLive(parent))
+        // A recorded destroy of the parent is judged with this reparent at playback, and a recorded cancel spares the parent first.
+        if (!Lives(parent, Liveness.Applying) && (!asRecorded || !Lives(parent, Liveness.Recorded)))
             CheckTargetPolicy(child);
     }
 
@@ -168,7 +168,7 @@ public sealed partial class World
             return;
         }
         if (
-            (parent.IsDefault || MayLive(parent))
+            (parent.IsDefault || Lives(parent, Liveness.Applying))
             && !OwnsDestroy(allocator.Slots[child.Index])
             && UnderPendingDestroy(child)
             && RevivalFault(child) is { } revival

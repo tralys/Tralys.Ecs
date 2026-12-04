@@ -111,7 +111,9 @@ static class QueryEmitter
         string.Concat(
             Args(model)
                 .Select(a =>
-                    ", " + (a.Modifier.Length > 0 ? a.Modifier + " " : "") + $"{a.Type} {a.Name}"
+                    ", "
+                    + (a.Modifier.Length > 0 ? a.Modifier + " " : "")
+                    + $"{a.Type} {Symbols.Identifier(a.Name)}"
                 )
         );
 
@@ -148,7 +150,12 @@ static class QueryEmitter
     {
         var modifiers = model.Accessibility + (model.RunStatic ? " static" : "");
         var forward = string.Concat(
-            Args(model).Select(a => ", " + (a.Modifier.Length > 0 ? a.Modifier + " " : "") + a.Name)
+            Args(model)
+                .Select(a =>
+                    ", "
+                    + (a.Modifier.Length > 0 ? a.Modifier + " " : "")
+                    + Symbols.Identifier(a.Name)
+                )
         );
         writer.Line(
             $"{modifiers} {ReturnType(model)} Run{model.Method}For({Ecs}World {names.World}, {Ecs}Entity {names.Entity}{ArgList(model)}) =>"
@@ -243,14 +250,16 @@ static class QueryEmitter
         foreach (var lookup in model.Lookups.Items)
         {
             if (lookup.IsStatic || !model.RunStatic)
-                writer.Line($"{lookup.Name} = new({names.World});");
+                writer.Line(
+                    $"{(lookup.IsStatic ? model.TypeName : "this")}.{Symbols.Identifier(lookup.Name)} = new({names.World});"
+                );
         }
         var fields = new List<string>();
         if (!model.IsStatic)
             fields.Add("__self = this");
         if (TakesWorld(model))
             fields.Add($"__world = {names.World}");
-        fields.AddRange(Args(model).Select(a => $"__arg_{a.Name} = {a.Name}"));
+        fields.AddRange(Args(model).Select(a => $"__arg_{a.Name} = {Symbols.Identifier(a.Name)}"));
         writer.Line(
             fields.Count == 0
                 ? $"var __kernel = new {KernelName(model)}();"

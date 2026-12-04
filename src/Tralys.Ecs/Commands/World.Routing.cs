@@ -17,8 +17,8 @@ internal struct WriteContext
     int iterations;
     int walks;
     int partitions;
-    int batches;
-    int batchEpoch;
+    HashSet<long>? openBatches;
+    long batchIds;
     long applyingAt;
     bool walkApplies;
     bool playing;
@@ -32,9 +32,7 @@ internal struct WriteContext
 
     public readonly bool PlanFrozen => planFrozen;
 
-    public readonly bool BatchOpen => batches > 0;
-
-    public readonly int BatchEpoch => batchEpoch;
+    public readonly bool BatchOpen => openBatches is { Count: > 0 };
 
     // The position of the recorded call being applied; 0 outside playback, a write now.
     public readonly long ApplyingAt => applyingAt;
@@ -88,33 +86,24 @@ internal struct WriteContext
 
     public void Freeze(bool frozen) => planFrozen = frozen;
 
-    public int OpenBatch()
+    public long OpenBatch()
     {
-        batches++;
-        return batchEpoch;
+        var id = ++batchIds;
+        (openBatches ??= []).Add(id);
+        return id;
     }
 
-    // A reset or clear abandons the open batches, so one disposed after it closes nothing.
-    public bool CloseBatch(int epoch)
-    {
-        if (epoch != batchEpoch)
-            return false;
-        batches--;
-        return true;
-    }
+    // A reset or clear abandons the open batches, and every copy of a batch shares its id, so only the first close of an open one counts.
+    public readonly bool CloseBatch(long id) => openBatches?.Remove(id) == true;
 
-    public void AbandonBatches()
-    {
-        batches = 0;
-        batchEpoch++;
-    }
+    public readonly void AbandonBatches() => openBatches?.Clear();
 
     public readonly string? Unsettled(string operation, Settle needs, bool commandsWait) =>
         (needs & Settle.Iteration) != 0 && iterations > 0
             ? $"{operation} cannot run while a query iterates or observers run; call it after the run."
         : (needs & Settle.Playback) != 0 && playing
             ? $"{operation} cannot run inside a playback, such as from an observer."
-        : (needs & Settle.Batch) != 0 && batches > 0
+        : (needs & Settle.Batch) != 0 && BatchOpen
             ? $"{operation} cannot run while an EntityBatch is open; dispose the batch first."
         : (needs & Settle.Commands) != 0 && commandsWait
             ? $"{operation} needs a settled world, and commands wait for playback. Play back first."
@@ -125,14 +114,7 @@ public sealed partial class World
 {
     internal WriteContext context;
 
-    readonly HashSet<(uint Entity, int Type)> recordedSources = [];
-    readonly HashSet<(uint Entity, int Type)> recordedTargets = [];
-    readonly HashSet<(uint Entity, int Type)> waitingRows = [];
-
-    // A cancel under a dying ancestor records a move to no parent, since it unparents when it applies.
-    readonly Dictionary<uint, Entity> recordedParents = [];
-
-    readonly HashSet<uint> reparented = [];
+    readonly WaitingWrites waiting = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     bool Holds(bool byDelivery) => context.Holds(byDelivery);
@@ -231,18 +213,10 @@ public sealed partial class World
         && allocator.Slots[entity.Index].State == LifecycleState.Reserved;
 
     bool SourceWaits(Entity source, int type) =>
-        !source.IsDefault
-        && (
-            Reserved(source)
-            || (recordedSources.Count > 0 && recordedSources.Contains((source.Index, type)))
-        );
+        !source.IsDefault && (Reserved(source) || waiting.SourceWaits(source.Index, type));
 
     bool TargetWaits(Entity target, int type) =>
-        !target.IsDefault
-        && (
-            Reserved(target)
-            || (recordedTargets.Count > 0 && recordedTargets.Contains((target.Index, type)))
-        );
+        !target.IsDefault && (Reserved(target) || waiting.TargetWaits(target.Index, type));
 
     bool EdgeWaits(in EdgeSteps steps, int type)
     {
@@ -264,7 +238,7 @@ public sealed partial class World
     }
 
     internal bool RowsWait(Entity owner, int type) =>
-        Reserved(owner) || (waitingRows.Count > 0 && waitingRows.Contains((owner.Index, type)));
+        Reserved(owner) || waiting.RowsWait(owner.Index, type);
 
     void RecordEdge(
         in EdgeSteps steps,
@@ -294,7 +268,6 @@ public sealed partial class World
         NoteRecordedEdge(in steps, type);
     }
 
-    // Every end a waiting write reaches waits with it, so a later write to either end keeps call order.
     void NoteRecordedEdge(in EdgeSteps steps, int type)
     {
         Span<(Entity Entity, EdgeRole Role)> ends = stackalloc (Entity, EdgeRole)[4];
@@ -304,9 +277,10 @@ public sealed partial class World
             for (var e = 0; e < count; e++)
             {
                 var (entity, role) = ends[e];
-                (role == EdgeRole.Source ? recordedSources : recordedTargets).Add(
-                    (entity.Index, type)
-                );
+                if (role == EdgeRole.Source)
+                    waiting.AddSource(entity.Index, type);
+                else
+                    waiting.AddTarget(entity.Index, type);
                 MarkPending(ref allocator.Slots[entity.Index]);
             }
         }
@@ -350,32 +324,22 @@ public sealed partial class World
         return true;
     }
 
-    // Every end a waiting reparent reaches waits with it, so a later reparent of the child or either parent keeps call order.
-    internal void NoteRecordedParent(Entity child, Entity parent)
-    {
-        if (ParentAsRecorded(child) is { IsDefault: false } left)
-            reparented.Add(left.Index);
-        reparented.Add(child.Index);
-        if (!parent.IsDefault)
-            reparented.Add(parent.Index);
-        recordedParents[child.Index] = parent;
-    }
+    internal void NoteRecordedParent(Entity child, Entity parent) =>
+        waiting.NoteParent(child.Index, ParentAsRecorded(child), parent);
 
     bool ReparentWaits(Entity child, Entity parent) =>
-        reparented.Count > 0
+        waiting.HasReparents
         && (
-            reparented.Contains(child.Index)
-            || (!parent.IsDefault && reparented.Contains(parent.Index))
+            waiting.Reparented(child.Index)
+            || (!parent.IsDefault && waiting.Reparented(parent.Index))
             || (
                 ParentAsRecorded(child) is { IsDefault: false } left
-                && reparented.Contains(left.Index)
+                && waiting.Reparented(left.Index)
             )
         );
 
     internal Entity ParentAsRecorded(Entity entity) =>
-        recordedParents.Count > 0 && recordedParents.TryGetValue(entity.Index, out var parent)
-            ? parent
-            : hierarchy.ParentOf(entity);
+        waiting.TryParent(entity.Index, out var parent) ? parent : hierarchy.ParentOf(entity);
 
     internal void StageSet<T>(Entity entity, int type, in T value)
         where T : struct => Stage(CommandKind.Set, entity, type, stage.PayloadFor(type, value));
@@ -391,18 +355,26 @@ public sealed partial class World
         where TRow : struct
     {
         var payload = stage.RecordValue(kind, owner, row);
-        waitingRows.Add((owner.Index, type));
+        waiting.AddRows(owner.Index, type);
         MarkPending(ref allocator.Slots[owner.Index]);
         return payload;
     }
 
-    internal void ForgetWaiting()
+    // A waiting edge or row marks every end pending and its playback clears them; a waiting reparent marks only its child.
+    void ForgetBatch(Entity batch)
     {
-        recordedSources.Clear();
-        recordedTargets.Clear();
-        waitingRows.Clear();
-        recordedParents.Clear();
-        reparented.Clear();
+        stage.Drop(batch);
+        overlay.Drop(batch.Index);
+        if (!waiting.HoldsPending(batch.Index))
+            ClearPending(ref allocator.Slots[batch.Index]);
+    }
+
+    // A released index is reused at once, so nothing recorded about the entity may hold its successor back.
+    void ForgetReleased(uint index)
+    {
+        overlay.Drop(index);
+        if (!waiting.IsEmpty)
+            waiting.Forget(index);
     }
 
     // Not submitted: parallel commands apply after every serial write, a walk's included.

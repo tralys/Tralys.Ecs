@@ -59,7 +59,7 @@ public sealed class ChangeWatch<TBits> : IDisposable
         var changes = world.Changes;
         var sample = changes.Sample(cursor);
         into.Join(world.changes);
-        var overflowed = queue.Take(out var events, out var raised);
+        var overflowed = queue.Take(sample.Until, out var events, out var raised);
         try
         {
             if (overflowed)

@@ -52,7 +52,7 @@ public sealed partial class World
             conflict = EndIndexBatch();
         }
         VerifyInvariants();
-        foreach (var attachment in attachmentOrder)
+        foreach (var attachment in attachmentOrder.ToArray())
             attachment.OnWorldRestored(
                 this,
                 new RestoreInfo(RestoreKind.Subset, restorer.Reason, restorer.Created)
@@ -309,11 +309,12 @@ internal sealed class Restorer
 
     void RestoreSparse(SparseRecord record, Array values)
     {
-        var size = registry[record.Type].Column.Size;
+        var ops = registry[record.Type].Column;
+        var scratch = ops.Create(1);
         for (var k = 0; k < record.Locals.Length; k++)
         {
             var entity = Created[record.Locals[k]];
-            ref var value = ref RowBytes.At(values, k, size);
+            ref var value = ref Staged(ops, values, k, scratch);
             Patch(record.Type, ref value, entity, -1);
             world.AddStored(
                 entity,
@@ -353,14 +354,14 @@ internal sealed class Restorer
             var target = Decode(record.Targets[k], source, record.Type, edge, -1);
             if (target.IsDefault)
                 continue;
-            Stage(ops, values, k, payload);
-            Patch(record.Type, ref RowBytes.At(payload, 0, ops.Size), source, edge);
+            ref var value = ref Staged(ops, values, k, payload);
+            Patch(record.Type, ref value, source, edge);
             world.CheckRelatable(record.Type, source, target);
             store.Apply(
                 world
                     .layout.Edges[record.Type]
                     .Normalize(EdgeWrite.Relate, source, target, default),
-                ref RowBytes.At(payload, 0, ops.Size),
+                ref value,
                 Reason
             );
         }
@@ -376,9 +377,9 @@ internal sealed class Restorer
         {
             position = k > 0 && record.Owners[k] == record.Owners[k - 1] ? position + 1 : 0;
             var owner = Created[record.Owners[k]];
-            Stage(ops, values, k, row);
-            if (Patch(record.Type, ref RowBytes.At(row, 0, ops.Size), owner, position))
-                store.ApplyUpsert(owner, ref RowBytes.At(row, 0, ops.Size), Reason);
+            ref var value = ref Staged(ops, values, k, row);
+            if (Patch(record.Type, ref value, owner, position))
+                store.ApplyUpsert(owner, ref value, Reason);
         }
     }
 
@@ -451,12 +452,13 @@ internal sealed class Restorer
         }
     }
 
-    static void Stage(ColumnOps ops, Array from, int index, Array into)
+    static ref byte Staged(ColumnOps ops, Array from, int index, Array into)
     {
         if (ops.Managed)
             ops.CopyManaged(from, index, into, 0);
         else
             RowBytes.Copy(from, index, into, 0, ops.Size);
+        return ref RowBytes.At(into, 0, ops.Size);
     }
 
     // Runs on the world's copy; the image must keep its encoded form.

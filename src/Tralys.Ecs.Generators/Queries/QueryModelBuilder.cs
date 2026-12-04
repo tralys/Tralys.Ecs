@@ -11,6 +11,7 @@ static class QueryModelBuilder
         if (
             context.TargetSymbol is not IMethodSymbol method
             || context.TargetNode is not MethodDeclarationSyntax
+            || (!collect && Symbols.Has(method, Symbols.Collect))
         )
             return null;
         return Parse(method, context.Attributes[0], collect);
@@ -50,6 +51,10 @@ static class QueryModelBuilder
                 .Count(m => Symbols.Has(m, Symbols.Query) || Symbols.Has(m, Symbols.Collect)) > 1
         )
             Fail("another query in the type has the same name");
+        if (collect && Symbols.Has(method, Symbols.Query))
+            Fail(
+                "a [Collect] method is a query already, so it cannot also carry [Query]; drop [Query]"
+            );
 
         var parallel = !collect && Symbols.Named(attribute, Symbols.Member.Parallel, false);
         var depthOrdered = !collect && Symbols.Named(attribute, Symbols.Member.DepthOrdered, false);
@@ -314,6 +319,13 @@ static class QueryModelBuilder
             : (ParamKind?)null;
         if (optional is { } optionalKind)
         {
+            if (p.RefKind is not (RefKind.None or RefKind.In))
+            {
+                problem = Invalid(
+                    $"an optional term is handed to the body by value, so it cannot be {(p.RefKind == RefKind.Out ? "out" : "ref")}"
+                );
+                return null;
+            }
             var inner = ((INamedTypeSymbol)type).TypeArguments[0];
             var innerFacts = Symbols.Facts(inner);
             if (innerFacts is null || innerFacts.IsTag)

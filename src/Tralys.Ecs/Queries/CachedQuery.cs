@@ -861,7 +861,10 @@ public sealed class CachedQuery
         public bool MoveNext()
         {
             if (cursor.MoveNext(out current))
+            {
+                current.enumerated = true;
                 return true;
+            }
             completed = true;
             return false;
         }

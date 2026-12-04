@@ -11,6 +11,18 @@ public sealed class BundleTests
     static readonly RareMover RareAt = new() { Position = new Position { X = 1 } };
 
     [Test]
+    public async Task A_positional_bundle_spawns_each_of_its_members()
+    {
+        using var world = TestWorlds.Create();
+
+        var glider = world.Create(new Glider(new Position { X = 2 }, new Velocity { Y = 3 }));
+
+        await Assert
+            .That((world.Get<Position>(glider).X, world.Get<Velocity>(glider).Y))
+            .IsEqualTo((2f, 3f));
+    }
+
+    [Test]
     public async Task A_bundle_whose_requirement_follows_its_dependent_creates_when_deferred()
     {
         using var world = TestWorlds.Create();

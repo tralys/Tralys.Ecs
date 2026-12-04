@@ -7,7 +7,8 @@ namespace Tralys.Ecs.Generators.Metadata;
 sealed class LayoutWalker(
     Compilation compilation,
     INamedTypeSymbol owner,
-    IAssemblySymbol? reach = null
+    IAssemblySymbol? reach = null,
+    LocationInfo? at = null
 )
 {
     const string Unsafe = "global::System.Runtime.CompilerServices.Unsafe";
@@ -18,6 +19,10 @@ sealed class LayoutWalker(
     public readonly List<Problem> Problems = [];
 
     public void Walk() => Walk(owner, "v", 0, top: true);
+
+    LocationInfo? Location => at ?? LocationInfo.From(owner.Locations.FirstOrDefault());
+
+    string Target => reach?.Name ?? Symbols.Name(owner);
 
     void Walk(ITypeSymbol type, string access, int depth, bool top)
     {
@@ -32,29 +37,29 @@ sealed class LayoutWalker(
                 Problems.Add(
                     new Problem(
                         Diagnostics.InaccessibleEntityField,
-                        LocationInfo.From(owner.Locations.FirstOrDefault()),
+                        Location,
                         Symbols.Name(owner),
                         Symbols.Name(type) + "." + (field.AssociatedSymbol?.Name ?? field.Name),
-                        Symbols.Name(owner)
+                        Target
                     )
                 );
         }
         foreach (var field in InstanceFields(type))
         {
-            var fieldAccess = access + "." + field.Name;
+            var fieldAccess = access + "." + Symbols.Identifier(field.Name);
             var visible = reach is null
                 ? top || compilation.IsSymbolAccessibleWithin(field, owner)
                 : compilation.IsSymbolAccessibleWithin(field, reach);
             if (!visible)
             {
-                if (ContainsEntity(field.Type, 0))
+                if (ContainsEntity(field.Type, 0) || ContainsBufferHandle(field.Type))
                     Problems.Add(
                         new Problem(
                             Diagnostics.InaccessibleEntityField,
-                            LocationInfo.From(owner.Locations.FirstOrDefault()),
+                            Location,
                             Symbols.Name(owner),
                             Symbols.Name(type) + "." + field.Name,
-                            Symbols.Name(owner)
+                            Target
                         )
                     );
                 continue;
@@ -80,7 +85,7 @@ sealed class LayoutWalker(
                 Problems.Add(
                     new Problem(
                         Diagnostics.EntityInManagedCollection,
-                        LocationInfo.From(owner.Locations.FirstOrDefault()),
+                        Location,
                         field,
                         Symbols.Name(owner),
                         Symbols.Name(type)
@@ -157,6 +162,9 @@ sealed class LayoutWalker(
 
     public static bool ContainsEntity(ITypeSymbol type, int depth) =>
         Contains(type, Symbols.Entity, depth);
+
+    public static bool ContainsBufferHandle(ITypeSymbol type) =>
+        Contains(type, Symbols.BufferHandle, 0);
 
     static bool Contains(ITypeSymbol type, string symbol, int depth)
     {

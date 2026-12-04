@@ -72,7 +72,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             && (
                 Symbols.Has(owner, Symbols.Query)
                 || Symbols.Has(owner, Symbols.Collect)
-                || Kernel(owner)
+                || Symbols.IsKernelExecute(owner)
             )
         )
             return;
@@ -88,6 +88,8 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                     is OperationKind.MethodBody
                         or OperationKind.ConstructorBody
                         or OperationKind.Block
+                        or OperationKind.FieldInitializer
+                        or OperationKind.PropertyInitializer
                 && roots.Add(root)
             )
                 Walk(context.GetControlFlowGraph(block), findings, reach);
@@ -102,22 +104,6 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 )
             );
     }
-
-    static bool Kernel(IMethodSymbol method) =>
-        method.ContainingType.AllInterfaces.Any(contract =>
-            (
-                Symbols.Is(contract, Symbols.ChunkKernel)
-                || Symbols.Is(contract, Symbols.ReducingKernel)
-            )
-            && contract
-                .GetMembers(Symbols.Member.Execute)
-                .Any(member =>
-                    SymbolEqualityComparer.Default.Equals(
-                        method.ContainingType.FindImplementationForInterfaceMember(member),
-                        method
-                    )
-                )
-        );
 
     static void Walk(ControlFlowGraph graph, Findings findings, WorldReach reach)
     {

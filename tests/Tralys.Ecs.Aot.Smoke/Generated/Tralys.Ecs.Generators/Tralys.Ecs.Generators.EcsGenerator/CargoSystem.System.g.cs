@@ -12,8 +12,8 @@ partial class CargoSystem
     protected override void BindLookups(global::Tralys.Ecs.World world)
     {
         base.BindLookups(world);
-        cargoLookup = new(world);
-        cargoIndexes = new(world);
+        this.cargoLookup = new(world);
+        this.cargoIndexes = new(world);
     }
 
     static class __EcsSystem

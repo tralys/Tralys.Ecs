@@ -9,7 +9,8 @@ public readonly ref struct ObserverContext
         Reason = reason;
     }
 
-    /// <summary>The world the event happened in; callbacks run inside an iteration, so structural changes made through it wait for playback.</summary>
+    /// <summary>The world the event happened in. Creates, adds, removes, enables, disables and detaches made through it record and apply
+    /// later in the same playback; outside finalisation, destroys, cancels and reparents apply at once.</summary>
     public World World { get; }
 
     /// <summary>Why the change happened: the reason the operation was given, such as the destroy that released an edge or a parent link; <see cref="LifecycleReason.None"/> for replace events.</summary>

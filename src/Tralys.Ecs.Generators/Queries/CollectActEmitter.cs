@@ -17,7 +17,7 @@ static class CollectActEmitter
         fields.AddRange(
             model
                 .ActArgs.Items.Where(a => a.Kind == ActArgKind.Arg)
-                .Select(a => $"__arg_{a.Name} = {a.Name}")
+                .Select(a => $"__arg_{a.Name} = {Symbols.Identifier(a.Name)}")
         );
         writer.Line($"var __act = new {ActName(model)} {{ {string.Join(", ", fields)} }};");
     }

@@ -55,7 +55,8 @@ public readonly ref struct RowsReader<TKey, TRow>
         }
 
         /// <summary>The current row by <c>ref readonly</c>.</summary>
-        /// <exception cref="InvalidOperationException">The entity's rows moved since the enumeration began.</exception>
+        /// <exception cref="InvalidOperationException">The entity's rows moved, or the current row was removed, since the enumeration
+        /// began.</exception>
         public readonly ref readonly TRow Current
         {
             get
@@ -63,6 +64,8 @@ public readonly ref struct RowsReader<TKey, TRow>
                 if (block is null)
                     return ref Unsafe.NullRef<TRow>();
                 CheckMoves();
+                if (block.Dead[index])
+                    ThrowChanged();
                 return ref block.Rows[index];
             }
         }
@@ -86,9 +89,12 @@ public readonly ref struct RowsReader<TKey, TRow>
         readonly void CheckMoves()
         {
             if (block is not null && block.Moves != moves)
-                throw new InvalidOperationException(
-                    "The entity's rows were added to or removed from while a reader enumerated them; enumerate through Rows to change them as you go."
-                );
+                ThrowChanged();
         }
+
+        static void ThrowChanged() =>
+            throw new InvalidOperationException(
+                "The entity's rows were added to or removed from while a reader enumerated them; enumerate through Rows to change them as you go."
+            );
     }
 }

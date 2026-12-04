@@ -41,7 +41,7 @@ public sealed partial class World
             store?.Clear();
         ClearIndexes();
         ClearBuffers();
-        foreach (var attachment in attachmentOrder)
+        foreach (var attachment in attachmentOrder.ToArray())
             attachment.OnWorldCleared(this);
     }
 

@@ -5,6 +5,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- An `EntityBatch` whose changes wait for the next playback is open until disposed, as one that applies at its dispose is:
+  `Playback`, capture and the other settled-only calls throw inside it, and a walk opened in it leaves its records for the
+  next playback.
+
 ## [0.3.0] - 2026-12-01
 
 ### Fixed

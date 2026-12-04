@@ -34,6 +34,9 @@ public sealed partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool RefreshedSince(int type, int mark) => mark >= 0 && indexRefreshes[type] != mark;
 
+    // Kept non-negative: a negative mark means unindexed.
+    void CountRefresh(int type) => indexRefreshes[type] = (indexRefreshes[type] + 1) & int.MaxValue;
+
     // A query term reads its count through this once per chunk; an unindexed or parallel term reads a count that never moves.
     internal ref readonly int RefreshCounter(int type, bool serial) =>
         ref serial && hasIndexes && layout.IndexBase[type] >= 0
@@ -128,7 +131,7 @@ public sealed partial class World
         {
             if (!KeyMoved(slot, ref before, ref after))
                 continue;
-            indexRefreshes[type]++;
+            CountRefresh(type);
             if (written)
                 indexStores[slot].Refresh(entity, ref after, context.ApplyingAt);
             else
@@ -163,7 +166,7 @@ public sealed partial class World
 
     void RefreshSlot(int slot, int type, Entity entity)
     {
-        indexRefreshes[type]++;
+        CountRefresh(type);
         indexStores[slot].Refresh(entity, context.ApplyingAt);
     }
 
@@ -172,7 +175,7 @@ public sealed partial class World
 
     internal void ClaimIndex(Entity entity, int slot, long position)
     {
-        indexRefreshes[layout.IndexSlotType[slot]]++;
+        CountRefresh(layout.IndexSlotType[slot]);
         indexStores[slot].Claim(entity, position);
     }
 

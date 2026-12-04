@@ -2,7 +2,7 @@ namespace Tralys.Ecs;
 
 internal readonly record struct WatchEvent(Entity Entity, int Type, LogKind Kind);
 
-internal sealed class WatchQueue(int slot, LogKinds[] kinds, bool takesRaises, int cap)
+internal sealed class WatchQueue(int slot, LogKinds[] kinds, bool takesRaises, int cap, ulong since)
 {
     public static readonly LogKinds Resyncs = LogKinds.Of(
         LogKind.Reattached,
@@ -25,11 +25,14 @@ internal sealed class WatchQueue(int slot, LogKinds[] kinds, bool takesRaises, i
     public List<Entity> Raised { get; private set; } = [];
     public bool Overflowed { get; private set; }
 
+    public ulong TakenAt { get; private set; } = since;
+
     // A collect works on what was queued before it began; what its callbacks change queues for the next.
-    public bool Take(out List<WatchEvent> events, out List<Entity> raised)
+    public bool Take(ulong until, out List<WatchEvent> events, out List<Entity> raised)
     {
         lock (raising)
         {
+            TakenAt = until;
             events = Events;
             raised = Raised;
             Events = takenEvents;

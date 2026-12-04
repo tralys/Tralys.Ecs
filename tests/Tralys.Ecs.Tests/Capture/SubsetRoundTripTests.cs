@@ -19,6 +19,41 @@ public sealed class SubsetRoundTripTests
     }
 
     [Test]
+    public async Task An_image_with_a_sparse_entity_field_restores_alike_every_time()
+    {
+        using var source = TestWorlds.Create();
+        var leader = source.Create();
+        var follower = source.Create();
+        source.Set(follower, new Lead { Target = leader });
+        var image = source.Capture([follower]);
+
+        using var target = TestWorlds.Create();
+        target.Create();
+        target.Restore(image);
+        var second = target.Restore(image);
+
+        await Assert
+            .That(target.Get<Lead>(second.Map(follower)).Target)
+            .IsEqualTo(second.Map(leader));
+    }
+
+    [Test]
+    public async Task Extracting_an_owner_leaves_behind_what_only_a_row_with_a_dead_key_names()
+    {
+        using var world = TestWorlds.Create();
+        var owner = world.Create();
+        var creditor = world.Create();
+        var witness = world.Create();
+        world.DebtRows(owner).Set(new Debt { Creditor = creditor, Witness = witness });
+        world.Destroy(creditor);
+        world.Playback();
+
+        world.Extract([owner]);
+
+        await Assert.That(world.Exists(witness)).IsTrue();
+    }
+
+    [Test]
     public async Task An_extracted_subset_restores_with_inner_refs_remapped_and_outer_refs_translated()
     {
         using var source = TestWorlds.Create();

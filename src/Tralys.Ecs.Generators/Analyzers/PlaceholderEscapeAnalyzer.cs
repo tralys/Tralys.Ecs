@@ -35,7 +35,8 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         if (!FromCommandsSource(EffectGraph.Unwrap(invocation.Instance), Body(invocation)))
             return;
         var inQuery =
-            context.ContainingSymbol is IMethodSymbol method && Symbols.Has(method, Symbols.Query);
+            context.ContainingSymbol is IMethodSymbol method
+            && (Symbols.Has(method, Symbols.Query) || Symbols.IsKernelExecute(method));
 
         var use = Consumer(invocation);
         if (Escape(use, inQuery) is { } how)
@@ -46,39 +47,51 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        ILocalSymbol? local = use switch
-        {
-            IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declarator } =>
-                declarator.Symbol,
-            ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } => target.Local,
-            _ => null,
-        };
-        if (local is null || Body(invocation) is not { } body)
+        if (Held(use) is not { } first || Body(invocation) is not { } body)
             return;
 
-        foreach (var operation in body.Descendants())
+        var followed = new List<HeldValue>();
+        var pending = new Stack<HeldValue>();
+        pending.Push(first);
+        while (pending.Count > 0)
         {
-            if (
-                EffectGraph.Unwrap(operation) is not ILocalReferenceOperation reference
-                || !SymbolEqualityComparer.Default.Equals(reference.Local, local)
-            )
+            var held = pending.Pop();
+            if (followed.Any(held.Same))
                 continue;
-            var consumer = Consumer(operation);
-            if (
-                consumer is ISimpleAssignmentOperation assignment
-                && ReferenceEquals(EffectGraph.Unwrap(assignment.Target), operation)
-            )
-                continue;
-            if (Escape(consumer, inQuery) is { } escape)
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        Diagnostics.PlaceholderEscapes,
-                        consumer.Syntax.GetLocation(),
-                        escape
-                    )
-                );
+            followed.Add(held);
+            foreach (var operation in body.Descendants())
+            {
+                if (!held.Is(operation))
+                    continue;
+                var reached = held.Reach(operation);
+                var consumer = Consumer(reached);
+                if (
+                    consumer is ISimpleAssignmentOperation assignment
+                    && ReferenceEquals(EffectGraph.Unwrap(assignment.Target), reached)
+                )
+                    continue;
+                if (Escape(consumer, inQuery) is { } escape)
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                            Diagnostics.PlaceholderEscapes,
+                            consumer.Syntax.GetLocation(),
+                            escape
+                        )
+                    );
+                else if (Held(consumer) is { } copy)
+                    pending.Push(copy);
+            }
         }
     }
+
+    static HeldValue? Held(IOperation consumer) =>
+        consumer switch
+        {
+            IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declarator } =>
+                new HeldValue(declarator.Symbol, []),
+            ISimpleAssignmentOperation { Target: var target } => HeldValue.Of(target),
+            _ => null,
+        };
 
     static string? Escape(IOperation consumer, bool inQuery) =>
         consumer switch
@@ -99,7 +112,8 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                 when EffectGraph.Unwrap(target)
                     is IFieldReferenceOperation
                         or IPropertyReferenceOperation
-                        or IArrayElementReferenceOperation => "stored outside the method",
+                        or IArrayElementReferenceOperation
+                    && HeldValue.InField(target) is null => "stored outside the method",
             IArgumentOperation { Parent: IInvocationOperation { TargetMethod: var method } }
                 when inQuery
                     && !method.Locations.Any(l => l.IsInSource)
@@ -108,7 +122,11 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
             _ => null,
         };
 
-    static bool FromCommandsSource(IOperation? instance, IOperation? body) =>
+    static bool FromCommandsSource(
+        IOperation? instance,
+        IOperation? body,
+        HashSet<ILocalSymbol>? followed = null
+    ) =>
         instance switch
         {
             IParameterReferenceOperation => true,
@@ -117,14 +135,17 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                 Property.Name: Symbols.Member.Commands,
                 Instance.Type: { } owner
             } => Symbols.Is(owner, Symbols.ChunkView),
-            ILocalReferenceOperation reference when body is not null => body.Descendants()
-                .OfType<IVariableDeclaratorOperation>()
-                .FirstOrDefault(d =>
-                    SymbolEqualityComparer.Default.Equals(d.Symbol, reference.Local)
-                )
-                ?.Initializer?.Value
-                is { } value
-                && FromCommandsSource(EffectGraph.Unwrap(value), body),
+            ILocalReferenceOperation reference when body is not null => (
+                followed ??= new(SymbolEqualityComparer.Default)
+            ).Add(reference.Local)
+                && body.Descendants()
+                    .OfType<IVariableDeclaratorOperation>()
+                    .FirstOrDefault(d =>
+                        SymbolEqualityComparer.Default.Equals(d.Symbol, reference.Local)
+                    )
+                    ?.Initializer?.Value
+                    is { } value
+                && FromCommandsSource(EffectGraph.Unwrap(value), body, followed),
             _ => false,
         };
 

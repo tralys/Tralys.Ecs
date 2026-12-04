@@ -467,8 +467,7 @@ public sealed partial class World
     internal List<Exception>? NotifyDestroying(
         ReadOnlySpan<Entity> leaving,
         LifecycleReason? reason,
-        bool freeze,
-        bool lastFirst = false
+        bool freeze
     )
     {
         if (!observers.AnyDestroy)
@@ -478,9 +477,8 @@ public sealed partial class World
         try
         {
             List<Exception>? errors = null;
-            for (var n = 0; n < leaving.Length; n++)
+            foreach (var entity in leaving)
             {
-                var entity = leaving[lastFirst ? leaving.Length - 1 - n : n];
                 observers.RunDestroy(
                     new ObserverContext(this, reason ?? ReleaseReason(entity)),
                     entity,
@@ -543,6 +541,7 @@ public sealed partial class World
         ReleaseIndexes(entity, held);
         if (placed)
             changes.Append(kind, entity, -1, reason);
+        ForgetReleased(entity.Index);
         allocator.Free(entity.Index);
     }
 

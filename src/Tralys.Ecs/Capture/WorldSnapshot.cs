@@ -274,7 +274,7 @@ public sealed partial class World
                     : [];
         }
         VerifyInvariants();
-        foreach (var attachment in attachmentOrder)
+        foreach (var attachment in attachmentOrder.ToArray())
             attachment.OnWorldRestored(
                 this,
                 new RestoreInfo(RestoreKind.Reset, LifecycleReason.Restored, default)

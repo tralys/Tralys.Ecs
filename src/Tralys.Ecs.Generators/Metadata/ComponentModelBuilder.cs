@@ -47,11 +47,13 @@ static class ComponentModelBuilder
                 new Problem(Diagnostics.NotPartial, location, Symbols.Name(notPartial ?? type))
             );
 
-        var generic = type.TypeParameters.Length > 0;
+        var generic = type.TypeParameters.Length > 0 || Symbols.InGenericType(type);
         if (type.GetAttributes().Count(a => KindOf(a) is not null) > 1)
             problems.Add(
                 new Problem(Diagnostics.MultipleDeclarations, location, Symbols.Name(type))
             );
+        if (!generic && Symbols.Visibility(type, "public") is null)
+            problems.Add(Invalid(location, type, NotVisible));
 
         var facts = Symbols.Declaration(type);
         var traits = 0;
@@ -113,7 +115,15 @@ static class ComponentModelBuilder
             }
         }
 
-        var fields = kind == DeclKind.Tag ? [] : Fields(type);
+        if (generic && aliases.Count > 0)
+            problems.Add(
+                Invalid(
+                    location,
+                    type,
+                    "carries [Alias] but is generic, so each of its closed instances would claim the same former name; drop [Alias]"
+                )
+            );
+        var fields = kind == DeclKind.Tag ? [] : Fields(type, location, problems);
         var walker = new LayoutWalker(compilation, type);
         if (kind != DeclKind.Tag)
             walker.Walk();
@@ -138,6 +148,14 @@ static class ComponentModelBuilder
             keyType = key is null ? null : Symbols.Full(key.Type);
             if (key is null)
                 problems.Add(new Problem(Diagnostics.RowsWithoutKey, location, Symbols.Name(type)));
+            else if (key.IsReadOnly || key.AssociatedSymbol is not null)
+                problems.Add(
+                    Invalid(
+                        location,
+                        type,
+                        $"marks '{key.AssociatedSymbol?.Name ?? key.Name}' [RowKey], but the generated RowKey setter assigns the key; make it a plain field that is not readonly"
+                    )
+                );
             else if (
                 (traits & Traits.PresenceMask) != 0
                 && PresenceMaskProblem(key.Type) is { } why
@@ -210,7 +228,17 @@ static class ComponentModelBuilder
             : $"'{Symbols.Name(key)}' is neither";
     }
 
-    static List<FieldModel> Fields(INamedTypeSymbol type)
+    const string NotVisible =
+        "is not visible to the generated EcsModule; make it, and each type it is nested in, public or internal and not file-local";
+
+    static Problem Invalid(LocationInfo? location, INamedTypeSymbol type, string why) =>
+        new(Diagnostics.InvalidDeclaration, location, Symbols.Name(type), why);
+
+    static List<FieldModel> Fields(
+        INamedTypeSymbol type,
+        LocationInfo? location,
+        List<Problem> problems
+    )
     {
         var fields = new List<FieldModel>();
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
@@ -222,6 +250,17 @@ static class ComponentModelBuilder
                 || field.IsFixedSizeBuffer
             )
                 continue;
+            if (field.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
+            {
+                problems.Add(
+                    Invalid(
+                        location,
+                        type,
+                        $"holds the pointer field '{field.Name}', which generated metadata cannot describe; store it as nint"
+                    )
+                );
+                continue;
+            }
             var capture = 0;
             var uses = new List<PassthroughModel>();
             foreach (var attribute in field.GetAttributes())
@@ -236,7 +275,7 @@ static class ComponentModelBuilder
             fields.Add(
                 new FieldModel(
                     field.Name,
-                    "v." + field.Name,
+                    "v." + Symbols.Identifier(field.Name),
                     field.Type is ITypeParameterSymbol p ? p.Name : Symbols.Full(field.Type),
                     capture,
                     new([.. uses])
@@ -302,8 +341,18 @@ static class ComponentModelBuilder
                     Problems = default,
                 }
                 : null;
+        if (definition is null)
+            problems.Add(
+                Invalid(
+                    location,
+                    closed,
+                    "is named by [ComponentInstance], but its definition is not declared [Component], [Tag], [Relation] or [Rows]; declare it"
+                )
+            );
+        else if (Symbols.Visibility(closed, "public") is null)
+            problems.Add(Invalid(location, closed, NotVisible));
 
-        var walker = new LayoutWalker(compilation, closed, compilation.Assembly);
+        var walker = new LayoutWalker(compilation, closed, compilation.Assembly, location);
         if (definition is { Kind: not DeclKind.Tag })
             walker.Walk();
         problems.AddRange(walker.Problems);

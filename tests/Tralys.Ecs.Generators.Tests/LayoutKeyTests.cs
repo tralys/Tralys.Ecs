@@ -80,6 +80,20 @@ public sealed class LayoutKeyTests
     }
 
     [Test]
+    public async Task A_buffer_handle_in_a_private_nested_field_is_out_of_reach()
+    {
+        GeneratorHarness.Compile(
+            "Layout",
+            Prelude
+                + "public struct Route { BufferHandle<int> stops; public int At; } [Component] public partial struct Probe { public Route Route; }",
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0008");
+    }
+
+    [Test]
     public async Task Spelling_out_the_default_layout_keeps_the_hash()
     {
         var implicitLayout = LayoutOf(

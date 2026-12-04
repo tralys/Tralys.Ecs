@@ -79,6 +79,12 @@ public partial struct Footnote
     public int Line;
 }
 
+[Component, Storage(StorageKind.Sparse)]
+public partial struct Lead
+{
+    public Entity Target;
+}
+
 [Component, ReplaceOnly]
 public partial struct Identity
 {
@@ -398,6 +404,9 @@ public partial struct Timekeeper
 {
     public Clock Clock;
 }
+
+[Bundle]
+public partial record struct Glider(Position Position, Velocity Velocity);
 
 static class TestWorlds
 {

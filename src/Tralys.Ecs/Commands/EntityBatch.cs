@@ -15,15 +15,15 @@ public ref struct EntityBatch
 {
     World? world;
     readonly Entity entity;
+    readonly long id;
+    readonly bool waits;
 
-    // Negative when the batch's changes wait for playback rather than its dispose.
-    readonly int epoch;
-
-    internal EntityBatch(World world, Entity entity, int epoch)
+    internal EntityBatch(World world, Entity entity, long id, bool waits)
     {
         this.world = world;
         this.entity = entity;
-        this.epoch = epoch;
+        this.id = id;
+        this.waits = waits;
     }
 
     readonly World Bound => world ?? throw new ObjectDisposedException(nameof(EntityBatch));
@@ -74,7 +74,6 @@ public ref struct EntityBatch
             return;
         var target = world;
         world = null;
-        if (epoch >= 0)
-            target.CloseBatch(entity, epoch);
+        target.CloseBatch(entity, id, waits);
     }
 }

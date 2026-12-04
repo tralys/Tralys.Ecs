@@ -86,7 +86,10 @@ public sealed partial class World
                 foreach (var source in store.SourcesOf(target))
                 {
                     var wave = doomedWaves[source.Index];
-                    if ((wave != 0 && wave <= doomedWaves[target.Index]) || !IsLive(source))
+                    if (
+                        (wave != 0 && wave <= doomedWaves[target.Index])
+                        || !Lives(source, Liveness.Applying)
+                    )
                         continue;
                     EndDoomed();
                     var name = registry[store.Type].Name;
@@ -122,7 +125,7 @@ public sealed partial class World
                 for (var edge = store.EdgeCount(member) - 1; edge >= 0; edge--)
                 {
                     var target = store.EdgeTarget(member, edge);
-                    if (doomedWaves[target.Index] != 0 || MayLive(target))
+                    if (doomedWaves[target.Index] != 0 || Lives(target, Liveness.Applying))
                         continue;
                     EndDoomed();
                     var name = registry[store.Type].Name;
@@ -148,13 +151,11 @@ public sealed partial class World
             ref var slot = ref allocator.Current(root);
             if (Unsafe.IsNullRef(ref slot) || !OwnsDestroy(slot) || doomedWaves[root.Index] != 0)
                 continue;
-            var start = doomed.Count;
-            DoomSubtree(root, 1);
-            // Children first, so a subtree is released bottom-up and each parent is still whole while its children go.
-            for (var d = doomed.Count - 1; d >= start; d--)
+            var first = finalising.Count;
+            AppendChildrenFirst(root, finalising);
+            for (var f = first; f < finalising.Count; f++)
             {
-                var member = doomed[d];
-                finalising.Add(member);
+                var member = finalising[f];
                 if (!OwnsDestroy(allocator.Slots[member.Index]))
                     attributed?.InheritDestroy(member.Index, root.Index);
             }
@@ -167,5 +168,25 @@ public sealed partial class World
                 attributed?.InheritDestroy(cascadeRoots[c].Index, member.Index);
         }
         EndDoomed();
+    }
+
+    // Children first, so a subtree is released bottom-up and each parent is still whole while its children go.
+    void AppendChildrenFirst(Entity root, List<Entity> into)
+    {
+        var start = doomed.Count;
+        DoomSubtree(root, 1);
+        for (var d = doomed.Count - 1; d >= start; d--)
+            into.Add(doomed[d]);
+    }
+
+    // Every child of a member must be a member, as a subset is once the children it leaves behind are unparented.
+    Entity[] ReleaseOrder(ReadOnlySpan<Entity> members)
+    {
+        var order = new List<Entity>(members.Length);
+        BeginDoomed();
+        foreach (var member in members)
+            AppendChildrenFirst(member, order);
+        EndDoomed();
+        return [.. order];
     }
 }

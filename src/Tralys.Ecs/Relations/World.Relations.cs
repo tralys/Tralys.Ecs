@@ -55,7 +55,7 @@ public sealed partial class World
         var store = RelatableStore<R>(source, target);
         if (RecordsEdge<R>(in steps, source, target, type, adds: true))
         {
-            CheckRelatable(type, source, target, asRecorded: true);
+            CheckRelatable(type, source, target, Liveness.Recorded);
             RecordEdge(in steps, type, CommandKind.Relate, source, target, payload);
             return;
         }
@@ -72,12 +72,16 @@ public sealed partial class World
         return RelationsOf<R>();
     }
 
-    internal void CheckRelatable(int type, Entity source, Entity target, bool asRecorded = false)
+    internal void CheckRelatable(
+        int type,
+        Entity source,
+        Entity target,
+        Liveness view = Liveness.Applying
+    )
     {
-        var lives = asRecorded
-            ? (LivesAsRecorded(source), LivesAsRecorded(target))
-            : (MayLive(source), MayLive(target));
-        if (Unrelatable(type, source, lives.Item1, target, lives.Item2) is { } error)
+        if (
+            Unrelatable(type, source, Lives(source, view), target, Lives(target, view)) is { } error
+        )
             throw error;
     }
 
@@ -100,10 +104,16 @@ public sealed partial class World
             $"{target} is being destroyed and {relation.Name} forbids destroying a target with surviving sources."
         );
 
-    bool MayLive(Entity entity) => IsLive(entity) || DyingProvisionally(entity);
+    internal enum Liveness : byte
+    {
+        Applying,
+        Recorded,
+    }
 
-    bool LivesAsRecorded(Entity entity) =>
-        allocator.IsCurrent(entity) && !AwayAsRecorded(entity, dying: true, detached: false);
+    bool Lives(Entity entity, Liveness view) =>
+        view == Liveness.Recorded
+            ? allocator.IsCurrent(entity) && !AwayAsRecorded(entity, dying: true, detached: false)
+            : IsLive(entity) || DyingProvisionally(entity);
 
     bool DyingProvisionally(Entity entity)
     {
@@ -173,7 +183,7 @@ public sealed partial class World
         var store = RelatableStore<R>(source, newTarget);
         if (RecordsEdge(in steps, type))
         {
-            CheckRelatable(type, source, newTarget, asRecorded: true);
+            CheckRelatable(type, source, newTarget, Liveness.Recorded);
             RecordEdge(
                 in steps,
                 type,
@@ -300,7 +310,7 @@ public sealed partial class World
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     void CheckTargetPolicy(Entity root)
     {
-        if (guardsTargets && IsLive(root) && AnyThrowEdge())
+        if (guardsTargets && Lives(root, Liveness.Applying) && AnyThrowEdge())
             CheckSurvivingSources(root);
     }
 

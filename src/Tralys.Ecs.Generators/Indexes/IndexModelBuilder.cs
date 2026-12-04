@@ -172,8 +172,10 @@ static class IndexModelBuilder
             keyType = types.Count == 1 ? types[0] : "(" + string.Join(", ", types) + ")";
             expression =
                 fields.Count == 1
-                    ? "v." + fields[0]
-                    : "(" + string.Join(", ", fields.Select(f => "v." + f)) + ")";
+                    ? "v." + Symbols.Identifier(fields[0])
+                    : "("
+                        + string.Join(", ", fields.Select(f => "v." + Symbols.Identifier(f)))
+                        + ")";
         }
         if (perParent)
         {

@@ -95,6 +95,50 @@ public sealed class TargetPolicyTests
             .IsEqualTo((LifecycleState.Alive, LifecycleState.Alive));
     }
 
+    sealed class HearsCrew : IRelationObserver<CrewOf>
+    {
+        public void OnRelated(
+            in ObserverContext context,
+            Entity source,
+            Entity target,
+            in CrewOf payload
+        ) { }
+
+        public void OnUnrelated(
+            in ObserverContext context,
+            Entity source,
+            Entity target,
+            in CrewOf payload
+        ) { }
+
+        public void OnRelationChanged(
+            in ObserverContext context,
+            Entity source,
+            Entity target,
+            in CrewOf oldPayload,
+            in CrewOf newPayload
+        ) { }
+    }
+
+    [Test]
+    public async Task A_cascade_deeper_than_the_round_limit_finishes_in_one_playback()
+    {
+        using var world = TestWorlds.Create();
+        world.Observers.OnRelation<CrewOf>(new HearsCrew());
+        var chain = new Entity[80];
+        chain[0] = world.Create();
+        for (var i = 1; i < chain.Length; i++)
+        {
+            chain[i] = world.Create();
+            world.Relate(chain[i], chain[i - 1], new CrewOf());
+        }
+
+        world.Destroy(chain[0]);
+        world.Playback();
+
+        await Assert.That(world.Exists(chain[^1])).IsFalse();
+    }
+
     sealed class Enlists(Entity ship, Entity crew) : IDestroyObserver
     {
         public void OnDestroy(in ObserverContext context, Entity entity)

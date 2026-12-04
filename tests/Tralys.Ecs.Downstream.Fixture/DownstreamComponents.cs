@@ -34,6 +34,14 @@ public partial struct Manifest
     public int Count;
 }
 
+[Rows]
+public partial struct Debt
+{
+    [RowKey]
+    public Entity Creditor;
+    public Entity Witness;
+}
+
 [Component]
 public partial struct Route
 {

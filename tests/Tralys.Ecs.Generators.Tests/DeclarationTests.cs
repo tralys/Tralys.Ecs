@@ -26,6 +26,19 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task A_file_local_component_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            "namespace App; [Tralys.Ecs.Component] file partial struct Speed { public float Value; }",
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0042");
+    }
+
+    [Test]
     public async Task Tracked_is_an_error_only_on_a_type_with_nothing_to_stamp()
     {
         var diagnostics = await Analyze(
