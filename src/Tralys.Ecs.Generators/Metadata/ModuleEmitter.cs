@@ -82,31 +82,25 @@ static class ModuleEmitter
 
         for (var i = scopes.Count - 1; i >= 0; i--)
             scopes[i].Dispose();
-        if (!model.Indexes.Items.IsEmpty)
+        if (model.IndexAccessor is { } indexes)
         {
             writer.Line();
-            IndexEmitter.Accessors(writer, model);
+            IndexEmitter.Accessors(writer, model, indexes);
         }
-        if (
-            model.Kind == DeclKind.Rows
-            && model.KeyType is { } rowKey
-            && model.AccessorVisibility.Length > 0
-        )
+        if (model.RowsAccessor is { } rows && model.KeyType is { } rowKey)
         {
             writer.Line();
-            RowsAccessors(writer, model, rowKey);
+            RowsAccessors(writer, model, rows, rowKey);
         }
         return writer.ToString();
     }
 
-    static void RowsAccessors(CodeWriter writer, TypeModel model, string key)
+    static void RowsAccessors(CodeWriter writer, TypeModel model, string accessor, string key)
     {
-        var owner =
-            string.Concat(model.Containers.Items.Select(c => c.Name)) + model.DeclarationName;
         var name = Symbols.RowsAccessor(model.DeclarationName);
         var arguments = $"<{key}, {model.FullName}>";
         var read = Effects.Declare(Effects.None);
-        using (writer.Block($"{model.AccessorVisibility} static class {owner}RowsAccess"))
+        using (writer.Block($"{model.AccessorVisibility} static class {accessor}"))
         {
             writer.Line(read);
             writer.Line(

@@ -12,6 +12,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An `EntityBatch` whose changes wait for the next playback is open until disposed, as one that applies at its dispose is:
   `Playback`, capture and the other settled-only calls throw inside it, and a walk opened in it leaves its records for the
   next playback.
+- The generated index and rows accessor classes of a nested type join the names of the types it is nested in with `_`:
+  `Outer.Inner`'s are `Outer_InnerIndexes` and `Outer_InnerRowsAccess`, where they were `OuterInnerIndexes` and
+  `OuterInnerRowsAccess`. Rename references to them. Two types whose accessor classes would still share a name in one
+  namespace, such as `A.B_C` and `A_B.C`, are each reported on their declaration (TECS0042), naming the class they share.
 - A type's capture shape covers the offset and size of each field and the offset of every entity and buffer handle it
   holds, as measured at run time, so reading refuses bytes laid out at other offsets with the same field types and order.
   Capture images are format version 3; images written by 0.3.0 are refused.

@@ -21,7 +21,10 @@ public sealed class EcsGenerator : IIncrementalGenerator
         var rows = Declarations(context, Symbols.Rows, DeclKind.Rows);
 
         foreach (var provider in new[] { components, tags, relations, rows })
-            context.RegisterSourceOutput(provider, EmitType);
+            context.RegisterSourceOutput(
+                provider.Select(static (model, _) => model with { Location = null }),
+                EmitType
+            );
 
         var instances = context.CompilationProvider.Select(
             static (compilation, _) =>
@@ -51,6 +54,19 @@ public sealed class EcsGenerator : IIncrementalGenerator
                         .. all.Right,
                     ])
             );
+        context.RegisterSourceOutput(
+            declared.Select(
+                static (types, _) =>
+                    new EquatableArray<AccessorClaim>([.. types.Items.SelectMany(AccessorClaim.Of)])
+            ),
+            ReportAccessorClashes
+        );
+        var placeless = declared.Select(
+            static (types, _) =>
+                new EquatableArray<TypeModel>([
+                    .. types.Items.Select(model => model with { Location = null }),
+                ])
+        );
 
         var referenced = context.CompilationProvider.Select(
             static (c, _) =>
@@ -65,7 +81,7 @@ public sealed class EcsGenerator : IIncrementalGenerator
                 ])
         );
         context.RegisterSourceOutput(
-            declared.Combine(instances).Combine(assembly).Combine(referenced),
+            placeless.Combine(instances).Combine(assembly).Combine(referenced),
             EmitModule
         );
 
@@ -172,6 +188,32 @@ public sealed class EcsGenerator : IIncrementalGenerator
                 ModuleEmitter.HintName(model.DisplayName) + ".Ecs.g.cs",
                 ModuleEmitter.Type(model)
             );
+    }
+
+    static void ReportAccessorClashes(
+        SourceProductionContext context,
+        EquatableArray<AccessorClaim> claims
+    )
+    {
+        foreach (var clash in claims.Items.GroupBy(c => (c.Namespace, c.Accessor)))
+        {
+            var claimants = clash.ToList();
+            if (claimants.Count < 2)
+                continue;
+            foreach (var claim in claimants)
+            {
+                var others = string.Join(
+                    ", ",
+                    claimants.Where(c => c != claim).Select(c => $"'{c.DisplayName}'")
+                );
+                new Problem(
+                    Diagnostics.InvalidDeclaration,
+                    claim.Location,
+                    claim.DisplayName,
+                    $"generates the accessor class '{claim.Accessor}', as {others} does; rename one of them"
+                ).Report(context);
+            }
+        }
     }
 
     static void EmitModule(

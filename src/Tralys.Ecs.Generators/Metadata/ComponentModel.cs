@@ -67,10 +67,41 @@ sealed record TypeModel(
     string? KeyField,
     string? KeyType,
     ulong Layout,
+    LocationInfo? Location,
     EquatableArray<Problem> Problems
 )
 {
     public bool CanEmit => Problems.Items.IsEmpty;
+
+    public string? IndexAccessor => Indexes.Items.IsEmpty ? null : AccessorOwner + "Indexes";
+
+    public string? RowsAccessor =>
+        Kind == DeclKind.Rows && KeyType is not null && AccessorVisibility.Length > 0
+            ? AccessorOwner + "RowsAccess"
+            : null;
+
+    string AccessorOwner =>
+        string.Join("_", Containers.Items.Select(c => c.Name).Append(DeclarationName));
+}
+
+readonly record struct AccessorClaim(
+    string Namespace,
+    string Accessor,
+    string DisplayName,
+    LocationInfo? Location
+)
+{
+    public static IEnumerable<AccessorClaim> Of(TypeModel model) =>
+        model.CanEmit
+            ? new[] { model.IndexAccessor, model.RowsAccessor }
+                .OfType<string>()
+                .Select(accessor => new AccessorClaim(
+                    model.Namespace,
+                    accessor,
+                    model.DisplayName,
+                    model.Location
+                ))
+            : [];
 }
 
 sealed record InstanceModel(

@@ -194,6 +194,7 @@ static class ComponentModelBuilder
             keyField,
             keyType,
             LayoutKey.Of(type),
+            location,
             new([.. problems])
         );
     }
@@ -338,6 +339,7 @@ static class ComponentModelBuilder
                 ? Build(compilation, open, "struct", declaring, kind) with
                 {
                     KeyType = ClosedKeyType(closed),
+                    Location = null,
                     Problems = default,
                 }
                 : null;

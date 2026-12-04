@@ -26,12 +26,10 @@ static class IndexEmitter
             );
     }
 
-    public static void Accessors(CodeWriter writer, TypeModel model)
+    public static void Accessors(CodeWriter writer, TypeModel model, string accessor)
     {
-        var owner =
-            string.Concat(model.Containers.Items.Select(c => c.Name)) + model.DeclarationName;
         var read = Effects.Declare(Effects.None);
-        using (writer.Block($"{model.AccessorVisibility} static class {owner}Indexes"))
+        using (writer.Block($"{model.AccessorVisibility} static class {accessor}"))
         {
             foreach (var index in model.Indexes.Items)
             {

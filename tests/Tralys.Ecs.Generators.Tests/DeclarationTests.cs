@@ -39,6 +39,29 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task Nested_types_whose_accessor_classes_share_a_name_are_both_errors()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            public partial class A { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct B_C { public int Id; } }
+            public partial class A_B { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct C { public int Id; } }
+            public partial class A_D { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct C { public int Id; } }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert
+            .That(diagnostics.Where(d => d.Id == "TECS0042").Select(d => d.GetMessage()))
+            .IsEquivalentTo([
+                "'App.A.B_C' generates the accessor class 'A_B_CIndexes', as 'App.A_B.C' does; rename one of them",
+                "'App.A_B.C' generates the accessor class 'A_B_CIndexes', as 'App.A.B_C' does; rename one of them",
+            ]);
+    }
+
+    [Test]
     public async Task Tracked_is_an_error_only_on_a_type_with_nothing_to_stamp()
     {
         var diagnostics = await Analyze(
