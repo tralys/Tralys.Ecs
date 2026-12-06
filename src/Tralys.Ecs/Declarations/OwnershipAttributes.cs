@@ -2,7 +2,7 @@ namespace Tralys.Ecs;
 
 /// <summary>Makes the declaring type the one writer of the component or tag <typeparamref name="T"/> in its compilation, and every other
 /// type there and in any assembly that references it a reader. <see cref="Entity"/> as <typeparamref name="T"/> owns the writes that name
-/// no type: untyped destroys and revivals, detaches, untyped writes, clears, resets and restores.</summary>
+/// no type: untyped destroys, revivals and reparents, detaches, untyped writes, clears, resets and restores.</summary>
 [AttributeUsage(
     AttributeTargets.Class | AttributeTargets.Struct,
     AllowMultiple = true,

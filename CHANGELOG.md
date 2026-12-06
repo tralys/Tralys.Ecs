@@ -5,6 +5,19 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `SetParent` and `ClearParent` are ownership writes: a child ends with its parent, and leaves a dying one alive, so the
+  untyped calls on `World`, `WorldEntity` and `Commands` are `[Owns<Entity>]`'s, as untyped destroys are.
+
+### Added
+
+- `World.SetParent<T>`, `World.ClearParent<T>` and their `WorldEntity` forms reparent a child that stores `T`, and throw
+  on one that does not; ownership checks them as writes of `T` where an owner holds it or the caller's assembly declares
+  it, and of `Entity` otherwise, as it does `Destroy<T>`.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added

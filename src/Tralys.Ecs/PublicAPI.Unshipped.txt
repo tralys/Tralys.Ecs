@@ -1,1 +1,5 @@
 #nullable enable
+Tralys.Ecs.World.ClearParent<T>(Tralys.Ecs.Entity child, string! file = "", int line = 0) -> void
+Tralys.Ecs.World.SetParent<T>(Tralys.Ecs.Entity child, Tralys.Ecs.Entity parent, int index = -1, string! file = "", int line = 0) -> void
+Tralys.Ecs.WorldEntity.ClearParent<T>(string! file = "", int line = 0) -> void
+Tralys.Ecs.WorldEntity.SetParent<T>(Tralys.Ecs.Entity parent, int index = -1, string! file = "", int line = 0) -> void

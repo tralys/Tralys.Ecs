@@ -293,6 +293,7 @@ public readonly ref struct Commands
     /// <exception cref="ArgumentException"><paramref name="parent"/> is null; use <see cref="ClearParent"/>.</exception>
     /// <exception cref="InvalidOperationException">An entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void SetParent(
         Entity child,
         Entity parent,
@@ -308,6 +309,7 @@ public readonly ref struct Commands
     /// <summary>Makes <paramref name="child"/> a root as <see cref="World.ClearParent"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void ClearParent(
         Entity child,
         [CallerFilePath] string file = "",

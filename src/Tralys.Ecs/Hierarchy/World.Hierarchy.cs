@@ -17,7 +17,10 @@ public sealed partial class World
     /// target from a source that outlives it, or out of a dying one it would revive a source of such an edge onto a dying
     /// target.</exception>
     /// <exception cref="InvalidOperationException">The move would make a cycle.</exception>
+    /// <remarks>The child then ends with <paramref name="parent"/>, so ownership checks the call as an untyped destroy; a child whose
+    /// lifetime the owner of its identity runs is moved with <see cref="SetParent{T}"/>.</remarks>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void SetParent(
         Entity child,
         Entity parent,
@@ -33,11 +36,39 @@ public sealed partial class World
         VerifyInvariants();
     }
 
+    /// <summary>As <see cref="SetParent"/>, for a child whose lifetime the owner of <typeparamref name="T"/> runs: ownership checks the call
+    /// as a write of <typeparamref name="T"/>, so only that owner hands the child's end to <paramref name="parent"/>.</summary>
+    /// <exception cref="ArgumentException"><paramref name="parent"/> is null; use <see cref="ClearParent{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="child"/> exists but stores no <typeparamref name="T"/>, or the move
+    /// would make a cycle.</exception>
+    /// <exception cref="TargetPolicyException">As <see cref="SetParent"/>.</exception>
+    [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes(Lifetime = true)]
+    public void SetParent<T>(
+        Entity child,
+        Entity parent,
+        int index = -1,
+        [CallerFilePath] string file = "",
+        [CallerLineNumber] int line = 0
+    )
+        where T : struct, IComponent
+    {
+        CheckParent(parent);
+        At(file, line);
+        CheckLifetimeOwner<T>(child);
+        if (!RecordsReparent(child, parent, index))
+            Reparent(child, parent, index, default);
+        VerifyInvariants();
+    }
+
     /// <summary>Takes <paramref name="child"/> out of its parent's children, making it a root; inside a query walk once the walk closes, and
     /// while it has changes waiting at the next playback.</summary>
     /// <exception cref="TargetPolicyException">Leaving a dying parent would revive the source of a <see cref="TargetPolicy.Throw"/> edge onto
     /// a dying target.</exception>
+    /// <remarks>Out of a dying parent the child lives on, so ownership checks the call as an untyped revival; a child whose lifetime the
+    /// owner of its identity runs is moved with <see cref="ClearParent{T}"/>.</remarks>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void ClearParent(
         Entity child,
         [CallerFilePath] string file = "",
@@ -45,6 +76,26 @@ public sealed partial class World
     )
     {
         At(file, line);
+        if (!RecordsReparent(child, default, -1))
+            Reparent(child, default, -1, default);
+        VerifyInvariants();
+    }
+
+    /// <summary>As <see cref="ClearParent"/>, for a child whose lifetime the owner of <typeparamref name="T"/> runs: ownership checks the
+    /// call as a write of <typeparamref name="T"/>.</summary>
+    /// <exception cref="InvalidOperationException"><paramref name="child"/> exists but stores no <typeparamref name="T"/>.</exception>
+    /// <exception cref="TargetPolicyException">As <see cref="ClearParent"/>.</exception>
+    [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes(Lifetime = true)]
+    public void ClearParent<T>(
+        Entity child,
+        [CallerFilePath] string file = "",
+        [CallerLineNumber] int line = 0
+    )
+        where T : struct, IComponent
+    {
+        At(file, line);
+        CheckLifetimeOwner<T>(child);
         if (!RecordsReparent(child, default, -1))
             Reparent(child, default, -1, default);
         VerifyInvariants();

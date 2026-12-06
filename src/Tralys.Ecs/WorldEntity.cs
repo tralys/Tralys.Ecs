@@ -182,6 +182,7 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
 
     /// <inheritdoc cref="Tralys.Ecs.World.SetParent"/>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void SetParent(
         Entity parent,
         int index = -1,
@@ -189,10 +190,29 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
         [CallerLineNumber] int line = 0
     ) => Bound.SetParent(Entity, parent, index, file: file, line: line);
 
+    /// <inheritdoc cref="Tralys.Ecs.World.SetParent{T}"/>
+    [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes(Lifetime = true)]
+    public void SetParent<T>(
+        Entity parent,
+        int index = -1,
+        [CallerFilePath] string file = "",
+        [CallerLineNumber] int line = 0
+    )
+        where T : struct, IComponent =>
+        Bound.SetParent<T>(Entity, parent, index, file: file, line: line);
+
     /// <inheritdoc cref="Tralys.Ecs.World.ClearParent"/>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void ClearParent([CallerFilePath] string file = "", [CallerLineNumber] int line = 0) =>
         Bound.ClearParent(Entity, file: file, line: line);
+
+    /// <inheritdoc cref="Tralys.Ecs.World.ClearParent{T}"/>
+    [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes(Lifetime = true)]
+    public void ClearParent<T>([CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+        where T : struct, IComponent => Bound.ClearParent<T>(Entity, file: file, line: line);
 
     /// <summary>Binds the view <typeparamref name="TView"/> to this entity; false when it does not exist or lacks a non-optional
     /// part.</summary>

@@ -376,7 +376,7 @@ public sealed class OwnershipTests
                     if (mark is null)
                         yield return $"{type.Name}.{method.Name}";
                     else if (
-                        method.Name is "Destroy" or "CancelDestroy"
+                        method.Name is "Destroy" or "CancelDestroy" or "SetParent" or "ClearParent"
                         && method.TypeParameters.Length > 0
                         && !mark.NamedArguments.Any(a =>
                             a is { Key: "Lifetime", Value.Value: true }
@@ -476,8 +476,6 @@ public sealed class OwnershipTests
         "Snapshot",
         "TrimExcess",
         "Untracked",
-        "SetParent",
-        "ClearParent",
         "Relate",
         "Unrelate",
         "Retarget",
