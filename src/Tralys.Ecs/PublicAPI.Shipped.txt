@@ -1509,3 +1509,7 @@ Tralys.Ecs.World.Destroy<T>(Tralys.Ecs.Entity entity, Tralys.Ecs.LifecycleReason
 Tralys.Ecs.WorldEntity.Destroy<T>(Tralys.Ecs.LifecycleReason reason = default(Tralys.Ecs.LifecycleReason), string! file = "", int line = 0) -> void
 Tralys.Ecs.WritesAttribute.Lifetime.get -> bool
 Tralys.Ecs.WritesAttribute.Lifetime.set -> void
+Tralys.Ecs.World.ClearParent<T>(Tralys.Ecs.Entity child, string! file = "", int line = 0) -> void
+Tralys.Ecs.World.SetParent<T>(Tralys.Ecs.Entity child, Tralys.Ecs.Entity parent, int index = -1, string! file = "", int line = 0) -> void
+Tralys.Ecs.WorldEntity.ClearParent<T>(string! file = "", int line = 0) -> void
+Tralys.Ecs.WorldEntity.SetParent<T>(Tralys.Ecs.Entity parent, int index = -1, string! file = "", int line = 0) -> void
