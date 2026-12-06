@@ -1492,3 +1492,20 @@ Tralys.Ecs.Generated.TermWrite<T>
 Tralys.Ecs.Generated.TermWrite<T>.TermWrite() -> void
 Tralys.Ecs.ICaptureBoundary.Include(Tralys.Ecs.WorldReader world, Tralys.Ecs.Entity candidate) -> bool
 Tralys.Ecs.IExternalRefTranslator.Translate(Tralys.Ecs.WorldReader world, Tralys.Ecs.Entity outside) -> Tralys.Ecs.ExternalRef
+Tralys.Ecs.ComponentAuthorityAttribute
+Tralys.Ecs.ComponentAuthorityAttribute.Assemblies.get -> string![]!
+Tralys.Ecs.ComponentAuthorityAttribute.ComponentAuthorityAttribute(params string![]! assemblies) -> void
+Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute
+Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute.ComponentOwnershipManifestAttribute(string![]! names) -> void
+Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute.Names.get -> string![]!
+Tralys.Ecs.WritesAttribute
+Tralys.Ecs.WritesAttribute.Component.get -> System.Type?
+Tralys.Ecs.WritesAttribute.WritesAttribute() -> void
+Tralys.Ecs.WritesAttribute.WritesAttribute(System.Type! component) -> void
+Tralys.Ecs.OwnsAttribute<T>
+Tralys.Ecs.OwnsAttribute<T>.OwnsAttribute() -> void
+Tralys.Ecs.World.CancelDestroy<T>(Tralys.Ecs.Entity entity, string! file = "", int line = 0) -> bool
+Tralys.Ecs.World.Destroy<T>(Tralys.Ecs.Entity entity, Tralys.Ecs.LifecycleReason reason = default(Tralys.Ecs.LifecycleReason), string! file = "", int line = 0) -> void
+Tralys.Ecs.WorldEntity.Destroy<T>(Tralys.Ecs.LifecycleReason reason = default(Tralys.Ecs.LifecycleReason), string! file = "", int line = 0) -> void
+Tralys.Ecs.WritesAttribute.Lifetime.get -> bool
+Tralys.Ecs.WritesAttribute.Lifetime.set -> void
