@@ -20,6 +20,28 @@ public sealed class CancelDestroyTests
     }
 
     [Test]
+    public async Task A_typed_destroy_or_cancel_ends_or_revives_only_an_entity_that_stores_its_type()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Health { Value = 1 });
+
+        await Assert
+            .That(() => world.Destroy<Velocity>(entity))
+            .Throws<InvalidOperationException>();
+        await Assert.That(world.StateOf(entity)).IsEqualTo(LifecycleState.Alive);
+
+        world.Destroy<Health>(entity);
+        await Assert
+            .That(() => world.CancelDestroy<Velocity>(entity))
+            .Throws<InvalidOperationException>();
+        await Assert.That(world.CancelDestroy<Health>(entity)).IsTrue();
+        world.Playback();
+
+        await Assert.That(world.StateOf(entity)).IsEqualTo(LifecycleState.Alive);
+    }
+
+    [Test]
     public async Task A_cancel_inside_a_batch_spares_a_child_of_a_pending_destroy_ancestor()
     {
         using var world = TestWorlds.Create();

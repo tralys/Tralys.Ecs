@@ -171,6 +171,7 @@ public sealed partial class World
             | Effects.OwnerThread
             | Effects.MovesRowBlocks
     )]
+    [Writes]
     public void Reset(WorldSnapshot baseline)
     {
         ArgumentNullException.ThrowIfNull(baseline);

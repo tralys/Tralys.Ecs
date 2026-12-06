@@ -23,6 +23,7 @@ public readonly ref struct Commands
     /// buffer.</summary>
     /// <exception cref="InvalidOperationException">The bundle holds a type outside the world's registry.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public Entity Create<TBundle>(
         in TBundle bundle,
         [CallerFilePath] string file = "",
@@ -43,6 +44,7 @@ public readonly ref struct Commands
     /// <summary>Marks the entity pending destroy as <see cref="World.Destroy"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Destroy(
         Entity entity,
         LifecycleReason reason = default,
@@ -58,6 +60,7 @@ public readonly ref struct Commands
     /// <summary>Takes the entity out of pending destroy as <see cref="World.CancelDestroy"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void CancelDestroy(
         Entity entity,
         [CallerFilePath] string file = "",
@@ -72,6 +75,7 @@ public readonly ref struct Commands
     /// <summary>Adds the tag as <see cref="World.Add{T}"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Add<T>(
         Entity entity,
         [CallerFilePath] string file = "",
@@ -81,6 +85,7 @@ public readonly ref struct Commands
 
     /// <summary><see cref="Set{T}"/> when <paramref name="value"/> has a value, otherwise <see cref="Remove{T}"/>.</summary>
     [Effect(Effects.Structural)]
+    [Writes]
     public void SetOrRemove<T>(
         Entity entity,
         in T? value,
@@ -99,6 +104,7 @@ public readonly ref struct Commands
     /// requirement or singleton claim.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Set<T>(
         Entity entity,
         in T value,
@@ -117,6 +123,7 @@ public readonly ref struct Commands
     /// <summary>Removes the component as <see cref="World.Remove{T}"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Remove<T>(
         Entity entity,
         [CallerFilePath] string file = "",
@@ -132,6 +139,7 @@ public readonly ref struct Commands
     /// <summary>Enables or disables the component as <see cref="World.SetEnabled{T}"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void SetEnabled<T>(
         Entity entity,
         bool enabled,
@@ -152,6 +160,7 @@ public readonly ref struct Commands
     /// <summary>Detaches the entity as <see cref="World.Detach"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Detach(
         Entity entity,
         LifecycleReason reason = default,
@@ -167,6 +176,7 @@ public readonly ref struct Commands
     /// <summary>Reattaches the entity as <see cref="World.Reattach"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Reattach(
         Entity entity,
         LifecycleReason reason = default,

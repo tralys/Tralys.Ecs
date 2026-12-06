@@ -84,11 +84,13 @@ public static class Plumbing
     public static bool Pending(in ChunkView chunk, int row) => chunk.IsPending(row);
 
     /// <summary>The column of value term <paramref name="term"/>, or an empty span when the archetype lacks it.</summary>
+    [Writes]
     [Effect(Effects.None)]
     public static Span<T> Column<T>(in ChunkView chunk, int term) => chunk.Column<T>(term);
 
     /// <summary>The column of value term <paramref name="term"/> for writing through <see cref="Edit{T}"/> or
     /// <see cref="FindEdit{T}(in TrackedSpan{T}, int, bool, out TermWrite{T})"/>.</summary>
+    [Writes]
     [Effect(Effects.None)]
     public static TrackedSpan<T> Tracked<T>(in ChunkView chunk, int term)
         where T : struct, IMutableComponent => chunk.Tracked<T>(term);
@@ -145,6 +147,7 @@ public static class Plumbing
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
+    [Writes]
     [Effect(Effects.None)]
     public static ref T Edit<T>(
         in TrackedSpan<T> span,
@@ -158,6 +161,7 @@ public static class Plumbing
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
+    [Writes]
     [Effect(Effects.None)]
     public static ref T FindEdit<T>(
         in TrackedSpan<T> span,
@@ -172,6 +176,7 @@ public static class Plumbing
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining
     )]
+    [Writes]
     [Effect(Effects.None)]
     public static ref T FindEdit<T>(
         in SparseTerm<T> term,
@@ -200,6 +205,7 @@ public static class Plumbing
 
     /// <summary>Frees replaced buffers, stamps <paramref name="row"/> and moves its index entries if its value changed, and reindexes it if
     /// its type's indexes were refreshed while the body ran; a value held by a waiting change is marked for that change's apply instead.</summary>
+    [Writes]
     [Effect(Effects.Mutates)]
     public static void Release<T>(
         in TrackedSpan<T> span,
@@ -211,6 +217,7 @@ public static class Plumbing
 
     /// <summary>As <see cref="Release{T}(in TrackedSpan{T}, int, ref T, in TermWrite{T})"/> for <paramref name="entity"/>'s value of a
     /// sparse term.</summary>
+    [Writes]
     [Effect(Effects.Mutates)]
     public static void Release<T>(
         in SparseTerm<T> term,
@@ -226,6 +233,7 @@ public static class Plumbing
         where T : struct, IDeclared => new(in value);
 
     /// <summary>A writable optional term over <paramref name="value"/>; a null ref makes it empty.</summary>
+    [Writes]
     [Effect(Effects.None)]
     public static OptionalRef<T> OptionalRef<T>(ref T value)
         where T : struct, IMutableComponent => new(ref value);

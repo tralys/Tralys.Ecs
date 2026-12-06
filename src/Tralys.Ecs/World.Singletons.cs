@@ -94,6 +94,7 @@ public sealed partial class World
     /// changed.</summary>
     /// <exception cref="InvalidOperationException">No entity holds <typeparamref name="T"/>, or its holder has it disabled.</exception>
     [Effect(Effects.Mutates)]
+    [Writes]
     public ComponentEdit<T> EditSingleton<T>()
         where T : struct, ISingleton, IMutableComponent
     {
@@ -106,6 +107,7 @@ public sealed partial class World
     /// <summary>Sets a singleton on its current holder, enabling a disabled one, or on the world-owned singleton entity; creating the owner,
     /// or an add or enable, waits where <see cref="Set{T}"/>'s would.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void SetSingleton<T>(
         in T value,
         [CallerFilePath] string file = "",

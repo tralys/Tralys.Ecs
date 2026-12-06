@@ -140,6 +140,44 @@ public sealed class EcsGenerator : IIncrementalGenerator
             )
             .WhereNotNull();
         context.RegisterSourceOutput(views, EmitView);
+
+        var owned = context
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                Symbols.Owns,
+                static (node, _) => node is TypeDeclarationSyntax,
+                static (ctx, _) =>
+                    new EquatableArray<string>([
+                        .. ctx
+                            .Attributes.Select(a =>
+                                a.AttributeClass?.TypeArguments.FirstOrDefault()
+                            )
+                            .OfType<ITypeSymbol>()
+                            .Select(Symbols.Name),
+                    ])
+            )
+            .Collect()
+            .Select(
+                static (all, _) =>
+                    new EquatableArray<string>([
+                        .. all.SelectMany(names => names.Items)
+                            .Distinct()
+                            .OrderBy(name => name, StringComparer.Ordinal),
+                    ])
+            );
+        context.RegisterSourceOutput(owned, EmitOwnership);
+    }
+
+    static void EmitOwnership(SourceProductionContext context, EquatableArray<string> owned)
+    {
+        if (owned.Items.IsEmpty)
+            return;
+        context.AddSource(
+            "ComponentOwnership.g.cs",
+            ModuleEmitter.Header
+                + "[assembly: global::Tralys.Ecs.Generated.ComponentOwnershipManifest(new string[] { "
+                + string.Join(", ", owned.Items.Select(name => "\"" + name + "\""))
+                + " })]\n"
+        );
     }
 
     static void EmitQuery(SourceProductionContext context, QueryModel model)

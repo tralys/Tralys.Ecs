@@ -33,6 +33,7 @@
 
   <ItemGroup>
     <Using Include="Tralys.Ecs.Generated" />
+    <Using Include="Tralys.Analyzers" />
   </ItemGroup>
 
   <ItemGroup>

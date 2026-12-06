@@ -73,12 +73,14 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
     /// <exception cref="InvalidOperationException">The entity lacks <typeparamref name="T"/>, holds it disabled, or does not
     /// exist.</exception>
     [Effect(Effects.Mutates)]
+    [Writes]
     public ComponentEdit<T> Edit<T>()
         where T : struct, IMutableComponent => Bound.Edit<T>(Entity);
 
     /// <summary>As <see cref="Edit{T}"/>, or an edit without a value when the entity lacks <typeparamref name="T"/>, holds it disabled,
     /// or does not exist.</summary>
     [Effect(Effects.Mutates)]
+    [Writes]
     public ComponentEdit<T> FindEdit<T>()
         where T : struct, IMutableComponent => Current ? World.FindEdit<T>(Entity) : default;
 
@@ -88,6 +90,7 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
     /// <exception cref="InvalidOperationException">The entity does not exist, or the add breaks a requirement, a singleton claim or a
     /// unique index.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void Set<T>(
         in T value,
         [CallerFilePath] string file = "",
@@ -97,6 +100,7 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
 
     /// <inheritdoc cref="World.Replace{T}"/>
     [Effect(Effects.Mutates)]
+    [Writes]
     public void Replace<T>(
         in T value,
         [CallerFilePath] string file = "",
@@ -106,12 +110,14 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
 
     /// <inheritdoc cref="Tralys.Ecs.World.Add{T}"/>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void Add<T>([CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where T : struct, ITag => Bound.Add<T>(Entity, file: file, line: line);
 
     /// <summary>An edit of the component, first set to <paramref name="initial"/>, and so enabled, when missing or disabled; an add or
     /// enable inside a query walk or an observer waits, as <see cref="Set{T}"/>'s does, while the edit writes the pending value.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public ComponentEdit<T> EditOrAdd<T>(
         in T initial = default,
         [CallerFilePath] string file = "",
@@ -122,6 +128,7 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
 
     /// <summary><see cref="Set{T}"/> when <paramref name="value"/> has a value, otherwise <see cref="Remove{T}"/>.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void SetOrRemove<T>(
         in T? value,
         [CallerFilePath] string file = "",
@@ -131,11 +138,13 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
 
     /// <inheritdoc cref="Tralys.Ecs.World.Remove{T}"/>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public bool Remove<T>([CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where T : struct, IComponent => Current && World.Remove<T>(Entity, file: file, line: line);
 
     /// <inheritdoc cref="Tralys.Ecs.World.SetEnabled{T}"/>
     [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes]
     public void SetEnabled<T>(
         bool enabled,
         [CallerFilePath] string file = "",
@@ -146,11 +155,22 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
 
     /// <inheritdoc cref="Tralys.Ecs.World.Destroy"/>
     [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes]
     public void Destroy(
         LifecycleReason reason = default,
         [CallerFilePath] string file = "",
         [CallerLineNumber] int line = 0
     ) => World?.Destroy(Entity, reason, file: file, line: line);
+
+    /// <inheritdoc cref="Tralys.Ecs.World.Destroy{T}"/>
+    [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes(Lifetime = true)]
+    public void Destroy<T>(
+        LifecycleReason reason = default,
+        [CallerFilePath] string file = "",
+        [CallerLineNumber] int line = 0
+    )
+        where T : struct, IComponent => World?.Destroy<T>(Entity, reason, file: file, line: line);
 
     /// <inheritdoc cref="Tralys.Ecs.World.Parent"/>
     [Effect(Effects.None)]

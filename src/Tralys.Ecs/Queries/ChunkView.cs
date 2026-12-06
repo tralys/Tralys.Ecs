@@ -107,6 +107,7 @@ public ref struct ChunkView
     /// <summary>The column of <typeparamref name="T"/> for writing through <see cref="TrackedSpan{T}.Edit"/>, which stamps a row and moves
     /// its index entries only if its value changed. The query must declare <typeparamref name="T"/> with <c>Write</c> or
     /// <c>OptionalWrite</c>. It holds stored values: a value recorded for a row's entity since is written through the world.</summary>
+    [Writes]
     public readonly TrackedSpan<T> Write<T>()
         where T : struct, IMutableComponent
     {
@@ -117,6 +118,7 @@ public ref struct ChunkView
 
     /// <summary>Writes that stamp nothing; consumers never see them as changes. Not for indexed or buffer-owning types, whose writes must be
     /// released through <see cref="Write{T}"/>.</summary>
+    [Writes]
     public readonly Span<T> WriteUntracked<T>()
         where T : struct, IMutableComponent
     {
@@ -462,6 +464,7 @@ public readonly ref struct SparseTerm<T>
 
     /// <summary>A write to the entity's value, through the value it recorded when it has one, or an edit without a value when it has
     /// none.</summary>
+    [Writes]
     public SparseEdit<T> Edit(Entity entity)
     {
         ref var slot = ref world.allocator.Current(entity);

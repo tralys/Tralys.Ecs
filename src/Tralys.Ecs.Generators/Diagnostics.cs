@@ -301,20 +301,58 @@ static class Diagnostics
         WellKnownDiagnosticTags.CompilationEnd
     );
 
-    public static readonly DiagnosticDescriptor OwnedElsewhere = Make(
-        "TECS0049",
+    public static readonly DiagnosticDescriptor WrittenOutsideOwner = Make(
+        "TECS0051",
         Declarations,
         DiagnosticSeverity.Error,
-        "Owned protocol step reached outside its owner",
-        "'{0}' is a step its owners run ({1}); reach it through them, so no path sequences the protocol by hand"
+        "Owned component written outside its owner",
+        "'{0}' writes '{1}', but {2}",
+        WellKnownDiagnosticTags.NotConfigurable
     );
 
-    public static readonly DiagnosticDescriptor AmbiguousOwner = Make(
-        "TECS0050",
+    public static readonly DiagnosticDescriptor SecondOwner = Make(
+        "TECS0052",
         Declarations,
         DiagnosticSeverity.Error,
-        "Owner name does not name exactly one member",
-        "'{0}' names {1} members of '{2}' as an owner; give the owner a name of its own, so the owned step admits exactly that member"
+        "Component owned twice in one assembly",
+        "'{0}' and '{1}' both own '{2}'; a component has one owner per assembly, so its writes have one place to look",
+        WellKnownDiagnosticTags.NotConfigurable
+    );
+
+    public static readonly DiagnosticDescriptor UnauthorizedOwner = Make(
+        "TECS0053",
+        Declarations,
+        DiagnosticSeverity.Error,
+        "Owner declared where the component may not be owned",
+        "'{0}' cannot own '{1}': {2}",
+        WellKnownDiagnosticTags.NotConfigurable
+    );
+
+    public static readonly DiagnosticDescriptor UnnamedWrite = Make(
+        "TECS0054",
+        Declarations,
+        DiagnosticSeverity.Error,
+        "Write of a component type the code cannot name",
+        "'{0}' writes '{1}', a type it cannot name, so no owner can be checked here; mark the member [Writes], so each call is checked with its concrete type",
+        WellKnownDiagnosticTags.NotConfigurable
+    );
+
+    public static readonly DiagnosticDescriptor UncheckedWriteMark = Make(
+        "TECS0056",
+        Declarations,
+        DiagnosticSeverity.Error,
+        "Write mark where its callers cannot be checked",
+        "'{0}' carries [Writes], but {1}, so its writes would reach no check; mark a sealed, non-virtual member or a sealed class",
+        WellKnownDiagnosticTags.NotConfigurable
+    );
+
+    public static readonly DiagnosticDescriptor SuppressedOwnership = Make(
+        "TECS0055",
+        Declarations,
+        DiagnosticSeverity.Error,
+        "A suppression names an ownership rule",
+        "{0} cannot be suppressed; fix what it reports",
+        WellKnownDiagnosticTags.NotConfigurable
     );
 
     public static readonly DiagnosticDescriptor MutationThroughReadonlyReference = Make(

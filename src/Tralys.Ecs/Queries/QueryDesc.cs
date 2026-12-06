@@ -61,6 +61,7 @@ public sealed class QueryDescBuilder
         where T : struct, IComponent => Add<T>(TermKind.Required, false);
 
     /// <summary>As <see cref="Read{T}"/>, and declares writes to <typeparamref name="T"/>.</summary>
+    [Writes]
     public QueryDescBuilder Write<T>()
         where T : struct, IMutableComponent => Add<T>(TermKind.Required, true);
 
@@ -69,6 +70,7 @@ public sealed class QueryDescBuilder
         where T : struct, IComponent => Add<T>(TermKind.Optional, false);
 
     /// <summary>As <see cref="Optional{T}()"/>, and declares writes to <typeparamref name="T"/>.</summary>
+    [Writes]
     public QueryDescBuilder OptionalWrite<T>()
         where T : struct, IMutableComponent => Add<T>(TermKind.Optional, true);
 

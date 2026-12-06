@@ -14,6 +14,7 @@ public sealed partial class World
             | Effects.OwnerThread
             | Effects.MovesRowBlocks
     )]
+    [Writes]
     public void Clear()
     {
         CheckWritable();
@@ -48,6 +49,7 @@ public sealed partial class World
     /// <summary>Removes <typeparamref name="T"/> from every entity storing it, enabled or disabled; each removal waits where
     /// <see cref="Remove{T}(Entity, string, int)"/>'s would.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void RemoveAll<T>([CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where T : struct, IComponent
     {

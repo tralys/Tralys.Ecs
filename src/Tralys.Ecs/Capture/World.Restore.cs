@@ -25,6 +25,7 @@ public sealed partial class World
             | Effects.OwnerThread
             | Effects.MovesRowBlocks
     )]
+    [Writes]
     public RestoreResult Restore(
         CaptureImage image,
         in RestoreOptions options = default,

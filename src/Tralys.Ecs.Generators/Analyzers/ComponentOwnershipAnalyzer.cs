@@ -1,0 +1,755 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Tralys.Ecs.Generators.Analyzers;
+
+/// <summary>A component or tag with an owner is written only by that owner: no other type in its compilation calls a write, holds a
+/// writable handle in a field or walks it by <c>ref</c> in a query, and no referencing compilation writes it at all. A component whose
+/// assembly names its authorities is written only in those assemblies. <c>[Owns&lt;Entity&gt;]</c> owns the writes that name no type.
+/// A plain <c>ref</c> parameter is not a write: whoever passes one obtained it through a write this checks.</summary>
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
+{
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
+        [
+            Diagnostics.WrittenOutsideOwner,
+            Diagnostics.SecondOwner,
+            Diagnostics.UnauthorizedOwner,
+            Diagnostics.UnnamedWrite,
+            Diagnostics.UncheckedWriteMark,
+        ];
+
+    public override void Initialize(AnalysisContext context)
+    {
+        context.ConfigureGeneratedCodeAnalysis(
+            GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics
+        );
+        context.EnableConcurrentExecution();
+        context.RegisterCompilationStartAction(start =>
+        {
+            if (Symbols.IsRuntime(start.Compilation.Assembly))
+                return;
+            var ownership = Ownership.Of(start.Compilation);
+            start.RegisterSymbolAction(
+                symbol => CheckOwner(symbol, ownership),
+                SymbolKind.NamedType
+            );
+            start.RegisterSymbolAction(
+                CheckWriteMark,
+                SymbolKind.NamedType,
+                SymbolKind.Method,
+                SymbolKind.Property
+            );
+            start.RegisterOperationAction(CheckLambdaMark, OperationKind.AnonymousFunction);
+            if (!ownership.Applies)
+                return;
+            start.RegisterOperationAction(
+                operation => CheckCall(operation, ownership),
+                OperationKind.Invocation,
+                OperationKind.MethodReference,
+                OperationKind.PropertyReference,
+                OperationKind.ObjectCreation
+            );
+            start.RegisterSymbolAction(
+                symbol => CheckSignature(symbol, ownership),
+                SymbolKind.Method,
+                SymbolKind.Field
+            );
+            start.RegisterOperationAction(
+                operation => CheckNested(operation, ownership),
+                OperationKind.LocalFunction,
+                OperationKind.AnonymousFunction
+            );
+        });
+    }
+
+    static void CheckOwner(SymbolAnalysisContext context, Ownership ownership)
+    {
+        var type = (INamedTypeSymbol)context.Symbol;
+        foreach (var attribute in type.GetAttributes())
+        {
+            if (
+                !Symbols.IsAttribute(attribute, Symbols.Owns)
+                || attribute.AttributeClass?.TypeArguments.FirstOrDefault()
+                    is not INamedTypeSymbol owned
+            )
+                continue;
+            var location =
+                attribute
+                    .ApplicationSyntaxReference?.GetSyntax(context.CancellationToken)
+                    .GetLocation()
+                ?? type.Locations.FirstOrDefault()
+                ?? Location.None;
+            if (ownership.Refusal(owned) is { } refusal)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        Diagnostics.UnauthorizedOwner,
+                        location,
+                        type.Name,
+                        Symbols.Name(owned),
+                        refusal
+                    )
+                );
+                continue;
+            }
+            foreach (var other in ownership.OwnersOf(owned))
+            {
+                if (!SymbolEqualityComparer.Default.Equals(other, type.OriginalDefinition))
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                            Diagnostics.SecondOwner,
+                            location,
+                            type.Name,
+                            other.Name,
+                            Symbols.Name(owned)
+                        )
+                    );
+            }
+        }
+    }
+
+    static void CheckWriteMark(SymbolAnalysisContext context)
+    {
+        var symbol = context.Symbol;
+        if (
+            context.IsGeneratedCode
+            || symbol is IMethodSymbol { AssociatedSymbol: not null }
+            || Symbols.Attribute(symbol, Symbols.Writes) is not { } mark
+        )
+            return;
+        if (UncheckedBecause(symbol) is not { } reason)
+            return;
+        context.ReportDiagnostic(
+            Diagnostic.Create(
+                Diagnostics.UncheckedWriteMark,
+                mark.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation()
+                    ?? symbol.Locations.FirstOrDefault()
+                    ?? Location.None,
+                symbol.Name,
+                reason
+            )
+        );
+    }
+
+    static void CheckLambdaMark(OperationAnalysisContext context)
+    {
+        var lambda = ((IAnonymousFunctionOperation)context.Operation).Symbol;
+        if (Symbols.Attribute(lambda, Symbols.Writes) is { } mark)
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    Diagnostics.UncheckedWriteMark,
+                    mark.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken)
+                        .GetLocation()
+                        ?? context.Operation.Syntax.GetLocation(),
+                    "lambda",
+                    "a call through a delegate is not checked"
+                )
+            );
+    }
+
+    static readonly ImmutableHashSet<string> CalledImplicitly =
+    [
+        "GetEnumerator",
+        "GetAsyncEnumerator",
+        "MoveNext",
+        "MoveNextAsync",
+        "Current",
+        "Dispose",
+        "DisposeAsync",
+        "Deconstruct",
+        "GetAwaiter",
+        "GetResult",
+    ];
+
+    static string? UncheckedBecause(ISymbol symbol)
+    {
+        if (symbol is INamedTypeSymbol type)
+            return type switch
+            {
+                { IsStatic: true } => "a static class is never constructed",
+                { TypeKind: not TypeKind.Class } => "a default value is never constructed",
+                { IsSealed: false } => "a subclass is constructed without it",
+                _ => null,
+            };
+        if (symbol.IsOverride || symbol.IsVirtual || symbol.IsAbstract)
+            return "a call through the member it overrides or a base is not checked";
+        if (
+            symbol is IMethodSymbol
+            {
+                MethodKind: MethodKind.UserDefinedOperator
+                    or MethodKind.Conversion
+                    or MethodKind.Destructor
+            }
+        )
+            return "an operator, conversion or finalizer runs where no call is checked";
+        if (CalledImplicitly.Contains(symbol.Name))
+            return "the language can call it implicitly, where no check runs";
+        if (Implements(symbol))
+            return "a call through the interface it implements is not checked";
+        return null;
+    }
+
+    static bool Implements(ISymbol member)
+    {
+        if (
+            member
+            is IMethodSymbol { ExplicitInterfaceImplementations.Length: > 0 }
+                or IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 }
+        )
+            return true;
+        var type = member.ContainingType;
+        foreach (var contract in type.AllInterfaces)
+        {
+            foreach (var required in contract.GetMembers())
+            {
+                if (
+                    SymbolEqualityComparer.Default.Equals(
+                        type.FindImplementationForInterfaceMember(required),
+                        member
+                    )
+                )
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    static void CheckCall(OperationAnalysisContext context, Ownership ownership)
+    {
+        var (member, method) = context.Operation switch
+        {
+            IInvocationOperation invocation => (
+                (ISymbol)invocation.TargetMethod,
+                invocation.TargetMethod
+            ),
+            IMethodReferenceOperation reference => (reference.Method, reference.Method),
+            IPropertyReferenceOperation property => ((ISymbol)property.Property, null),
+            IObjectCreationOperation { Type: INamedTypeSymbol created } => (created, null),
+            _ => default,
+        };
+        if (member is null)
+            return;
+        CheckConstructedThrough(context, member, method);
+        var definition = member is IMethodSymbol m
+            ? (m.ReducedFrom ?? m).OriginalDefinition
+            : member.OriginalDefinition;
+        if (Symbols.Attribute(definition, Symbols.Writes) is not { } writes)
+            return;
+        if (FromEcsGenerator(context.Operation.Syntax.SyntaxTree))
+            return;
+        var delegated = Delegated(
+            Enclosing(context.Operation) ?? context.ContainingSymbol,
+            ownership
+        );
+        var container = member as INamedTypeSymbol ?? member.ContainingType;
+        var lifetime = IsLifetime(writes);
+        foreach (var written in Written(writes, method, container, ownership))
+        {
+            if (
+                delegated.Any(d =>
+                    SymbolEqualityComparer.Default.Equals(d.Type, written)
+                    && (d.Lifetime || !lifetime || written is not ITypeParameterSymbol)
+                )
+            )
+                continue;
+            Check(
+                context.ReportDiagnostic,
+                context.Operation.Syntax.GetLocation(),
+                Writer(context.ContainingSymbol),
+                written,
+                ownership
+            );
+        }
+    }
+
+    static void CheckConstructedThrough(
+        OperationAnalysisContext context,
+        ISymbol member,
+        IMethodSymbol? method
+    )
+    {
+        var type = member as INamedTypeSymbol ?? member.ContainingType;
+        var pairs = (method?.TypeParameters ?? []).Zip(
+            method?.TypeArguments ?? [],
+            (p, a) => (p, a)
+        );
+        for (var t = type; t is not null; t = t.ContainingType)
+            pairs = pairs.Concat(t.TypeParameters.Zip(t.TypeArguments, (p, a) => (p, a)));
+        foreach (var (parameter, argument) in pairs)
+        {
+            if (
+                parameter.HasConstructorConstraint
+                && Symbols.Attribute(argument, Symbols.Writes) is not null
+            )
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        Diagnostics.UncheckedWriteMark,
+                        context.Operation.Syntax.GetLocation(),
+                        argument.Name,
+                        "a new() constraint constructs it where no check runs"
+                    )
+                );
+        }
+    }
+
+    static bool IsLifetime(AttributeData writes) =>
+        writes.NamedArguments.Any(a => a is { Key: "Lifetime", Value.Value: true });
+
+    // The analysis reports the outer member as an operation's container, not the lambda or local function around it.
+    static ISymbol? Enclosing(IOperation operation)
+    {
+        for (var parent = operation.Parent; parent is not null; parent = parent.Parent)
+        {
+            if (parent is ILocalFunctionOperation local)
+                return local.Symbol;
+            if (parent is IAnonymousFunctionOperation lambda)
+                return lambda.Symbol;
+        }
+        return null;
+    }
+
+    static ImmutableArray<(ITypeSymbol Type, bool Lifetime)> Delegated(
+        ISymbol containing,
+        Ownership ownership
+    )
+    {
+        var delegated = ImmutableArray.CreateBuilder<(ITypeSymbol, bool)>();
+        var symbol = containing;
+        for (; ; symbol = symbol.ContainingSymbol)
+        {
+            var member = symbol is IMethodSymbol { AssociatedSymbol: { } associated }
+                ? associated
+                : symbol;
+            if (Symbols.Attribute(member, Symbols.Writes) is { } writes)
+            {
+                foreach (
+                    var written in Written(
+                        writes,
+                        member as IMethodSymbol,
+                        member.ContainingType,
+                        ownership
+                    )
+                )
+                    delegated.Add((written, IsLifetime(writes)));
+                break;
+            }
+            if (
+                symbol
+                is not IMethodSymbol
+                {
+                    MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction
+                }
+            )
+                break;
+        }
+        if (
+            Member(containing) is { IsStatic: false, ContainingType: { } owner }
+            && Symbols.Attribute(owner, Symbols.Writes) is { } constructed
+        )
+        {
+            foreach (var written in Written(constructed, null, owner, ownership))
+                delegated.Add((written, IsLifetime(constructed)));
+        }
+        return delegated.ToImmutable();
+    }
+
+    static void CheckSignature(SymbolAnalysisContext context, Ownership ownership)
+    {
+        if (context.Symbol.IsImplicitlyDeclared || context.IsGeneratedCode)
+            return;
+        switch (context.Symbol)
+        {
+            case IMethodSymbol method:
+                CheckParameters(context.ReportDiagnostic, method, ownership);
+                break;
+            case IFieldSymbol field when Handle(field.Type) is { } held:
+                Check(
+                    context.ReportDiagnostic,
+                    field.Locations.FirstOrDefault() ?? Location.None,
+                    field.ContainingType,
+                    held,
+                    ownership
+                );
+                break;
+        }
+    }
+
+    static void CheckNested(OperationAnalysisContext context, Ownership ownership)
+    {
+        var method = context.Operation switch
+        {
+            ILocalFunctionOperation local => local.Symbol,
+            IAnonymousFunctionOperation lambda => lambda.Symbol,
+            _ => null,
+        };
+        if (method is not null && !context.IsGeneratedCode)
+            CheckParameters(context.ReportDiagnostic, method, ownership);
+    }
+
+    static void CheckParameters(
+        Action<Diagnostic> report,
+        IMethodSymbol method,
+        Ownership ownership
+    )
+    {
+        if (!Symbols.Has(method, Symbols.Query) && !Symbols.Has(method, Symbols.Collect))
+            return;
+        var writer = Writer(method);
+        var delegated = Delegated(method, ownership);
+        foreach (var parameter in method.Parameters)
+        {
+            var written =
+                parameter.RefKind == RefKind.Ref && Symbols.Facts(parameter.Type) is not null
+                    ? parameter.Type
+                    : Handle(parameter.Type);
+            if (
+                written is not null
+                && !delegated.Any(d => SymbolEqualityComparer.Default.Equals(d.Type, written))
+            )
+                Check(
+                    report,
+                    parameter.Locations.FirstOrDefault()
+                        ?? method.Locations.FirstOrDefault()
+                        ?? Location.None,
+                    writer,
+                    written,
+                    ownership
+                );
+        }
+    }
+
+    static void Check(
+        Action<Diagnostic> report,
+        Location location,
+        INamedTypeSymbol? writer,
+        ITypeSymbol written,
+        Ownership ownership
+    )
+    {
+        if (
+            written is ITypeParameterSymbol
+            || written is INamedTypeSymbol open
+                && Ownership.IsOpen(open)
+                && !ownership.OwnsEveryInstance(open, writer)
+        )
+        {
+            report(
+                Diagnostic.Create(
+                    Diagnostics.UnnamedWrite,
+                    location,
+                    writer?.Name ?? "?",
+                    written.ToDisplayString()
+                )
+            );
+            return;
+        }
+        if (written is INamedTypeSymbol closedOver && Ownership.IsOpen(closedOver))
+            return;
+        if (ownership.Denial(written, writer) is { } denial)
+            report(
+                Diagnostic.Create(
+                    Diagnostics.WrittenOutsideOwner,
+                    location,
+                    writer?.Name ?? "?",
+                    Symbols.Name(written),
+                    denial
+                )
+            );
+    }
+
+    // It writes only what a query, view or bundle declares, and the declaration is checked where it is written.
+    static bool FromEcsGenerator(SyntaxTree tree) =>
+        tree.FilePath.IndexOf(typeof(EcsGenerator).FullName, StringComparison.Ordinal) >= 0;
+
+    static ISymbol? Member(ISymbol symbol)
+    {
+        while (
+            symbol
+                is IMethodSymbol
+                {
+                    MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction
+                }
+        )
+            symbol = symbol.ContainingSymbol;
+        return symbol is IMethodSymbol { AssociatedSymbol: { } associated } ? associated : symbol;
+    }
+
+    static INamedTypeSymbol? Writer(ISymbol symbol) =>
+        Member(symbol) is INamedTypeSymbol type ? type : Member(symbol)?.ContainingType;
+
+    // A type nobody owns is its declaring assembly's; elsewhere a lifetime call through it protects no body, so it is the entity's.
+    static IEnumerable<ITypeSymbol> Written(
+        AttributeData writes,
+        IMethodSymbol? method,
+        INamedTypeSymbol container,
+        Ownership? ownership
+    )
+    {
+        var lifetime = IsLifetime(writes);
+        foreach (var written in Named(writes, method, container, ownership?.Entity))
+            yield return lifetime && ownership?.Entity is { } entity && !ownership.EndsHere(written)
+                ? entity
+                : written;
+    }
+
+    static IEnumerable<ITypeSymbol> Named(
+        AttributeData writes,
+        IMethodSymbol? method,
+        INamedTypeSymbol container,
+        ITypeSymbol? entity
+    )
+    {
+        if (writes.ConstructorArguments.FirstOrDefault().Value is ITypeSymbol named)
+        {
+            yield return named;
+            yield break;
+        }
+        var found = false;
+        if (method is not null)
+        {
+            var full = method.ReducedFrom is null
+                ? method
+                : method.GetConstructedReducedFrom() ?? method;
+            var definition = full.OriginalDefinition;
+            var arguments = full.TypeArguments;
+            for (var i = 0; i < definition.TypeParameters.Length; i++)
+            {
+                var parameter = definition.TypeParameters[i];
+                if (IsComponentParameter(parameter))
+                {
+                    found = true;
+                    yield return arguments[i];
+                }
+                else if (IsBundleParameter(parameter))
+                {
+                    found = true;
+                    foreach (var part in Parts(arguments[i]))
+                        yield return part;
+                }
+            }
+        }
+        if (found)
+            yield break;
+        var type = container.OriginalDefinition;
+        for (var i = 0; i < type.TypeParameters.Length; i++)
+        {
+            if (IsComponentParameter(type.TypeParameters[i]))
+            {
+                found = true;
+                yield return container.TypeArguments[i];
+            }
+        }
+        if (!found && entity is not null)
+            yield return entity;
+    }
+
+    static IEnumerable<ITypeSymbol> Parts(ITypeSymbol bundle)
+    {
+        if (bundle is ITypeParameterSymbol)
+        {
+            yield return bundle;
+            yield break;
+        }
+        foreach (var field in bundle.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (!field.IsStatic && Symbols.Facts(field.Type) is not null)
+                yield return field.Type;
+        }
+    }
+
+    static bool IsComponentParameter(ITypeParameterSymbol parameter) =>
+        parameter.ConstraintTypes.Any(constraint =>
+            Symbols.Is(constraint, Symbols.IComponent)
+            || constraint.AllInterfaces.Any(i => Symbols.Is(i, Symbols.IComponent))
+        );
+
+    static bool IsBundleParameter(ITypeParameterSymbol parameter) =>
+        parameter.ConstraintTypes.Any(constraint => Symbols.Is(constraint, Symbols.IBundle));
+
+    static ITypeSymbol? Handle(ITypeSymbol type) =>
+        type is INamedTypeSymbol { TypeArguments.Length: 1 } named
+        && (
+            Symbols.Is(named, Symbols.ComponentEdit)
+            || Symbols.Is(named, Symbols.OptionalRef)
+            || Symbols.Is(named, Symbols.RefLookup)
+            || Symbols.Is(named, Symbols.TrackedSpan)
+            || Symbols.Is(named, Symbols.ColumnEdit)
+            || Symbols.Is(named, Symbols.SparseEdit)
+        )
+            ? named.TypeArguments[0]
+            : null;
+}
+
+/// <summary>Who may write what in one compilation: its owners, the types referenced assemblies own, and the authorities they name.</summary>
+sealed class Ownership
+{
+    readonly Compilation compilation;
+    readonly Dictionary<ITypeSymbol, List<INamedTypeSymbol>> owners;
+    readonly Dictionary<string, string> elsewhere;
+    readonly Dictionary<IAssemblySymbol, string[]> authorities;
+
+    Ownership(
+        Compilation compilation,
+        Dictionary<ITypeSymbol, List<INamedTypeSymbol>> owners,
+        Dictionary<string, string> elsewhere,
+        Dictionary<IAssemblySymbol, string[]> authorities
+    )
+    {
+        this.compilation = compilation;
+        this.owners = owners;
+        this.elsewhere = elsewhere;
+        this.authorities = authorities;
+    }
+
+    public bool Applies => owners.Count > 0 || elsewhere.Count > 0 || authorities.Count > 0;
+
+    public static Ownership Of(Compilation compilation)
+    {
+        var owners = new Dictionary<ITypeSymbol, List<INamedTypeSymbol>>(
+            SymbolEqualityComparer.Default
+        );
+        foreach (var type in EffectGraph.Types(compilation.Assembly.GlobalNamespace))
+        {
+            foreach (var attribute in type.GetAttributes())
+            {
+                if (
+                    Symbols.IsAttribute(attribute, Symbols.Owns)
+                    && attribute.AttributeClass?.TypeArguments.FirstOrDefault() is { } owned
+                )
+                {
+                    if (!owners.TryGetValue(owned, out var list))
+                        owners[owned] = list = [];
+                    list.Add(type.OriginalDefinition);
+                }
+            }
+        }
+
+        var elsewhere = new Dictionary<string, string>(StringComparer.Ordinal);
+        var authorities = new Dictionary<IAssemblySymbol, string[]>(SymbolEqualityComparer.Default);
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            foreach (var attribute in assembly.GetAttributes())
+            {
+                var manifest = Symbols.IsAttribute(attribute, Symbols.OwnershipManifest);
+                if (
+                    !(manifest || Symbols.IsAttribute(attribute, Symbols.ComponentAuthority))
+                    || attribute.ConstructorArguments.Length != 1
+                    || attribute.ConstructorArguments[0].Kind != TypedConstantKind.Array
+                )
+                    continue;
+                var names = attribute
+                    .ConstructorArguments[0]
+                    .Values.Select(v => v.Value)
+                    .OfType<string>()
+                    .ToArray();
+                if (!manifest)
+                {
+                    authorities[assembly] = names;
+                    continue;
+                }
+                foreach (var name in names)
+                {
+                    if (!elsewhere.ContainsKey(name))
+                        elsewhere[name] = assembly.Name;
+                }
+            }
+        }
+        return new Ownership(compilation, owners, elsewhere, authorities);
+    }
+
+    public ITypeSymbol? Entity => compilation.GetTypeByMetadataName(Symbols.Entity);
+
+    public static bool IsOpen(INamedTypeSymbol type) =>
+        type.TypeArguments.Any(argument =>
+            argument is ITypeParameterSymbol || argument is INamedTypeSymbol named && IsOpen(named)
+        );
+
+    public bool OwnsEveryInstance(INamedTypeSymbol open, INamedTypeSymbol? writer)
+    {
+        var definition = open.OriginalDefinition;
+        var prefix = Symbols.Name(definition);
+        prefix = prefix.Substring(0, prefix.IndexOf('<') + 1);
+        if (elsewhere.Keys.Any(name => name.StartsWith(prefix, StringComparison.Ordinal)))
+            return false;
+        if (
+            !SymbolEqualityComparer.Default.Equals(
+                definition.ContainingAssembly,
+                compilation.Assembly
+            )
+            && authorities.TryGetValue(definition.ContainingAssembly, out var names)
+            && !names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
+        )
+            return false;
+        var instances = owners
+            .Where(pair =>
+                pair.Key is INamedTypeSymbol closed
+                && SymbolEqualityComparer.Default.Equals(closed.OriginalDefinition, definition)
+            )
+            .ToList();
+        if (instances.Count == 0)
+            return true;
+        return instances.All(pair => Denial(pair.Key, writer) is null);
+    }
+
+    public bool EndsHere(ITypeSymbol type) =>
+        type is ITypeParameterSymbol
+        || SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly)
+        || owners.ContainsKey(type)
+        || elsewhere.ContainsKey(Symbols.Name(type))
+        || type.ContainingAssembly is { } assembly
+            && !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
+            && authorities.ContainsKey(assembly);
+
+    public IEnumerable<INamedTypeSymbol> OwnersOf(ITypeSymbol owned) =>
+        owners.TryGetValue(owned, out var list) ? list : [];
+
+    public string? Refusal(ITypeSymbol owned)
+    {
+        if (Symbols.Is(owned, Symbols.Entity))
+            return elsewhere.TryGetValue(Symbols.Name(owned), out var holder)
+                ? $"'{holder}' owns it, and every assembly that references it ends bodies through its owners"
+                : null;
+        if (Symbols.Facts(owned) is null)
+            return "it is not a declared component or tag";
+        if (SymbolEqualityComparer.Default.Equals(owned.ContainingAssembly, compilation.Assembly))
+            return null;
+        if (!authorities.TryGetValue(owned.ContainingAssembly, out var names))
+            return $"'{owned.ContainingAssembly.Name}' declares it and names no authorities, so only it may own it";
+        return names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
+            ? null
+            : $"'{owned.ContainingAssembly.Name}' names only {Describe(names)} as its authorities";
+    }
+
+    public string? Denial(ITypeSymbol written, INamedTypeSymbol? writer)
+    {
+        if (owners.TryGetValue(written, out var list))
+        {
+            for (var type = writer; type is not null; type = type.ContainingType)
+            {
+                if (list.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default))
+                    return null;
+            }
+            return $"only '{list[0].Name}' writes in this assembly";
+        }
+        if (elsewhere.TryGetValue(Symbols.Name(written), out var owner))
+            return $"'{owner}' owns it; write through its owner";
+        if (
+            !Symbols.Is(written, Symbols.Entity)
+            && !SymbolEqualityComparer.Default.Equals(
+                written.ContainingAssembly,
+                compilation.Assembly
+            )
+            && authorities.TryGetValue(written.ContainingAssembly, out var names)
+        )
+            return names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
+                ? $"this assembly may own it but names no owner; give the type that writes it [Owns<{Symbols.Name(written)}>]"
+                : $"only {Describe(names)} may write it; write through their owner";
+        return null;
+    }
+
+    static string Describe(string[] names) =>
+        names.Length == 0 ? "no assembly" : string.Join(", ", names.Select(n => "'" + n + "'"));
+}

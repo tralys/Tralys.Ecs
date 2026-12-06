@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
@@ -736,84 +735,6 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
-    public async Task On_the_runtime_an_owned_step_is_reached_only_from_its_owners_or_their_named_members()
-    {
-        var flagged = await RuntimeOwnership(
-            """
-            internal sealed class Store
-            {
-                [OwnedBy(typeof(Slot<>))]
-                [OwnedBy(typeof(World), nameof(World.Stamp))]
-                internal void Write() { }
-
-                internal int Policy
-                {
-                    [OwnedBy(typeof(Slot<>))]
-                    get => 0;
-                }
-            }
-
-            internal struct Slot<T>
-            {
-                internal static int Release(Store store)
-                {
-                    store.Write();
-                    return store.Policy;
-                }
-            }
-
-            public sealed class World
-            {
-                internal void Stamp(Store store) => store.Write();
-
-                internal void Restamp(Store store) => store.Write();
-            }
-
-            internal static class Outsider
-            {
-                internal static void Write(Store store) => store.Write();
-
-                internal static System.Action Defer(Store store) => store.Write;
-
-                internal static int Read(Store store) => store.Policy;
-            }
-            """
-        );
-
-        await Assert
-            .That(flagged)
-            .IsEquivalentTo([
-                "TECS0049 World.Restamp",
-                "TECS0049 Outsider.Write",
-                "TECS0049 Outsider.Defer",
-                "TECS0049 Outsider.Read",
-            ]);
-    }
-
-    [Test]
-    public async Task An_owner_name_that_names_overloads_is_rejected()
-    {
-        var flagged = await RuntimeOwnership(
-            """
-            internal sealed class Store
-            {
-                [OwnedBy(typeof(World), nameof(World.Stamp))]
-                internal void Write() { }
-            }
-
-            public sealed class World
-            {
-                internal void Stamp(Store store) => store.Write();
-
-                internal void Stamp(Store store, int round) => store.Write();
-            }
-            """
-        );
-
-        await Assert.That(flagged).IsEquivalentTo(["TECS0050 Store.Write"]);
-    }
-
-    [Test]
     public async Task A_helper_that_declares_caller_info_and_forwards_none_is_flagged()
     {
         var ids = await Analyze(
@@ -947,58 +868,6 @@ public sealed class AnalyzerAccuracyTests
             .WithAnalyzers([new EffectClosureAnalyzer()])
             .GetAnalyzerDiagnosticsAsync();
         return [.. diagnostics.Select(d => (d.Id, d.GetMessage().Split('\'')[1]))];
-    }
-
-    static async Task<ImmutableArray<string>> RuntimeOwnership(string types)
-    {
-        var compilation = Runtime(
-            $$"""
-            namespace Tralys.Ecs.Generated
-            {
-                [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Field)]
-                internal sealed class EffectAttribute : System.Attribute;
-
-                [System.AttributeUsage(System.AttributeTargets.Method, AllowMultiple = true)]
-                internal sealed class OwnedByAttribute : System.Attribute
-                {
-                    public OwnedByAttribute(params System.Type[] owners) { }
-
-                    public OwnedByAttribute(System.Type owner, params string[] members) { }
-                }
-            }
-
-            namespace Tralys.Ecs
-            {
-                using Tralys.Ecs.Generated;
-
-                {{types}}
-            }
-            """
-        );
-        var model = compilation.GetSemanticModel(compilation.SyntaxTrees.Single());
-        var diagnostics = await compilation
-            .WithAnalyzers([new OwnedByAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
-        return
-        [
-            .. diagnostics
-                .Select(d =>
-                    (
-                        d.Id,
-                        Member: model.GetDeclaredSymbol(
-                            model
-                                .SyntaxTree.GetRoot()
-                                .FindNode(d.Location.SourceSpan)
-                                .AncestorsAndSelf()
-                                .OfType<MemberDeclarationSyntax>()
-                                .First()
-                        )
-                    )
-                )
-                .Select(found =>
-                    $"{found.Id} {found.Member?.ContainingType.Name}.{found.Member?.Name}"
-                ),
-        ];
     }
 
     static CSharpCompilation Runtime(string source) =>

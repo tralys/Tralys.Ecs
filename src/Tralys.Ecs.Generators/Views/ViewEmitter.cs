@@ -158,6 +158,8 @@ static class ViewEmitter
 
     static readonly string WriteEffect = Effects.Declare(Effects.Mutates);
 
+    static string Writes(ViewPart part) => $"[global::Tralys.Ecs.Writes(typeof({part.Type}))]";
+
     const string CallerInfo =
         "[global::System.Runtime.CompilerServices.CallerFilePath] string file = \"\", "
         + "[global::System.Runtime.CompilerServices.CallerLineNumber] int line = 0";
@@ -175,11 +177,13 @@ static class ViewEmitter
                 return;
             writer.Line();
             writer.Line(StructuralEffect);
+            writer.Line(Writes(part));
             writer.Line(
                 $"public readonly void Add{part.Name}({CallerInfo}) => __entity.Add<{part.Type}>(file: file, line: line);"
             );
             writer.Line();
             writer.Line(StructuralEffect);
+            writer.Line(Writes(part));
             writer.Line(
                 $"public readonly bool Remove{part.Name}({CallerInfo}) => __entity.Remove<{part.Type}>(file: file, line: line);"
             );
@@ -200,6 +204,7 @@ static class ViewEmitter
                 return;
             writer.Line();
             writer.Line(StructuralEffect);
+            writer.Line(Writes(part));
             writer.Line(
                 $"public readonly void SetOrRemove{part.Name}(in {part.Type}? value, {CallerInfo}) => __entity.SetOrRemove(value, file: file, line: line);"
             );
@@ -212,6 +217,7 @@ static class ViewEmitter
             return;
         writer.Line();
         writer.Line(WriteEffect);
+        writer.Line(Writes(part));
         writer.Line(
             $"public readonly void Replace{part.Name}(in {part.Type} value, {CallerInfo}) => __entity.Replace(value, file: file, line: line);"
         );
@@ -219,6 +225,7 @@ static class ViewEmitter
             return;
         writer.Line();
         writer.Line(WriteEffect);
+        writer.Line(Writes(part));
         writer.Line(
             $"public readonly {Ecs}ComponentEdit<{part.Type}> Edit{part.Name}() => __entity.Edit<{part.Type}>();"
         );

@@ -1,0 +1,573 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Tralys.Ecs.Generators.Analyzers;
+
+namespace Tralys.Ecs.Generators.Tests;
+
+public sealed class OwnershipTests
+{
+    const string Components = """
+        using Tralys.Ecs;
+        namespace App;
+        [Component] public partial struct Health { public int Value; }
+        [Component] public partial struct Gold { public int Value; }
+        [Bundle] public partial struct Body { public Health Health; public Gold Gold; }
+
+        """;
+
+    [Test]
+    public async Task Every_route_to_an_owned_component_outside_its_owner_is_refused()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + """
+                [Owns<Health>]
+                public static class Healer
+                {
+                    public static void Hurt(WorldEntity e) { using var h = e.Edit<Health>(); h.Value.Value--; }
+                    public static System.Action<WorldEntity> Later => e => e.Set(new Health());
+                    static class Nested { public static void Reset(WorldEntity e) => e.Set(new Health()); }
+                }
+
+                public sealed partial class Outsider
+                {
+                    RefLookup<Health> lookup;
+                    public static void Edit(WorldEntity e) { using var h = e.Edit<Health>(); }
+                    public static void Replace(WorldEntity e) => e.Set(new Health());
+                    public static void Drop(WorldEntity e) => e.Remove<Health>();
+                    public static void Record(Commands c, Entity e) => c.Set(e, new Health());
+                    public static void Spawn(World w) => w.Create(new Body());
+                    public static void Helper(ref Health health) { }
+                    [Query] static void Walk(ref Health health) { }
+                    public static int Read(WorldEntity e) => e.Get<Health>().Value + (e.Has<Health>() ? 1 : 0);
+                    public static void Free(WorldEntity e) => e.Set(new Gold());
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0051 Outsider.lookup",
+                "TECS0051 Outsider.Edit",
+                "TECS0051 Outsider.Replace",
+                "TECS0051 Outsider.Drop",
+                "TECS0051 Outsider.Record",
+                "TECS0051 Outsider.Spawn",
+                "TECS0051 Outsider.Walk",
+            ]);
+    }
+
+    [Test]
+    public async Task A_second_owner_in_one_assembly_is_refused()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + """
+                [Owns<Health>] public static class Healer;
+                [Owns<Health>] public static class Doctor;
+                """,
+            []
+        );
+
+        await Assert.That(flagged).IsEquivalentTo(["TECS0052 Healer", "TECS0052 Doctor"]);
+    }
+
+    [Test]
+    public async Task A_shared_component_is_owned_and_written_only_in_the_assemblies_it_names()
+    {
+        var shared = Reference(
+            "Shared",
+            Components.Replace(
+                "namespace App;",
+                "[assembly: ComponentAuthority(\"Server\")]\nnamespace App;"
+            )
+        );
+
+        var server = await Flagged(
+            "Server",
+            """
+            using Tralys.Ecs;
+            using App;
+            [Owns<Health>] public static class Healer { public static void Hurt(WorldEntity e) => e.Set(new Health()); }
+            public static class Outsider
+            {
+                public static void Hurt(WorldEntity e) => e.Set(new Health());
+                public static void Pay(WorldEntity e) => e.Set(new Gold());
+            }
+            """,
+            [shared]
+        );
+        var client = await Flagged(
+            "Client",
+            """
+            using Tralys.Ecs;
+            using App;
+            [Owns<Health>] public static class Healer;
+            public static class Outsider { public static void Hurt(WorldEntity e) => e.Set(new Health()); }
+            """,
+            [shared]
+        );
+
+        await Assert
+            .That(server)
+            .IsEquivalentTo(["TECS0051 Outsider.Hurt", "TECS0051 Outsider.Pay"]);
+        await Assert.That(client).IsEquivalentTo(["TECS0053 Healer", "TECS0051 Outsider.Hurt"]);
+    }
+
+    [Test]
+    public async Task A_referencing_assembly_writes_neither_what_its_reference_owns_nor_its_entities()
+    {
+        var owner = Reference(
+            "Owner",
+            Components
+                + """
+                [Owns<Health>] public static class Healer;
+                [Owns<Entity>] public static class Lifetimes;
+                """
+        );
+
+        var flagged = await Flagged(
+            "Tests",
+            """
+            using Tralys.Ecs;
+            using App;
+            [Tag] public partial struct Mine;
+            public static class Mines { public static void End(WorldEntity e) => e.Destroy<Mine>(); }
+            [Owns<Entity>] public static class Rival;
+            public static class Fixture
+            {
+                public static void Hurt(WorldEntity e) => e.Set(new Health());
+                public static void End(WorldEntity e) => e.Destroy();
+                public static void EndHealth(WorldEntity e) => e.Destroy<Health>();
+                public static void EndUnowned(WorldEntity e) => e.Destroy<Gold>();
+                public static void Pay(WorldEntity e) => e.Set(new Gold());
+                [Writes] public static void End<T>(WorldEntity e) where T : struct, IComponent => e.Destroy<T>();
+                [Writes(Lifetime = true)]
+                public static void EndLife<T>(WorldEntity e) where T : struct, IComponent => e.Destroy<T>();
+                public static void EndThrough(WorldEntity e) => EndLife<Gold>(e);
+            }
+            """,
+            [owner]
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0051 Fixture.Hurt",
+                "TECS0051 Fixture.End",
+                "TECS0051 Fixture.EndHealth",
+                "TECS0051 Fixture.EndUnowned",
+                "TECS0054 Fixture.End",
+                "TECS0051 Fixture.EndThrough",
+                "TECS0053 Rival",
+            ]);
+    }
+
+    [Test]
+    public async Task A_write_mark_no_call_or_construction_reaches_is_refused()
+    {
+        var flagged = await Flagged(
+            "Marks",
+            Components
+                + """
+                public interface IHurts { void Hurt(WorldEntity e); }
+                public abstract class Base { public abstract void Hurt(WorldEntity e); }
+
+                public sealed class Through : Base, IHurts
+                {
+                    [Writes(typeof(Health))] public override void Hurt(WorldEntity e) => e.Set(new Health());
+                    [Writes(typeof(Health))] void IHurts.Hurt(WorldEntity e) => e.Set(new Health());
+                }
+
+                public sealed class Implicit : IHurts
+                {
+                    [Writes(typeof(Health))] public void Hurt(WorldEntity e) => e.Set(new Health());
+                }
+
+                [Writes(typeof(Health))] public static class Static { }
+                [Writes(typeof(Health))] public struct Value { }
+                [Writes(typeof(Health))] public class Open { }
+
+                [Writes(typeof(Health))]
+                public sealed class Constructed
+                {
+                    public void Hurt(WorldEntity e) => e.Set(new Health());
+                    public static void Bypass(WorldEntity e) => e.Set(new Health());
+                }
+
+                public static class Lambdas
+                {
+                    public static void Make(WorldEntity e)
+                    {
+                        System.Action<WorldEntity> hurt = [Writes(typeof(Health))] (WorldEntity x) => x.Set(new Health());
+                        hurt(e);
+                    }
+                }
+
+                public sealed class Op { [Writes(typeof(Health))] public static Op operator +(Op a, Op b) => a; }
+
+                public sealed class Pattern { [Writes(typeof(Health))] public void Deconstruct(out int a) => a = 0; }
+
+                public static class Factory
+                {
+                    public static T Make<T>() where T : new() => new T();
+                    public static object Use() => Make<Constructed>();
+                }
+
+                [Owns<Health>] public static class Healer;
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged.Where(f => f.StartsWith("TECS0056", StringComparison.Ordinal)))
+            .IsEquivalentTo([
+                "TECS0056 Through.Hurt",
+                "TECS0056 Through.App.IHurts.Hurt",
+                "TECS0056 Implicit.Hurt",
+                "TECS0056 Static",
+                "TECS0056 Value",
+                "TECS0056 Open",
+                "TECS0056 Lambdas.Make",
+                "TECS0056 Op.op_Addition",
+                "TECS0056 Pattern.Deconstruct",
+                "TECS0056 Factory.Use",
+            ]);
+        await Assert.That(flagged).Contains("TECS0051 Constructed.Bypass");
+        await Assert.That(flagged).DoesNotContain("TECS0051 Constructed.Hurt");
+    }
+
+    [Test]
+    public async Task A_type_parameter_write_is_checked_where_its_Writes_wrapper_is_closed()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + """
+                [Owns<Health>]
+                public static class Healer
+                {
+                    public static void Hurt(WorldEntity e) => Facade.Put(e, new Health());
+                    public static object Hold() => new Slot<Health>();
+                }
+
+                [Writes]
+                public sealed class Slot<T> where T : struct, IComponent
+                {
+                    public void Put(WorldEntity e, in T value) => e.Set(value);
+                }
+
+                public static class Facade
+                {
+                    [Writes]
+                    public static void Put<T>(WorldEntity e, in T value) where T : struct, IComponent => e.Set(value);
+                }
+
+                public static class Generic
+                {
+                    public static void Put<T>(WorldEntity e, in T value) where T : struct, IComponent => e.Set(value);
+                }
+
+                public static class Outsider
+                {
+                    public static void Hurt(WorldEntity e) => Facade.Put(e, new Health());
+                    public static void Pay(WorldEntity e) => Facade.Put(e, new Gold());
+                    public static object Hold() => new Slot<Health>();
+
+                    public static void Local(WorldEntity e)
+                    {
+                        Put(e, new Health());
+
+                        [Writes]
+                        static void Put<T>(WorldEntity x, in T value) where T : struct, IComponent => x.Set(value);
+                    }
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0054 Generic.Put",
+                "TECS0051 Outsider.Hurt",
+                "TECS0051 Outsider.Local",
+                "TECS0051 Outsider.Hold",
+            ]);
+    }
+
+    [Test]
+    public async Task An_open_write_passes_only_from_the_owner_of_every_owned_instance()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            """
+            using Tralys.Ecs;
+            namespace App;
+            [Component] public partial struct Hash<T> where T : struct { public int Value; }
+            [Component] public partial struct A { public int Value; }
+            [Component] public partial struct B { public int Value; }
+
+            [Owns<Hash<A>>, Owns<Hash<B>>]
+            public sealed class Channel<T> where T : struct
+            {
+                public static void Stamp(WorldEntity e) => e.Set(new Hash<T>());
+            }
+
+            public static class Outsider
+            {
+                public static void Stamp<T>(WorldEntity e) where T : struct => e.Set(new Hash<T>());
+            }
+            """,
+            []
+        );
+
+        await Assert.That(flagged).IsEquivalentTo(["TECS0054 Outsider.Stamp"]);
+    }
+
+    [Test]
+    public async Task Every_public_runtime_member_that_writes_a_component_is_marked()
+    {
+        var runtime = GeneratorHarness
+            .Compile("Probe", "", [])
+            .SourceModule.ReferencedAssemblySymbols.Single(a => a.Name == "Tralys.Ecs");
+
+        await Assert.That(Unmarked(runtime.GlobalNamespace)).IsEmpty();
+    }
+
+    static IEnumerable<string> Unmarked(INamespaceOrTypeSymbol container)
+    {
+        foreach (var member in container.GetMembers())
+        {
+            if (member is INamespaceSymbol space)
+            {
+                foreach (var found in Unmarked(space))
+                    yield return found;
+            }
+            else if (
+                member is INamedTypeSymbol { DeclaredAccessibility: Accessibility.Public } type
+            )
+            {
+                if (type.TypeKind == TypeKind.Interface)
+                    continue;
+                if (WritableHandle(type))
+                {
+                    if (
+                        type.InstanceConstructors.Any(c =>
+                            c.DeclaredAccessibility == Accessibility.Public
+                            && !c.IsImplicitlyDeclared
+                        ) && Mark(type) is null
+                    )
+                        yield return type.Name;
+                    continue;
+                }
+                foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
+                {
+                    if (method.DeclaredAccessibility != Accessibility.Public || !Writes(method))
+                        continue;
+                    var mark = Mark(method);
+                    if (mark is null)
+                        yield return $"{type.Name}.{method.Name}";
+                    else if (
+                        method.Name is "Destroy" or "CancelDestroy"
+                        && method.TypeParameters.Length > 0
+                        && !mark.NamedArguments.Any(a =>
+                            a is { Key: "Lifetime", Value.Value: true }
+                        )
+                    )
+                        yield return $"{type.Name}.{method.Name}<T> without Lifetime";
+                }
+                foreach (var found in Unmarked(type))
+                    yield return found;
+            }
+        }
+    }
+
+    static AttributeData? Mark(ISymbol symbol) =>
+        symbol.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "WritesAttribute");
+
+    static bool Writes(IMethodSymbol method)
+    {
+        if (
+            WritableHandle(method.ReturnType)
+            || method.ReturnsByRef && Component(method.ReturnType)
+        )
+            return true;
+        if (NotOwnershipWrites.Contains(method.Name))
+            return false;
+        var components = method.TypeParameters.Where(Component).ToList();
+        if (components.Count == 0)
+            return (Structural(method) || method.ContainingType.Name == "World" && Mutating(method))
+                && (
+                    method.Parameters.Any(p => p.Type.Name is "ComponentDescriptor" or "Entity")
+                    || method.ContainingType.Name is "WorldEntity" or "EntityBatch" or "World"
+                );
+        return method.Parameters.Any(p =>
+                p.RefKind is RefKind.None or RefKind.In
+                && components.Any(c => Unwrap(p.Type).Equals(c, SymbolEqualityComparer.Default))
+            ) || Structural(method);
+    }
+
+    static bool WritableHandle(ITypeSymbol type) =>
+        type
+            is INamedTypeSymbol
+            {
+                Name: "ComponentEdit"
+                    or "TrackedSpan"
+                    or "OptionalRef"
+                    or "RefLookup"
+                    or "ColumnEdit"
+                    or "SparseEdit"
+            }
+        || type is INamedTypeSymbol { Name: "Span", TypeArguments: [var element] }
+            && Component(element);
+
+    static bool Component(ITypeSymbol type) =>
+        type is ITypeParameterSymbol parameter
+            ? parameter.ConstraintTypes.Any(c =>
+                c.Name is "IComponent" or "IBundle"
+                || c.AllInterfaces.Any(i => i.Name == "IComponent")
+            )
+            : type.AllInterfaces.Any(i => i.Name == "IComponent");
+
+    static ITypeSymbol Unwrap(ITypeSymbol type) =>
+        type
+            is INamedTypeSymbol
+            {
+                OriginalDefinition.SpecialType: SpecialType.System_Nullable_T
+            } nullable
+            ? nullable.TypeArguments[0]
+            : type;
+
+    static bool Structural(IMethodSymbol method) => HasEffect(method, StructuralFlag);
+
+    static bool Mutating(IMethodSymbol method) => HasEffect(method, MutatesFlag);
+
+    static bool HasEffect(IMethodSymbol method, int flag) =>
+        method
+            .GetAttributes()
+            .Any(a =>
+                a.AttributeClass?.Name == "EffectAttribute"
+                && a.ConstructorArguments.FirstOrDefault().Value is int flags
+                && (flags & flag) != 0
+            );
+
+    const int StructuralFlag = 1 << 2;
+
+    const int MutatesFlag = 1 << 4;
+
+    static readonly string[] NotOwnershipWrites =
+    [
+        "AdvanceVersion",
+        "BeginSystemRun",
+        "BindToCurrentThread",
+        "Capture",
+        "Create",
+        "Owes",
+        "Playback",
+        "SetAttachment",
+        "Snapshot",
+        "TrimExcess",
+        "Untracked",
+        "SetParent",
+        "ClearParent",
+        "Relate",
+        "Unrelate",
+        "Retarget",
+        "ClearTargets",
+        "ClearSources",
+        "Batch",
+        "Dispose",
+        "VisitEntity",
+    ];
+
+    static MetadataReference Reference(string name, string source)
+    {
+        var compilation = GeneratorHarness.Compile(name, source, []);
+        var errors = compilation
+            .GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToList();
+        if (errors.Count > 0)
+            throw new InvalidOperationException(string.Join("\n", errors));
+        return compilation.ToMetadataReference();
+    }
+
+    [Test]
+    public async Task A_suppression_of_an_ownership_rule_is_refused()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Suppressing",
+            """
+            using System.Diagnostics.CodeAnalysis;
+            namespace App;
+            public static class Writers
+            {
+                [SuppressMessage("Tralys.Ecs.Declarations", "TECS0051:Owned component written outside its owner")]
+                public static void Owned() { }
+
+                [UnconditionalSuppressMessage("Tralys.Ecs.Usage", "TECS0046")]
+                public static void Other() { }
+
+                [SuppressMessage(checkId: "TECS0052", category: "Tralys.Ecs.Declarations")]
+                public static void Reordered() { }
+            }
+            """,
+            []
+        );
+        var driver = CSharpGeneratorDriver
+            .Create(new SuppressionGuard())
+            .RunGenerators(compilation)
+            .GetRunResult();
+
+        await Assert
+            .That(driver.Diagnostics.Select(d => d.Id))
+            .IsEquivalentTo(["TECS0055", "TECS0055"]);
+    }
+
+    static async Task<ImmutableArray<string>> Flagged(
+        string name,
+        string source,
+        MetadataReference[] references
+    )
+    {
+        var compilation = GeneratorHarness.Compile(name, source, references);
+        var errors = compilation
+            .GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToList();
+        if (errors.Count > 0)
+            throw new InvalidOperationException(string.Join("\n", errors));
+        var diagnostics = await compilation
+            .WithAnalyzers([new ComponentOwnershipAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+        return [.. diagnostics.Select(d => $"{d.Id} {Site(compilation, d)}")];
+    }
+
+    static string Site(Compilation compilation, Diagnostic diagnostic)
+    {
+        var tree = diagnostic.Location.SourceTree;
+        if (tree is null)
+            return "?";
+        var model = compilation.GetSemanticModel(tree);
+        var node = tree.GetRoot().FindNode(diagnostic.Location.SourceSpan);
+        var declaration = node.AncestorsAndSelf()
+            .FirstOrDefault(n =>
+                n
+                    is MemberDeclarationSyntax
+                        and not (TypeDeclarationSyntax or BaseNamespaceDeclarationSyntax)
+                        or VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax }
+            );
+        var member = declaration is null ? null : model.GetDeclaredSymbol(declaration);
+        if (member is not null && member is not INamedTypeSymbol)
+            return $"{member.ContainingType.Name}.{member.Name}";
+        return node.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().First().Identifier.Text;
+    }
+}

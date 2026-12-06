@@ -7,6 +7,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `[Owns<T>]` makes a type the one writer of a component or tag in its assembly; edits, sets, removes, bundle creates,
+  query `ref` columns and writable handles anywhere else fail the build (TECS0051), as does a second
+  owner (TECS0052). A referencing assembly only reads what its references own. `[Owns<Entity>]` owns untyped destroys
+  and revivals, detaches, untyped writes, clears and restores.
+- `World.Destroy<T>`, `WorldEntity.Destroy<T>` and `World.CancelDestroy<T>` end or revive an entity that stores `T`, and
+  throw on one that does not; ownership checks them as writes of `T` where an owner holds it or the caller's assembly
+  declares it, and of `Entity` otherwise, so a body's lifetime belongs to the owner of its identity. `[Owns<Entity>]` is refused in an assembly whose
+  references already own it.
+- `[assembly: ComponentAuthority(...)]` names the assemblies that may own an assembly's components (TECS0053); every
+  other assembly only reads them.
+- A write whose component type is a type parameter fails where ownership applies (TECS0054), since no owner can be
+  checked; `[Writes]` on the wrapper moves the check to each call, with its concrete type, and on a generic class to
+  each construction.
+- `[Writes]` fails the build (TECS0056) where no call or construction reaches the check: on an override, an interface
+  implementation, a virtual or abstract member, an operator, a conversion, a finalizer, a member the language calls
+  implicitly (`GetEnumerator`, `Dispose`, `Deconstruct`, `GetAwaiter`, …), a lambda, a struct, an unsealed or static
+  class, or a marked class handed to a `new()` constraint. A class-level mark covers only its instance members. A
+  lifetime write of a type parameter is delegated only to a mark that is itself `Lifetime`.
+- An assembly an authority list names writes a shared component only through its own owner of it; with none, it
+  reads it.
+- `World.Extract`, `RefLookup<T>`'s constructor and the generated-code gateway's write routes carry `[Writes]`.
+- A `[SuppressMessage]` or `[UnconditionalSuppressMessage]` naming TECS0051-0054 or TECS0056 fails the build (TECS0055),
+  whatever order its arguments come in.
+
 ### Changed
 
 - An `EntityBatch` whose changes wait for the next playback is open until disposed, as one that applies at its dispose is:
@@ -19,6 +45,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A type's capture shape covers the offset and size of each field and the offset of every entity and buffer handle it
   holds, as measured at run time, so reading refuses bytes laid out at other offsets with the same field types and order.
   Capture images are format version 3; images written by 0.3.0 are refused.
+
+### Removed
+
+- TECS0049 and TECS0050. The runtime marks its protocol steps with Tralys.Analyzers' `[OwnedBy]`, checked by TRA0006
+  and TRA0007, which also see a caller in another assembly.
 
 ## [0.3.0] - 2026-12-01
 

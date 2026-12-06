@@ -44,6 +44,7 @@ public sealed partial class World
     /// <exception cref="InvalidOperationException">A singleton in the bundle is held, or the bundle holds a type outside the world's
     /// registry.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public Entity Create<TBundle>(
         in TBundle bundle,
         [CallerFilePath] string file = "",
@@ -160,6 +161,7 @@ public sealed partial class World
     /// <exception cref="TargetPolicyException">The entity, a descendant, or a source its destroy cascades to is the target of a
     /// <see cref="TargetPolicy.Throw"/> relation whose source is live and is not destroyed with it.</exception>
     [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes]
     public void Destroy(
         Entity entity,
         LifecycleReason reason = default,
@@ -170,6 +172,35 @@ public sealed partial class World
         At(file, line);
         DestroyEntity(entity, reason);
         VerifyInvariants();
+    }
+
+    /// <summary>As <see cref="Destroy"/>, for an entity whose lifetime the owner of <typeparamref name="T"/> runs: ownership checks the call
+    /// as a write of <typeparamref name="T"/>, so only that owner ends the entity.</summary>
+    /// <exception cref="InvalidOperationException">The entity exists but stores no <typeparamref name="T"/>.</exception>
+    /// <exception cref="TargetPolicyException">As <see cref="Destroy"/>.</exception>
+    [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes(Lifetime = true)]
+    public void Destroy<T>(
+        Entity entity,
+        LifecycleReason reason = default,
+        [CallerFilePath] string file = "",
+        [CallerLineNumber] int line = 0
+    )
+        where T : struct, IComponent
+    {
+        At(file, line);
+        CheckLifetimeOwner<T>(entity);
+        DestroyEntity(entity, reason);
+        VerifyInvariants();
+    }
+
+    void CheckLifetimeOwner<T>(Entity entity)
+        where T : struct, IComponent
+    {
+        if (allocator.IsCurrent(entity) && !HasStored<T>(entity))
+            throw new InvalidOperationException(
+                $"{entity} has no {typeof(T).Name}, so its lifetime is not {typeof(T).Name}'s owner's to end."
+            );
     }
 
     void DestroyEntity(Entity entity, LifecycleReason reason)
@@ -231,6 +262,7 @@ public sealed partial class World
     /// <exception cref="TargetPolicyException">The spared entity or a descendant spared with it is the source of a
     /// <see cref="TargetPolicy.Throw"/> edge onto a dying target; nothing changed.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public bool CancelDestroy(
         Entity entity,
         [CallerFilePath] string file = "",
@@ -238,6 +270,29 @@ public sealed partial class World
     )
     {
         At(file, line);
+        return CancelEntity(entity);
+    }
+
+    /// <summary>As <see cref="CancelDestroy"/>, for an entity whose lifetime the owner of <typeparamref name="T"/> runs: ownership checks
+    /// the call as a write of <typeparamref name="T"/>, so only that owner revives the entity.</summary>
+    /// <exception cref="InvalidOperationException">The entity exists but stores no <typeparamref name="T"/>.</exception>
+    /// <exception cref="TargetPolicyException">As <see cref="CancelDestroy"/>.</exception>
+    [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes(Lifetime = true)]
+    public bool CancelDestroy<T>(
+        Entity entity,
+        [CallerFilePath] string file = "",
+        [CallerLineNumber] int line = 0
+    )
+        where T : struct, IComponent
+    {
+        At(file, line);
+        CheckLifetimeOwner<T>(entity);
+        return CancelEntity(entity);
+    }
+
+    bool CancelEntity(Entity entity)
+    {
         CheckWritable();
         Structural();
         if (!allocator.IsCurrent(entity))
@@ -328,6 +383,7 @@ public sealed partial class World
     /// the move waits until the walk closes, and inside an observer until the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist, or the move collides in a unique index.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void Detach(
         Entity entity,
         LifecycleReason reason = default,
@@ -344,6 +400,7 @@ public sealed partial class World
     /// the move waits until the walk closes, and inside an observer until the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist, or the move collides in a unique index.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void Reattach(
         Entity entity,
         LifecycleReason reason = default,

@@ -79,9 +79,18 @@ static class Symbols
     public const string EffectAttribute = "Tralys.Ecs.Generated.EffectAttribute";
     public const string EffectFlags = "Tralys.Ecs.Generated.Effects";
     public const string BorrowAttribute = "Tralys.Ecs.Generated.BorrowAttribute";
-    public const string OwnedByAttribute = "Tralys.Ecs.Generated.OwnedByAttribute";
     public const string MustDisposeAttribute = "Tralys.Ecs.Generated.MustDisposeAttribute";
     public const string ModuleManifest = "Tralys.Ecs.Generated.ComponentModuleManifestAttribute";
+    public const string Owns = "Tralys.Ecs.OwnsAttribute`1";
+    public const string ComponentAuthority = "Tralys.Ecs.ComponentAuthorityAttribute";
+    public const string Writes = "Tralys.Ecs.WritesAttribute";
+    public const string OwnershipManifest =
+        "Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute";
+    public const string IBundle = "Tralys.Ecs.IBundle";
+    public const string ComponentEdit = "Tralys.Ecs.ComponentEdit`1";
+    public const string TrackedSpan = "Tralys.Ecs.TrackedSpan`1";
+    public const string ColumnEdit = "Tralys.Ecs.ColumnEdit`1";
+    public const string SparseEdit = "Tralys.Ecs.SparseEdit`1";
     public const string RuntimeNamespace = "Tralys.Ecs";
 
     public static class Member

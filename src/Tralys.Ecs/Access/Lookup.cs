@@ -25,6 +25,7 @@ public readonly struct Lookup<T>(World world)
 
 /// <summary>Random-access writes of <typeparamref name="T"/>. As a system field it declares a write. A lookup never changes structure: adds
 /// and removes go through <see cref="Commands"/>. Writes stamp only on actual change.</summary>
+[Writes]
 public readonly struct RefLookup<T>(World world)
     where T : struct, IComponent
 {
@@ -48,6 +49,7 @@ public readonly struct RefLookup<T>(World world)
 
     /// <inheritdoc cref="World.Replace{T}"/>
     [Effect(Effects.Mutates)]
+    [Writes]
     public void Replace(
         Entity entity,
         in T value,
@@ -61,11 +63,13 @@ public static class RefLookupExtensions
 {
     /// <inheritdoc cref="Tralys.Ecs.World.Edit{T}(Entity)"/>
     [Effect(Effects.Mutates)]
+    [Writes]
     public static ComponentEdit<T> Edit<T>(this RefLookup<T> lookup, Entity entity)
         where T : struct, IMutableComponent => lookup.World.Edit<T>(entity);
 
     /// <inheritdoc cref="Tralys.Ecs.World.FindEdit{T}(Entity)"/>
     [Effect(Effects.Mutates)]
+    [Writes]
     public static ComponentEdit<T> FindEdit<T>(this RefLookup<T> lookup, Entity entity)
         where T : struct, IMutableComponent => lookup.World.FindEdit<T>(entity);
 }

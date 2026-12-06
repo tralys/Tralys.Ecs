@@ -24,6 +24,7 @@ public sealed partial class World
     /// before the removal. A destroy
     /// observer that throws does not stop the removal; its exception is reported in <see cref="ExtractResult.ObserverFailures"/>.</summary>
     /// <exception cref="ArgumentException">A root is not alive, or the categories keep a component and drop one it requires.</exception>
+    [Writes]
     [Effect(
         Effects.Structural
             | Effects.MovesEntities

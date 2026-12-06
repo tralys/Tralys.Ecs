@@ -169,6 +169,7 @@ public sealed partial class World
     /// <exception cref="InvalidOperationException">The entity lacks <typeparamref name="T"/>, holds it disabled, or does not
     /// exist.</exception>
     [Effect(Effects.Mutates)]
+    [Writes]
     public ComponentEdit<T> Edit<T>(Entity entity)
         where T : struct, IMutableComponent
     {
@@ -181,6 +182,7 @@ public sealed partial class World
 
     /// <summary>An edit of the component, or one without a value when the entity lacks it, holds it disabled, or does not exist.</summary>
     [Effect(Effects.Mutates)]
+    [Writes]
     public ComponentEdit<T> FindEdit<T>(Entity entity)
         where T : struct, IMutableComponent
     {
@@ -194,6 +196,7 @@ public sealed partial class World
     /// <summary>An edit of the component, which is first set to <paramref name="initial"/>, and so enabled, when the entity lacks it or
     /// holds it disabled.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public ComponentEdit<T> EditOrAdd<T>(
         Entity entity,
         in T initial = default,
@@ -210,6 +213,7 @@ public sealed partial class World
     /// <summary>Adds or overwrites, enabling a disabled one; an overwrite stamps only if the value differs. An add or enable waits inside a
     /// query walk, until the walk closes, and inside an observer, until the next playback; reads see it at once.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void Set<T>(
         Entity entity,
         in T value,
@@ -230,6 +234,7 @@ public sealed partial class World
     /// <exception cref="InvalidOperationException"><paramref name="type"/> is a relation or rows type, or the write fails as
     /// <see cref="Set{T}"/> would.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void Set(
         Entity entity,
         ComponentDescriptor type,
@@ -270,6 +275,7 @@ public sealed partial class World
     /// included. An overwrite stamps only if the value differs.</summary>
     /// <exception cref="InvalidOperationException">The entity has no <typeparamref name="T"/>, or holds it disabled.</exception>
     [Effect(Effects.Mutates)]
+    [Writes]
     public void Replace<T>(
         Entity entity,
         in T value,
@@ -380,6 +386,7 @@ public sealed partial class World
     /// <exception cref="InvalidOperationException">The entity does not exist, lacks a component the tag requires, or the tag is a singleton
     /// another entity holds, enabled or disabled.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void Add<T>(
         Entity entity,
         [CallerFilePath] string file = "",
@@ -389,6 +396,7 @@ public sealed partial class World
 
     /// <summary><see cref="Set{T}"/> when <paramref name="value"/> has a value, otherwise <see cref="Remove{T}"/>.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public void SetOrRemove<T>(
         Entity entity,
         in T? value,
@@ -454,6 +462,7 @@ public sealed partial class World
     /// <summary>Removes the stored component, enabled or disabled; false when the entity stores none or does not exist. Inside a query walk
     /// the removal waits until the walk closes, and inside an observer until the next playback; reads see it at once.</summary>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public bool Remove<T>(
         Entity entity,
         [CallerFilePath] string file = "",
@@ -472,6 +481,7 @@ public sealed partial class World
     /// <exception cref="ArgumentException"><paramref name="type"/> is not in this world's registry.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="type"/> is a relation or rows type.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
+    [Writes]
     public bool Remove(
         Entity entity,
         ComponentDescriptor type,
@@ -574,6 +584,7 @@ public sealed partial class World
     /// <exception cref="InvalidOperationException">Enabling a <typeparamref name="T"/> the entity lacks (add it with <see cref="Set{T}"/>
     /// or <see cref="Add{T}"/>), re-enabling one breaks a unique index, or the entity does not exist.</exception>
     [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes]
     public void SetEnabled<T>(
         Entity entity,
         bool enabled,

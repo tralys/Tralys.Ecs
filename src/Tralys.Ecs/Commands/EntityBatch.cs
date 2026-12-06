@@ -31,6 +31,7 @@ public ref struct EntityBatch
     /// <summary>Adds or overwrites <typeparamref name="T"/> as <see cref="World.Set{T}"/> does, an add waiting for dispose.</summary>
     /// <exception cref="InvalidOperationException">A requirement or singleton claim fails, or the batch is disposed.</exception>
     [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes]
     public readonly void Set<T>(
         in T value,
         [CallerFilePath] string file = "",
@@ -41,6 +42,7 @@ public ref struct EntityBatch
     /// <summary>Adds the tag <typeparamref name="T"/>, waiting for dispose.</summary>
     /// <exception cref="InvalidOperationException">A requirement or singleton claim fails, or the batch is disposed.</exception>
     [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes]
     public readonly void Add<T>([CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where T : struct, ITag => Bound.WriteBatched(entity, default(T), file, line);
 
@@ -48,6 +50,7 @@ public ref struct EntityBatch
     /// disabled, counting the batch so far.</summary>
     /// <exception cref="ObjectDisposedException">The batch is disposed.</exception>
     [Effect(Effects.Structural | Effects.Mutates)]
+    [Writes]
     public readonly bool Remove<T>(
         [CallerFilePath] string file = "",
         [CallerLineNumber] int line = 0

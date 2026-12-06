@@ -31,8 +31,10 @@ readonly partial struct CarrierView : global::Tralys.Ecs.IEntityView<CarrierView
     public readonly ref readonly global::Tralys.Ecs.Downstream.Fixture.Cargo Cargo { [global::Tralys.Ecs.Generated.Effect(global::Tralys.Ecs.Generated.Effects.None)] get => ref __entity.Get<global::Tralys.Ecs.Downstream.Fixture.Cargo>(); }
 
     [global::Tralys.Ecs.Generated.Effect(global::Tralys.Ecs.Generated.Effects.Mutates)]
+    [global::Tralys.Ecs.Writes(typeof(global::Tralys.Ecs.Downstream.Fixture.Cargo))]
     public readonly void ReplaceCargo(in global::Tralys.Ecs.Downstream.Fixture.Cargo value, [global::System.Runtime.CompilerServices.CallerFilePath] string file = "", [global::System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => __entity.Replace(value, file: file, line: line);
 
     [global::Tralys.Ecs.Generated.Effect(global::Tralys.Ecs.Generated.Effects.Mutates)]
+    [global::Tralys.Ecs.Writes(typeof(global::Tralys.Ecs.Downstream.Fixture.Cargo))]
     public readonly global::Tralys.Ecs.ComponentEdit<global::Tralys.Ecs.Downstream.Fixture.Cargo> EditCargo() => __entity.Edit<global::Tralys.Ecs.Downstream.Fixture.Cargo>();
 }
