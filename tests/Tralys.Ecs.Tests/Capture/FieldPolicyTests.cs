@@ -37,6 +37,28 @@ public sealed class FieldPolicyTests
         await Assert.That(cooldown.ReadyAt).IsEqualTo(6);
     }
 
+    [Test]
+    public async Task A_policy_on_an_auto_property_backing_field_applies_at_restore()
+    {
+        using var source = TestWorlds.Create();
+        var entity = source.Create();
+        source.Set(entity, new Scanner { LastPing = 7, Range = 9 });
+        var image = source.Capture([entity]);
+
+        using var target = TestWorlds.Create();
+        var scanner = target.Get<Scanner>(target.Restore(image).Map(entity));
+
+        await Assert.That((scanner.LastPing, scanner.Range)).IsEqualTo((0, 9));
+    }
+
+    [Test]
+    public async Task An_auto_property_without_a_policy_is_in_the_field_table()
+    {
+        var fields = TestWorlds.Registry.Get<Beacon>().Fields.Select(field => field.Name);
+
+        await Assert.That(fields).IsEquivalentTo(["Range"]);
+    }
+
     sealed class Refuse : IFieldRebaser
     {
         public void Rebase(FieldDescriptor field, Span<byte> value) =>

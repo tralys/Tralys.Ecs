@@ -9,6 +9,20 @@ public static class Plumbing
     public static SystemRunScope EnsureSystemRun(World world, SystemId system) =>
         world.EnsureSystemRun(system);
 
+    /// <summary>Opens a run for <paramref name="system"/> as <see cref="EnsureSystemRun(World, SystemId)"/> does, binding
+    /// <paramref name="host"/>'s lookup fields to <paramref name="world"/> unless they already are.</summary>
+    [Effect(Effects.Mutates)]
+    public static SystemRunScope EnsureSystemRun(World world, SystemId system, SystemBase host)
+    {
+        host.EnsureBound(world);
+        return world.EnsureSystemRun(system);
+    }
+
+    /// <summary>A description of <paramref name="builder"/>'s terms that no other build returns, so a generated query with <c>Changed</c>
+    /// terms keeps watermarks of its own instead of sharing them with every query of equal terms.</summary>
+    [Effect(Effects.None)]
+    public static QueryDesc OwnDesc(QueryDescBuilder builder) => builder.BuildOwn();
+
     /// <summary>The descriptor of <typeparamref name="T"/> built from its generated metadata, once per type in a generated module.</summary>
     [Effect(Effects.None)]
     public static ComponentDescriptor CreateDescriptor<T>(ComponentInfo info)

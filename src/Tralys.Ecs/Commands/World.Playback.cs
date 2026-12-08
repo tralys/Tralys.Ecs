@@ -56,7 +56,8 @@ public sealed partial class World
     readonly List<int> sideRecords = [];
     int[] emissionRecords = [];
     int[] destroyRecords = [];
-    Entity[] roundClaims = [];
+    int[] firstClaims = [];
+    bool[] fallible = [];
     Claim[] claims = new Claim[4];
     readonly List<string> rejections = [];
     readonly List<Exception> commandFailures = [];
@@ -157,7 +158,7 @@ public sealed partial class World
         public bool Dead;
     }
 
-    internal CommandBuffer RentBuffer(int schedulePosition, int chunkIndex)
+    internal CommandBuffer RentBuffer(long schedulePosition, int chunkIndex)
     {
         var buffer =
             bufferPool.Count > 0 ? bufferPool.Pop() : new CommandBuffer(this, parallel: true);
@@ -193,7 +194,6 @@ public sealed partial class World
     void ForgetStage()
     {
         stage.Clear();
-        waiting.Clear();
         overlay.Clear();
     }
 
@@ -259,20 +259,29 @@ public sealed partial class World
         Close(null, failure, conflict);
     }
 
+    // Collected before the reference sink runs, since a playback it runs starts its own collection.
     void Close(string? closing, Exception? failure, IndexConflictException? conflict)
     {
-        var dangling = failure is null && verifyReferences ? VerifyAfterPlayback() : null;
-        var broken = failure is null && verifyInvariants ? BrokenInvariant() : null;
-        ThrowCollected(closing, failure, conflict, dangling, broken);
+        var errors = Collected(failure, conflict);
+        if (failure is null && verifyReferences)
+        {
+            try
+            {
+                if (VerifyAfterPlayback() is { } dangling)
+                    (errors ??= []).Add(dangling);
+            }
+            catch (Exception error)
+            {
+                (errors ??= []).Add(error);
+            }
+        }
+        if (failure is null && verifyInvariants && BrokenInvariant() is { } broken)
+            (errors ??= []).Add(broken);
+        if (errors is not null)
+            Throw(closing, errors);
     }
 
-    void ThrowCollected(
-        string? closing,
-        Exception? failure,
-        IndexConflictException? conflict,
-        Exception? dangling,
-        Exception? broken
-    )
+    List<Exception>? Collected(Exception? failure, IndexConflictException? conflict)
     {
         if (
             failure is null
@@ -280,10 +289,8 @@ public sealed partial class World
             && rejections.Count == 0
             && commandFailures.Count == 0
             && observerFailures.Count == 0
-            && dangling is null
-            && broken is null
         )
-            return;
+            return null;
         var errors = new List<Exception>(4);
         if (failure is not null)
             errors.Add(failure);
@@ -298,10 +305,11 @@ public sealed partial class World
             errors.Add(new CommandRejectedException([.. rejections]));
             rejections.Clear();
         }
-        if (dangling is not null)
-            errors.Add(dangling);
-        if (broken is not null)
-            errors.Add(broken);
+        return errors;
+    }
+
+    static void Throw(string? closing, List<Exception> errors)
+    {
         if (errors.Count > 1)
             throw new AggregateException(
                 closing is null
@@ -414,9 +422,6 @@ public sealed partial class World
         }
     }
 
-    static long IndexPositionOf(Span<CommandRecord> records, int record) =>
-        record >= 0 ? records[record].Position : 0;
-
     void FoldAndApply(Span<CommandRecord> records, ref int stale, ref int folded)
     {
         partitionCascades.Clear();
@@ -493,14 +498,15 @@ public sealed partial class World
         CommandKinds.IsSide(kind) || kind is CommandKind.Destroy or CommandKind.CancelDestroy;
 
     // What the walk recorded applies as a playback applies it; its events wait for the next playback, and nothing is finalised.
-    void ApplyWalk(Exception? fault)
+    void CloseWalk(bool applies, Exception? fault)
     {
-        if (stage.IsEmpty)
+        if (!applies || stage.IsEmpty)
         {
             if (
                 fault is not null
                 && hasIndexes
                 && contested.Count > 0
+                && indexBatch == 0
                 && TakeConflicts() is { } conflict
             )
                 throw Faulted("The query body", fault, conflict);
@@ -521,6 +527,7 @@ public sealed partial class World
     {
         rejections.Clear();
         commandFailures.Clear();
+        Exception? failure = null;
         IndexConflictException? conflict;
         BeginIndexBatch();
         try
@@ -528,6 +535,10 @@ public sealed partial class World
             int stale = 0,
                 folded = 0;
             ApplyRecords(records, ref stale, ref folded);
+        }
+        catch (Exception error)
+        {
+            failure = error;
         }
         finally
         {
@@ -537,7 +548,7 @@ public sealed partial class World
                 ForgetBatch(batch);
             conflict = EndIndexBatch();
         }
-        Close(closing, null, conflict);
+        Close(closing, failure, conflict);
     }
 
     // A serial record counts at its call and a parallel command at playback, so the stage plays first, whatever run recorded it.
@@ -863,14 +874,21 @@ public sealed partial class World
         return foldCount++;
     }
 
-    ref TypeState State(int f, int type, int record)
+    int FindState(int f, int type)
     {
-        ref var fold = ref folds[f];
-        for (var s = fold.FirstState; s >= 0; s = states[s].Next)
+        for (var s = folds[f].FirstState; s >= 0; s = states[s].Next)
         {
             if (states[s].Type == type)
-                return ref states[s];
+                return s;
         }
+        return -1;
+    }
+
+    ref TypeState State(int f, int type, int record)
+    {
+        if (FindState(f, type) is var found and >= 0)
+            return ref states[found];
+        ref var fold = ref folds[f];
         if (stateCount == states.Length)
             Array.Resize(ref states, stateCount * 2);
         ref var slot = ref allocator.Slots[fold.Entity.Index];
@@ -925,15 +943,9 @@ public sealed partial class World
 
     int ReserveClaims(int type)
     {
-        var first = layout.IndexBase[type];
-        if (first < 0)
+        if (layout.IndexBase[type] < 0)
             return -1;
-        var slots = 0;
-        while (
-            first + slots < layout.IndexSlotType.Length
-            && layout.IndexSlotType[first + slots] == type
-        )
-            slots++;
+        var slots = layout.IndexCount[type];
         if (claimCount + slots > claimedBy.Length)
             Array.Resize(ref claimedBy, Math.Max(claimCount + slots, claimedBy.Length * 2));
         claimedBy.AsSpan(claimCount, slots).Fill(-1);
@@ -952,11 +964,7 @@ public sealed partial class World
         ref var incoming = ref record.Payload >= 0
             ? ref buffersById[record.Buffer].Payload(record.Type).RowRef(record.Payload)
             : ref Unsafe.NullRef<byte>();
-        for (
-            var slot = first;
-            slot < layout.IndexSlotType.Length && layout.IndexSlotType[slot] == state.Type;
-            slot++
-        )
+        for (var slot = first; slot < first + layout.IndexCount[state.Type]; slot++)
         {
             if (
                 Unsafe.IsNullRef(ref current)
@@ -971,13 +979,7 @@ public sealed partial class World
     {
         if (state.Claims < 0)
             return;
-        var first = layout.IndexBase[state.Type];
-        for (
-            var slot = first;
-            slot < layout.IndexSlotType.Length && layout.IndexSlotType[slot] == state.Type;
-            slot++
-        )
-            claimedBy[state.Claims + slot - first] = r;
+        claimedBy.AsSpan(state.Claims, layout.IndexCount[state.Type]).Fill(r);
     }
 
     unsafe bool Differs(Entity entity, in TypeState state, in CommandRecord record)
@@ -1045,12 +1047,11 @@ public sealed partial class World
         if (!pending)
             return;
         RejectUnmetRequirements();
-        if (layout.SingletonCount > 0 && RejectRivalClaims())
-            RejectUnmetRequirements();
+        if (layout.SingletonCount > 0)
+            SettleClaims();
     }
 
-    // Requirements settle first: a claim by an add that is then rejected would turn away a rival that keeps its add.
-    bool RejectRivalClaims()
+    void SettleClaims()
     {
         var count = 0;
         for (var f = 0; f < foldCount; f++)
@@ -1072,39 +1073,116 @@ public sealed partial class World
             }
         }
         if (count == 0)
-            return false;
+            return;
         claims.AsSpan(0, count).Sort(static (a, b) => a.Record.CompareTo(b.Record));
-        if (roundClaims.Length < layout.SingletonCount)
-            roundClaims = new Entity[layout.SingletonCount];
-        else
-            Array.Clear(roundClaims);
-        var rejected = false;
+        var held = false;
         foreach (ref readonly var claim in claims.AsSpan(0, count))
         {
             ref var state = ref states[claim.State];
-            // A claim rejected earlier in this pass may have been this one's requirement.
-            if (UnmetRequirement(claim.Fold, state.Type) is { } missing)
-            {
-                Reject(ref state, missing);
-                rejected = true;
-                continue;
-            }
             var entity = folds[claim.Fold].Entity;
-            var singleton = layout.SingletonSlot[state.Type];
-            var holder = SingletonRival(entity, singleton);
-            if (!holder.IsDefault && ReleasedInRound(holder, state.Type))
-                holder = default;
-            if (holder.IsDefault)
-                holder = roundClaims[singleton];
-            if (holder.IsDefault || holder == entity)
-                roundClaims[singleton] = entity;
+            var holder = SingletonRival(entity, layout.SingletonSlot[state.Type]);
+            if (holder.IsDefault || ReleasedInRound(holder, state.Type))
+                continue;
+            Reject(ref state, SingletonConflict(state.Type, holder, entity.ToString()));
+            held = true;
+        }
+        if (held)
+            RejectUnmetRequirements();
+        while (RejectRivals(count))
+            RejectUnmetRequirements();
+    }
+
+    // A first claim turns its rivals away once no requirement can take it back; when every one still could, record order alone decides.
+    bool RejectRivals(int count)
+    {
+        if (firstClaims.Length < layout.SingletonCount)
+            firstClaims = new int[layout.SingletonCount];
+        firstClaims.AsSpan(0, layout.SingletonCount).Fill(-1);
+        var lost = false;
+        for (var i = 0; i < count; i++)
+        {
+            ref var claim = ref claims[i];
+            claim.Lost = false;
+            if (!IsUnchecked(states[claim.State]))
+                continue;
+            ref var first = ref firstClaims[layout.SingletonSlot[states[claim.State].Type]];
+            if (first < 0)
+                first = i;
             else
+                claim.Lost = lost = true;
+        }
+        if (!lost)
+            return false;
+        MarkFallible(count);
+        var settled = false;
+        for (var i = 0; i < count; i++)
+        {
+            if (claims[i].Lost && !fallible[claims[FirstRival(i)].State])
             {
-                Reject(ref state, SingletonConflict(state.Type, holder, entity.ToString()));
-                rejected = true;
+                RejectRival(i);
+                settled = true;
             }
         }
-        return rejected;
+        for (var i = 0; i < count && !settled; i++)
+        {
+            if (claims[i].Lost)
+                RejectRival(i);
+        }
+        return true;
+    }
+
+    int FirstRival(int claim) =>
+        firstClaims[layout.SingletonSlot[states[claims[claim].State].Type]];
+
+    void RejectRival(int claim)
+    {
+        ref var state = ref states[claims[claim].State];
+        var holder = folds[claims[FirstRival(claim)].Fold].Entity;
+        Reject(
+            ref state,
+            SingletonConflict(state.Type, holder, folds[claims[claim].Fold].Entity.ToString())
+        );
+    }
+
+    void MarkFallible(int count)
+    {
+        if (fallible.Length < stateCount)
+            fallible = new bool[Math.Max(stateCount, fallible.Length * 2)];
+        else
+            Array.Clear(fallible, 0, stateCount);
+        for (var i = 0; i < count; i++)
+            fallible[claims[i].State] = claims[i].Lost;
+        bool spread;
+        do
+        {
+            spread = false;
+            for (var i = 0; i < count; i++)
+            {
+                if (!claims[i].Lost)
+                    continue;
+                var f = claims[i].Fold;
+                for (var s = folds[f].FirstState; s >= 0; s = states[s].Next)
+                {
+                    if (
+                        fallible[s]
+                        || !IsUnchecked(states[s])
+                        || !RequiresFallible(f, states[s].Type)
+                    )
+                        continue;
+                    fallible[s] = spread = true;
+                }
+            }
+        } while (spread);
+    }
+
+    bool RequiresFallible(int f, int type)
+    {
+        foreach (var required in registry[type].Requires)
+        {
+            if (FindState(f, required) is var s and >= 0 && fallible[s])
+                return true;
+        }
+        return false;
     }
 
     struct Claim
@@ -1112,6 +1190,7 @@ public sealed partial class World
         public int Record;
         public int Fold;
         public int State;
+        public bool Lost;
     }
 
     void RejectUnmetRequirements()
@@ -1179,12 +1258,14 @@ public sealed partial class World
         {
             ref readonly var old = ref superseded[i];
             ref var outgoing = ref buffersById[old.Buffer].Payload(old.Type).RowRef(old.Payload);
-            ref readonly var final = ref State(old.Fold, old.Type, -1);
-            if (final.Present && final.HasValue)
+            var final = FindState(old.Fold, old.Type);
+            if (final >= 0 && states[final].Present && states[final].HasValue)
                 FreeReplacedBuffers(
                     old.Type,
                     ref outgoing,
-                    ref buffersById[final.Buffer].Payload(old.Type).RowRef(final.Payload)
+                    ref buffersById[states[final].Buffer]
+                        .Payload(old.Type)
+                        .RowRef(states[final].Payload)
                 );
             else
                 FreeBuffers(old.Type, ref outgoing);
@@ -1203,13 +1284,10 @@ public sealed partial class World
 
     bool FoldHas(int f, int type)
     {
-        ref readonly var fold = ref folds[f];
-        for (var s = fold.FirstState; s >= 0; s = states[s].Next)
-        {
-            if (states[s].Type == type)
-                return states[s].Present;
-        }
-        return StoredIn(allocator.Slots[fold.Entity.Index], fold.Entity, type);
+        if (FindState(f, type) is var s and >= 0)
+            return states[s].Present;
+        var entity = folds[f].Entity;
+        return StoredIn(allocator.Slots[entity.Index], entity, type);
     }
 
     bool ReleasedInRound(Entity holder, int type)
@@ -1217,15 +1295,9 @@ public sealed partial class World
         var mark = foldOf[holder.Index];
         if (mark == 0 || folds[mark - 1].Entity != holder)
             return false;
-        ref readonly var fold = ref folds[mark - 1];
-        if (fold.CreateCancelled)
+        if (folds[mark - 1].CreateCancelled)
             return true;
-        for (var s = fold.FirstState; s >= 0; s = states[s].Next)
-        {
-            if (states[s].Type == type)
-                return !states[s].Present;
-        }
-        return false;
+        return FindState(mark - 1, type) is var s and >= 0 && !states[s].Present;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1255,11 +1327,11 @@ public sealed partial class World
     {
         foreach (ref readonly var record in records)
         {
-            if (record.Entity.IsPlaceholder || !allocator.IsCurrent(record.Entity))
-                continue;
-            ref var slot = ref allocator.Slots[record.Entity.Index];
-            ClearPending(ref slot);
-            if (slot.State == LifecycleState.Reserved)
+            SettleEnds(in record);
+            if (
+                allocator.IsCurrent(record.Entity)
+                && allocator.Slots[record.Entity.Index].State == LifecycleState.Reserved
+            )
                 Release(record.Entity, default, LogKind.Destroyed);
         }
     }
@@ -1372,11 +1444,7 @@ public sealed partial class World
             if (state.Claims < 0)
                 continue;
             var first = layout.IndexBase[state.Type];
-            for (
-                var slot = first;
-                slot < layout.IndexSlotType.Length && layout.IndexSlotType[slot] == state.Type;
-                slot++
-            )
+            for (var slot = first; slot < first + layout.IndexCount[state.Type]; slot++)
             {
                 var by = claimedBy[state.Claims + slot - first];
                 if (by >= 0)
@@ -1613,11 +1681,12 @@ public sealed partial class World
             replaced: state.Replaced
         );
 
-    // A recorded destroy is guarded once the round's reparents have landed; one that breaks a Throw relation is spared and reported.
+    // A recorded destroy is judged once its round has landed; sparing one revives its Throw edges, so every pending root is judged again.
     void GuardRecordedDestroys()
     {
         provisional.Clear();
-        SpareViolatingRoots(destroyedRoots, destroyedRoots.Count);
+        if (SpareViolatingRoots(destroyedRoots, destroyedRoots.Count))
+            SpareViolatingRoots(pendingDestroys, pendingDestroys.Count);
     }
 
     void ApplySide(Span<CommandRecord> records, ref int stale)
@@ -1626,10 +1695,9 @@ public sealed partial class World
         foreach (var r in sideRecords)
         {
             ref readonly var record = ref records[r];
-            using var at = ApplyingAt(IndexPositionOf(records, r));
+            using var at = ApplyingAt(record.Position);
             Replay(log, records, r);
-            var live = allocator.IsCurrent(record.Entity);
-            if (!live)
+            if (!allocator.IsCurrent(record.Entity))
             {
                 stale++;
                 DropRecordedValue(in record);
@@ -1644,21 +1712,9 @@ public sealed partial class World
                 RetargetOffReleased(in record);
             else
                 ApplyRecorded(in record);
-            if (live)
-                ClearPending(ref allocator.Slots[record.Entity.Index]);
-            if (CommandKinds.IsEdge(record.Kind))
-            {
-                ClearPendingIfCurrent(record.Other);
-                ClearPendingIfCurrent(record.OldTarget);
-            }
+            SettleEnds(in record);
         }
         log?.EndReplay();
-    }
-
-    void ClearPendingIfCurrent(Entity entity)
-    {
-        if (!entity.IsDefault && allocator.IsCurrent(entity))
-            ClearPending(ref allocator.Slots[entity.Index]);
     }
 
     // A write onto a released entity gets that entity's policy, as if it had landed before the release.
@@ -1686,17 +1742,7 @@ public sealed partial class World
             return true;
         }
         var store = RelationsOf(record.Type);
-        var steps = EdgeRules.WithoutLinksTo(
-            layout
-                .Edges[record.Type]
-                .Normalize(
-                    CommandKinds.EdgeWriteOf(record.Kind),
-                    record.Entity,
-                    record.Other,
-                    record.OldTarget
-                ),
-            record.Other
-        );
+        var steps = EdgeRules.WithoutLinksTo(StepsOf(in record), record.Other);
         var applied = store.Apply(in steps, ref Unsafe.NullRef<byte>(), default);
         if (store.Policy != TargetPolicy.DestroySource)
             return applied;

@@ -4,6 +4,7 @@ using Tralys.Ecs.Tests;
 [assembly: Tralys.Ecs.ComponentInstance<Sent<int>>]
 [assembly: Tralys.Ecs.ComponentInstance<Sent<Position>>]
 [assembly: Tralys.Ecs.ComponentInstance<Sent<Link>>]
+[assembly: Tralys.Ecs.ComponentInstance<Tralys.Ecs.Downstream.Fixture.Crate<Position>>]
 
 namespace Tralys.Ecs.Tests;
 
@@ -162,6 +163,16 @@ public partial struct Serial
     public int Code;
 }
 
+[Component, UniqueIndex(nameof(Code)), OrderedIndex(KeyFrom = nameof(KeyOf), Name = "Lit")]
+public partial struct Fuse
+{
+    public int Code;
+    public bool Lit;
+
+    static int KeyOf(in Fuse fuse) =>
+        fuse.Lit ? throw new ApplicationException("the index key failed") : 0;
+}
+
 [Component, Enableable, UniqueIndex(nameof(Code))]
 public partial struct Permit
 {
@@ -178,6 +189,12 @@ public partial struct Seal
 public partial struct Weather
 {
     public int Kind;
+}
+
+[Component, Singleton, Requires<Clock>]
+public partial struct Almanac
+{
+    public int Day;
 }
 
 public struct Ward
@@ -349,6 +366,21 @@ public partial struct Cooldown
     public int LocalTicket;
 
     public int Charges;
+}
+
+[Component]
+public partial struct Scanner
+{
+    [field: Capture(CapturePolicy.Skip)]
+    public int LastPing { get; set; }
+
+    public int Range;
+}
+
+[Component]
+public partial struct Beacon
+{
+    public int Range { get; set; }
 }
 
 public struct Leash

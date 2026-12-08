@@ -37,6 +37,7 @@ internal sealed class RegistryLayout
     public readonly int RowCount;
 
     public readonly int[] IndexBase;
+    public readonly int[] IndexCount;
     public readonly int[] IndexSlotType;
     public readonly int[] IndexedTypes;
     public readonly int[] SparseIndexedTypes;
@@ -119,6 +120,7 @@ internal sealed class RegistryLayout
 
         IndexBase = new int[count];
         Array.Fill(IndexBase, -1);
+        IndexCount = new int[count];
         var slotTypes = new List<int>();
         var indexed = new List<int>();
         var sparseIndexed = new List<int>();
@@ -133,6 +135,7 @@ internal sealed class RegistryLayout
                     $"{descriptor.Name}: only components with a value can be indexed."
                 );
             IndexBase[descriptor.Index] = slotTypes.Count;
+            IndexCount[descriptor.Index] = declarations.Count;
             indexed.Add(descriptor.Index);
             if (Class[descriptor.Index] == StorageClass.Sparse)
                 sparseIndexed.Add(descriptor.Index);

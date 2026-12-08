@@ -47,8 +47,20 @@ static class BundleEmitter
                 );
                 continue;
             }
+            if (!present.Add(Symbols.Name(field.Type)))
+            {
+                problems.Add(
+                    new Problem(
+                        Diagnostics.InvalidDeclaration,
+                        LocationInfo.From(member.Locations.FirstOrDefault()),
+                        Symbols.Name(type),
+                        $"holds '{Symbols.Name(field.Type)}' again in '{member.Name}', but an entity holds one of each type; keep one field of it"
+                    )
+                );
+                continue;
+            }
             var isTag = field.Type.GetAttributes().Any(a => Symbols.IsAttribute(a, Symbols.Tag));
-            var name = Symbols.Identifier(member.Name);
+            var name = "this." + Symbols.Identifier(member.Name);
             members.Add(
                 new BundleMember(
                     property is null ? "in " + name : name,
@@ -56,7 +68,6 @@ static class BundleEmitter
                     isTag
                 )
             );
-            present.Add(Symbols.Name(field.Type));
             foreach (var attribute in field.Type.GetAttributes())
             {
                 if (
@@ -94,7 +105,7 @@ static class BundleEmitter
     public static string Emit(BundleModel model)
     {
         var writer = new CodeWriter();
-        writer.Line(ModuleEmitter.Header);
+        writer.Line(Source.Header);
         if (model.Namespace.Length > 0)
             writer.Line($"namespace {model.Namespace};");
         writer.Line();

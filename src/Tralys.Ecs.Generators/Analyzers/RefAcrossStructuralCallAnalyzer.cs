@@ -6,12 +6,12 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Tralys.Ecs.Generators.Analyzers;
 
-/// <summary>A borrow points into world storage: a <c>ref</c> to a component or row, or a local of a <c>[Borrow]</c> type. A later call that
-/// can move that storage may leave it reading another entity or row. The rule is local: a member whose <c>[Effect]</c> declares a move of
-/// the borrow's storage, a call into code outside the runtime that can reach a world handle through its receiver, its arguments, its
-/// captures or its type's fields, and a delegate all count. Any two world handles may name the same world. Uses are checked along every
-/// control-flow path, loop back-edges, exception handlers and finally blocks included. Query and collect bodies and chunk kernels are
-/// exempt: nothing moves while a walk is open.</summary>
+/// <summary>A borrow points into world storage: a <c>ref</c> to a component or row, or a local or parameter of a <c>[Borrow]</c> type. A
+/// later call that can move that storage may leave it reading another entity or row. The rule is local: a member whose <c>[Effect]</c>
+/// declares a move of the borrow's storage, a call into code outside the runtime that can reach a world handle through its receiver, its
+/// arguments, its captures or its type's fields, and a delegate all count. Any two world handles may name the same world. Uses are
+/// checked along every control-flow path, loop back-edges, exception handlers and finally blocks included. Query and collect bodies,
+/// chunk kernels and the body of a hand-written walk over a query are exempt: nothing moves while a walk is open.</summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
 {
@@ -33,7 +33,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
 
     readonly record struct Borrow(int MovedBy, string? StaleBy);
 
-    // A borrow is held by a local, or by a flow capture the graph makes for a conditional ref.
+    // A borrow is held by a local, a parameter, or a flow capture the graph makes for a conditional ref.
     sealed class Holders : IEqualityComparer<object>
     {
         public static readonly Holders Instance = new();
@@ -51,18 +51,186 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
 
     sealed class Findings
     {
-        public readonly Dictionary<ILocalSymbol, (IOperation Use, string By)> First = new(
+        public readonly Dictionary<ISymbol, (IOperation Use, string By)> First = new(
             SymbolEqualityComparer.Default
         );
 
-        public void Report(ILocalSymbol local, IOperation use, string by)
+        public void Report(ISymbol holder, IOperation use, string by)
         {
             if (
-                !First.TryGetValue(local, out var known)
+                !First.TryGetValue(holder, out var known)
                 || use.Syntax.SpanStart < known.Use.Syntax.SpanStart
             )
-                First[local] = (use, by);
+                First[holder] = (use, by);
         }
+    }
+
+    sealed class Flow
+    {
+        static readonly Func<IOperation, Move> Still = _ => default;
+
+        readonly Func<IOperation, Move> moves;
+        readonly bool[]?[] walking;
+
+        public Flow(WorldReach reach, ImmutableArray<BasicBlock> blocks)
+        {
+            var captures = Captures(blocks);
+            moves = operation => reach.Of(operation, captures);
+            walking = Walking(blocks);
+        }
+
+        public Func<IOperation, Move> In(BasicBlock block, int operation) =>
+            walking[block.Ordinal] is { } open && open[operation] ? Still : moves;
+
+        static Dictionary<CaptureId, IOperation> Captures(ImmutableArray<BasicBlock> blocks)
+        {
+            var captures = new Dictionary<CaptureId, IOperation>();
+            var repeated = new HashSet<CaptureId>();
+            foreach (var block in blocks)
+            {
+                foreach (var capture in block.Operations.OfType<IFlowCaptureOperation>())
+                {
+                    if (captures.ContainsKey(capture.Id))
+                        repeated.Add(capture.Id);
+                    else
+                        captures[capture.Id] = capture.Value;
+                }
+            }
+            foreach (var id in repeated)
+                captures.Remove(id);
+            return captures;
+        }
+
+        static bool[]?[] Walking(ImmutableArray<BasicBlock> blocks)
+        {
+            var walking = new bool[]?[blocks.Length];
+            foreach (var block in blocks)
+            {
+                if (
+                    !block.Operations.Any(Closes)
+                    || Finally(block.EnclosingRegion)
+                        ?.EnclosingRegion?.NestedRegions.FirstOrDefault(r =>
+                            r.Kind == ControlFlowRegionKind.Try
+                        )
+                        is not { } guarded
+                )
+                    continue;
+                var opened = After(blocks, guarded, Opens, inclusive: false, whenAbsent: true);
+                var closed = After(blocks, guarded, Closes, inclusive: true, whenAbsent: false);
+                for (
+                    var ordinal = guarded.FirstBlockOrdinal;
+                    ordinal <= guarded.LastBlockOrdinal;
+                    ordinal++
+                )
+                {
+                    var open = walking[ordinal] ??= new bool[blocks[ordinal].Operations.Length + 1];
+                    for (var operation = 0; operation < open.Length; operation++)
+                        open[operation] |=
+                            opened[ordinal - guarded.FirstBlockOrdinal][operation]
+                            && !closed[ordinal - guarded.FirstBlockOrdinal][operation];
+                }
+            }
+            return walking;
+        }
+
+        static bool[][] After(
+            ImmutableArray<BasicBlock> blocks,
+            ControlFlowRegion region,
+            Func<IOperation, bool> matches,
+            bool inclusive,
+            bool whenAbsent
+        )
+        {
+            var first = region.FirstBlockOrdinal;
+            var after = new bool[region.LastBlockOrdinal - first + 1][];
+            var work = new Queue<int>();
+            var any = false;
+            for (var ordinal = first; ordinal <= region.LastBlockOrdinal; ordinal++)
+            {
+                var operations = blocks[ordinal].Operations;
+                var marks = after[ordinal - first] = new bool[operations.Length + 1];
+                var at = 0;
+                while (at < operations.Length && !matches(operations[at]))
+                    at++;
+                if (at == operations.Length)
+                    continue;
+                any = true;
+                for (var operation = inclusive ? at : at + 1; operation < marks.Length; operation++)
+                    marks[operation] = true;
+                work.Enqueue(ordinal);
+            }
+            if (!any)
+            {
+                foreach (var marks in after)
+                    Fill(marks, whenAbsent);
+                return after;
+            }
+            while (work.Count > 0)
+            {
+                var block = blocks[work.Dequeue()];
+                foreach (
+                    var next in new[]
+                    {
+                        block.FallThroughSuccessor?.Destination,
+                        block.ConditionalSuccessor?.Destination,
+                    }
+                )
+                {
+                    if (
+                        next is null
+                        || next.Ordinal < first
+                        || next.Ordinal > region.LastBlockOrdinal
+                        || after[next.Ordinal - first].All(mark => mark)
+                    )
+                        continue;
+                    Fill(after[next.Ordinal - first], true);
+                    work.Enqueue(next.Ordinal);
+                }
+            }
+            return after;
+        }
+
+        static void Fill(bool[] marks, bool value)
+        {
+            for (var i = 0; i < marks.Length; i++)
+                marks[i] = value;
+        }
+
+        static bool Opens(IOperation operation) =>
+            operation
+                .DescendantsAndSelf()
+                .Any(child =>
+                    child
+                        is IInvocationOperation
+                        {
+                            TargetMethod.ReturnType: INamedTypeSymbol
+                            {
+                                Name: Symbols.Member.ChunkEnumerator,
+                                ContainingType: var query,
+                            }
+                        }
+                    && Symbols.Is(query, Symbols.CachedQuery)
+                );
+
+        static ControlFlowRegion? Finally(ControlFlowRegion? region)
+        {
+            while (region is not null && region.Kind != ControlFlowRegionKind.Finally)
+                region = region.EnclosingRegion;
+            return region;
+        }
+
+        static bool Closes(IOperation operation) =>
+            (operation is IExpressionStatementOperation statement ? statement.Operation : operation)
+                is IInvocationOperation
+                {
+                    TargetMethod:
+                    {
+                        Name: "Dispose",
+                        ContainingType:
+                        { Name: Symbols.Member.ChunkEnumerator, ContainingType: var query }
+                    }
+                }
+            && Symbols.Is(query, Symbols.CachedQuery);
     }
 
     static void Analyze(OperationBlockAnalysisContext context, WorldReach reach)
@@ -72,7 +240,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             && (
                 Symbols.Has(owner, Symbols.Query)
                 || Symbols.Has(owner, Symbols.Collect)
-                || Symbols.IsKernelExecute(owner)
+                || Symbols.RunsInWalk(owner)
             )
         )
             return;
@@ -92,7 +260,12 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                         or OperationKind.PropertyInitializer
                 && roots.Add(root)
             )
-                Walk(context.GetControlFlowGraph(block), findings, reach);
+                Walk(
+                    context.GetControlFlowGraph(block),
+                    context.OwningSymbol is IMethodSymbol method ? method.Parameters : [],
+                    findings,
+                    reach
+                );
         }
         foreach (var finding in findings.First)
             context.ReportDiagnostic(
@@ -105,11 +278,17 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             );
     }
 
-    static void Walk(ControlFlowGraph graph, Findings findings, WorldReach reach)
+    static void Walk(
+        ControlFlowGraph graph,
+        ImmutableArray<IParameterSymbol> parameters,
+        Findings findings,
+        WorldReach reach
+    )
     {
         var blocks = graph.Blocks;
+        var flow = new Flow(reach, blocks);
         var entries = new Dictionary<object, Borrow>?[blocks.Length];
-        entries[0] = new(Holders.Instance);
+        entries[0] = Passed(parameters);
         var work = new Queue<int>();
         var queued = new bool[blocks.Length];
         work.Enqueue(0);
@@ -121,12 +300,12 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             if (entries[index] is not { } start)
                 continue;
             var state = new Dictionary<object, Borrow>(start, Holders.Instance);
-            Transfer(blocks[index], state, null, reach);
+            Transfer(blocks[index], state, null, flow);
             foreach (var (next, handler, through) in Successors(blocks[index]))
             {
                 var changed = Merge(
                     ref entries[next],
-                    through.IsDefaultOrEmpty ? state : AfterFinally(blocks, through, state, reach)
+                    through.IsDefaultOrEmpty ? state : AfterFinally(blocks, through, state, flow)
                 );
                 if (handler)
                     changed |= Merge(ref entries[next], start);
@@ -144,11 +323,16 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                     block,
                     new Dictionary<object, Borrow>(start, Holders.Instance),
                     findings,
-                    reach
+                    flow
                 );
         }
         foreach (var function in graph.LocalFunctions)
-            Walk(graph.GetLocalFunctionControlFlowGraph(function), findings, reach);
+            Walk(
+                graph.GetLocalFunctionControlFlowGraph(function),
+                function.Parameters,
+                findings,
+                reach
+            );
         foreach (var block in blocks)
         {
             var operations = block.BranchValue is { } value
@@ -161,9 +345,26 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                         .DescendantsAndSelf()
                         .OfType<IFlowAnonymousFunctionOperation>()
                 )
-                    Walk(graph.GetAnonymousFunctionControlFlowGraph(lambda), findings, reach);
+                    Walk(
+                        graph.GetAnonymousFunctionControlFlowGraph(lambda),
+                        lambda.Symbol.Parameters,
+                        findings,
+                        reach
+                    );
             }
         }
+    }
+
+    // A borrow handed in points into the caller's world; an 'in' or 'ref' of a component may point at a copy.
+    static Dictionary<object, Borrow> Passed(ImmutableArray<IParameterSymbol> parameters)
+    {
+        var state = new Dictionary<object, Borrow>(Holders.Instance);
+        foreach (var parameter in parameters)
+        {
+            if (parameter.RefKind != RefKind.Out && Effects.IsBorrow(parameter.Type))
+                state[parameter] = new Borrow(MovedBy(parameter.Type, RefKind.None), null);
+        }
+        return state;
     }
 
     // A branch out of a try runs its finally blocks first; the end of a finally names no destination, so the branch carries their effect.
@@ -206,7 +407,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         ImmutableArray<BasicBlock> blocks,
         ImmutableArray<ControlFlowRegion> regions,
         Dictionary<object, Borrow> state,
-        WorldReach reach
+        Flow flow
     )
     {
         var after = new Dictionary<object, Borrow>(state, Holders.Instance);
@@ -217,7 +418,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 ordinal <= region.LastBlockOrdinal;
                 ordinal++
             )
-                Transfer(blocks[ordinal], after, null, reach);
+                Transfer(blocks[ordinal], after, null, flow);
         }
         return after;
     }
@@ -253,13 +454,14 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         BasicBlock block,
         Dictionary<object, Borrow> state,
         Findings? findings,
-        WorldReach reach
+        Flow flow
     )
     {
-        foreach (var operation in block.Operations)
-            Visit(operation, state, findings, reach);
+        var operations = block.Operations;
+        for (var at = 0; at < operations.Length; at++)
+            Visit(operations[at], state, findings, flow.In(block, at));
         if (block.BranchValue is { } value)
-            Visit(value, state, findings, reach);
+            Visit(value, state, findings, flow.In(block, operations.Length));
     }
 
     // Children run before their parent, so an argument read before a structural call is not a use after it.
@@ -267,7 +469,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         IOperation operation,
         Dictionary<object, Borrow> state,
         Findings? findings,
-        WorldReach reach
+        Func<IOperation, Move> moves
     )
     {
         switch (operation)
@@ -277,32 +479,57 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment
                 when HoldsBorrow(target.Local)
                     && (assignment.IsRef || target.Local.RefKind == RefKind.None):
-                Visit(assignment.Value, state, findings, reach);
+                Visit(assignment.Value, state, findings, moves);
                 Bind(target.Local, assignment.Value, state);
                 return;
+            case ISimpleAssignmentOperation
+            {
+                Target: IParameterReferenceOperation target
+            } assignment when Effects.IsBorrow(target.Parameter.Type):
+                Visit(assignment.Value, state, findings, moves);
+                Bind(target.Parameter, assignment.Value, state);
+                return;
             case IFlowCaptureOperation capture:
-                Visit(capture.Value, state, findings, reach);
+                Visit(capture.Value, state, findings, moves);
                 Bind(capture.Id, capture.Value, state);
                 return;
             case IIsPatternOperation { Pattern: var pattern } match
                 when Declared(pattern) is { } local && HoldsBorrow(local):
-                Visit(match.Value, state, findings, reach);
-                Visit(pattern, state, findings, reach);
+                Visit(match.Value, state, findings, moves);
+                Visit(pattern, state, findings, moves);
                 Bind(local, match.Value, state);
                 return;
-            case ILocalReferenceOperation reference:
-                if (state.TryGetValue(reference.Local, out var held) && held.StaleBy is { } by)
-                    findings?.Report(reference.Local, reference, by);
+            case ILocalReferenceOperation or IParameterReferenceOperation:
+                if (
+                    Holder(operation) is { } holder
+                    && state.TryGetValue(holder, out var held)
+                    && held.StaleBy is { } by
+                )
+                    findings?.Report(holder, operation, by);
                 return;
         }
-        foreach (var child in operation.ChildOperations)
-            Visit(child, state, findings, reach);
+        foreach (var child in Children(operation))
+            Visit(child, state, findings, moves);
         if (state.Count == 0)
             return;
-        var move = reach.Of(operation);
+        var move = moves(operation);
         if (move.Storage != 0)
             Invalidate(state, move.Storage, move.Label);
     }
+
+    // An assignment stores into its target after its value has run.
+    static IEnumerable<IOperation> Children(IOperation operation) =>
+        operation is IAssignmentOperation assignment
+            ? [assignment.Value, assignment.Target]
+            : operation.ChildOperations;
+
+    static ISymbol? Holder(IOperation? operation) =>
+        operation switch
+        {
+            ILocalReferenceOperation reference => reference.Local,
+            IParameterReferenceOperation reference => reference.Parameter,
+            _ => null,
+        };
 
     static void Bind(object holder, IOperation value, Dictionary<object, Borrow> state)
     {
@@ -343,8 +570,11 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 case IFieldReferenceOperation { Instance: { } instance }:
                     operation = instance;
                     continue;
-                case ILocalReferenceOperation local:
-                    return state.TryGetValue(local.Local, out var held) ? held : null;
+                case ILocalReferenceOperation or IParameterReferenceOperation:
+                    return
+                        Holder(operation) is { } holder && state.TryGetValue(holder, out var held)
+                        ? held
+                        : null;
                 case IFlowCaptureReferenceOperation capture:
                     return state.TryGetValue(capture.Id, out var captured) ? captured : null;
                 case IInvocationOperation invocation
@@ -360,8 +590,8 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                         is var kinds
                             and not 0:
                     if (
-                        EffectGraph.Unwrap(property.Instance) is ILocalReferenceOperation owner
-                        && state.TryGetValue(owner.Local, out var inner)
+                        Holder(EffectGraph.Unwrap(property.Instance)) is { } owner
+                        && state.TryGetValue(owner, out var inner)
                     )
                         return inner;
                     return new Borrow(kinds, null);

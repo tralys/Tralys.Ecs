@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
-using Tralys.Ecs.Generators.Indexes;
-using Tralys.Ecs.Generators.Metadata;
 
 namespace Tralys.Ecs.Generators.Analyzers;
 
@@ -12,9 +12,6 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
         [
             Diagnostics.UndeclaredComponent,
-            Diagnostics.EntityInManagedCollection,
-            Diagnostics.IndexKeyNotComparable,
-            Diagnostics.ReplaceOnlyPropagates,
             Diagnostics.InvalidCapturePolicy,
             Diagnostics.InvalidDeclaration,
             Diagnostics.PartOutsideView,
@@ -27,7 +24,10 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(start =>
         {
             if (!Symbols.IsRuntime(start.Compilation.Assembly))
+            {
                 start.RegisterSymbolAction(Analyze, SymbolKind.NamedType);
+                start.RegisterSyntaxNodeAction(CheckBaseList, SyntaxKind.BaseList);
+            }
         });
     }
 
@@ -35,91 +35,78 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
     {
         var type = (INamedTypeSymbol)context.Symbol;
         var location = type.Locations.FirstOrDefault() ?? Location.None;
-        var declared = Symbols.IsDeclared(type);
-        CheckCapturePolicies(context, type, declared);
         CheckViewParts(context, type, location);
+        CheckCategory(context, type, location);
+        if (Symbols.IsDeclared(type))
+            return;
+        CheckUndeclaredFields(context, type);
 
-        if (!declared && type.AllInterfaces.Any(i => Symbols.Is(i, Symbols.IComponent)))
-        {
+        if (
+            type.TypeKind != TypeKind.Interface
+            && type.AllInterfaces.Any(i => Symbols.Is(i, Symbols.IComponent))
+        )
             context.ReportDiagnostic(
-                Diagnostic.Create(Diagnostics.UndeclaredComponent, location, Symbols.Name(type))
+                Diagnostic.Create(
+                    Diagnostics.UndeclaredComponent,
+                    location,
+                    Symbols.Name(type),
+                    "IComponent",
+                    "declare it [Component], [Tag], [Relation] or [Rows] and let the generator add the interface"
+                )
             );
-            return;
-        }
-        if (!declared)
-            return;
+    }
 
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+    static void CheckBaseList(SyntaxNodeAnalysisContext context)
+    {
+        var list = (BaseListSyntax)context.Node;
+        if (
+            list.Parent is not TypeDeclarationSyntax declaration
+            || context.SemanticModel.GetDeclaredSymbol(declaration, context.CancellationToken)
+                is not { } type
+            || !Symbols.IsDeclared(type)
+        )
+            return;
+        foreach (var entry in list.Types)
         {
-            if (field.IsStatic || field.Type.IsValueType)
-                continue;
-            if (LayoutWalker.ContainsEntity(field.Type, 0))
+            if (
+                context.SemanticModel.GetTypeInfo(entry.Type, context.CancellationToken).Type
+                    is INamedTypeSymbol { TypeKind: TypeKind.Interface } marker
+                && Symbols.InRuntime(marker)
+                && (
+                    Symbols.Is(marker, Symbols.IDeclared)
+                    || Symbols.Implements(marker, Symbols.IDeclared)
+                )
+            )
                 context.ReportDiagnostic(
                     Diagnostic.Create(
-                        Diagnostics.EntityInManagedCollection,
-                        field.Locations.FirstOrDefault() ?? location,
-                        field.Name,
+                        Diagnostics.UndeclaredComponent,
+                        entry.GetLocation(),
                         Symbols.Name(type),
-                        Symbols.Name(field.Type)
-                    )
-                );
-            if (LayoutWalker.ContainsBufferHandle(field.Type))
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        Diagnostics.InvalidDeclaration,
-                        field.Locations.FirstOrDefault() ?? location,
-                        Symbols.Name(type),
-                        $"holds buffer handles in '{field.Name}', of managed type '{Symbols.Name(field.Type)}', where the arena can neither free nor copy them; keep each BufferHandle in a struct field"
+                        marker.Name,
+                        "drop it from the base list, since the generator adds it from the declaration and its options, such as [Tracked], [Enableable] or [Singleton]"
                     )
                 );
         }
+    }
 
-        var facts = Symbols.Declaration(type);
-        foreach (var attribute in type.GetAttributes())
-        {
-            if (Symbols.IndexKindOf(attribute) is not null)
-                CheckIndex(context, type, attribute, location);
-        }
-        if (facts.IsReplaceOnly && facts.Propagates)
-            context.ReportDiagnostic(
-                Diagnostic.Create(Diagnostics.ReplaceOnlyPropagates, location, Symbols.Name(type))
-            );
-        string? invalid =
-            facts.IsEnableable && facts.IsSparse
-                ? "is enableable and sparse, but a sparse set has no per-row enable bit; drop [Enableable] or [Storage(StorageKind.Sparse)]"
-            : facts.Propagates && (facts.IsRows || facts.IsRelation)
-                ? $"has [PropagateChanges], which only a component's writes raise; drop it from the {(facts.IsRows ? "rows" : "relation")} type"
-            : facts.Propagates && !(facts.ToAncestors || facts.ToRelationSources)
-                ? "has [PropagateChanges] with no direction; set ToAncestors, ToRelationSources or both"
-            : facts.IsTag && facts.IsInherited && !facts.IsEnableable
-                ? "sets Inherited, which only an enableable tag uses; add [Enableable] or drop Inherited"
-            : facts.IsTracked
-            && (facts.IsRelation || (facts.IsTag && (facts.IsSparse || !facts.IsEnableable)))
-                ? "is [Tracked], but a relation, a sparse tag or a tag that is not enableable has no change stamps; drop [Tracked] and watch it with Relation or Presence"
-            : null;
-        if (invalid is not null)
+    static void CheckCategory(
+        SymbolAnalysisContext context,
+        INamedTypeSymbol type,
+        Location location
+    )
+    {
+        if (
+            Symbols.Attribute(type, Symbols.ComponentCategory) is { } category
+            && Symbols.Named(category, Symbols.Member.CategoryBit, 0) is var bit and (< 0 or > 63)
+        )
             context.ReportDiagnostic(
                 Diagnostic.Create(
                     Diagnostics.InvalidDeclaration,
                     location,
                     Symbols.Name(type),
-                    invalid
+                    $"sets [ComponentCategory] bit {bit}, outside 0..63, so no component carrying it would join the category; pick a bit from 0 to 63"
                 )
             );
-        if (facts.IsRows)
-            return;
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
-        {
-            if (Symbols.Has(field, Symbols.RowKey))
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        Diagnostics.InvalidDeclaration,
-                        field.Locations.FirstOrDefault() ?? location,
-                        Symbols.Name(type),
-                        $"marks '{field.Name}' [RowKey], which only a [Rows] struct reads; declare the type [Rows] or drop [RowKey]"
-                    )
-                );
-        }
     }
 
     static void CheckViewParts(
@@ -150,110 +137,34 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    static void CheckCapturePolicies(
-        SymbolAnalysisContext context,
-        INamedTypeSymbol type,
-        bool declared
-    )
+    static void CheckUndeclaredFields(SymbolAnalysisContext context, INamedTypeSymbol type)
     {
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
         {
-            var capture = field
-                .GetAttributes()
-                .FirstOrDefault(a => Symbols.IsAttribute(a, Symbols.Capture));
+            var declaration = field.AssociatedSymbol ?? field;
+            var at = declaration.Locations.FirstOrDefault() ?? Location.None;
             if (
-                capture is null
-                || Symbols.EnumMember(capture.ConstructorArguments.FirstOrDefault())
-                    is not { } policy
+                Symbols.Attribute(field, Symbols.Capture) is { } capture
+                && Symbols.EnumMember(capture.ConstructorArguments.FirstOrDefault()) is not null
             )
-                continue;
-            var problem =
-                !declared
-                    ? "a capture policy applies only to fields of a declared component, row or relation, so here it has no effect"
-                : field.IsFixedSizeBuffer
-                    ? "a fixed buffer cannot carry a capture policy; wrap it in an inline array"
-                : policy != Symbols.Member.Copy && Symbols.Has(field, Symbols.RowKey)
-                    ? "a row key must be captured as it is, or restored rows would collide"
-                : policy == Symbols.Member.Rebase && !field.Type.IsUnmanagedType
-                    ? "a Rebase field must be unmanaged, since the rebaser rewrites its bytes"
-                : null;
-            if (problem is not null)
                 context.ReportDiagnostic(
                     Diagnostic.Create(
                         Diagnostics.InvalidCapturePolicy,
-                        field.Locations.FirstOrDefault() ?? Location.None,
-                        field.Name,
+                        at,
+                        declaration.Name,
                         Symbols.Name(type),
-                        problem
+                        "a capture policy applies only to fields of a declared component, row or relation, so here it has no effect"
+                    )
+                );
+            if (Symbols.Has(field, Symbols.RowKey))
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        Diagnostics.InvalidDeclaration,
+                        at,
+                        Symbols.Name(type),
+                        $"marks '{declaration.Name}' [RowKey], which only a [Rows] struct reads; declare the type [Rows] or drop [RowKey]"
                     )
                 );
         }
     }
-
-    static void CheckIndex(
-        SymbolAnalysisContext context,
-        INamedTypeSymbol type,
-        AttributeData attribute,
-        Location location
-    )
-    {
-        var fields = IndexModelBuilder.Fields(attribute, out var kind);
-        var keyFrom = Symbols.Named<string?>(attribute, Symbols.Member.KeyFrom, null);
-
-        var keys = new List<ITypeSymbol>();
-        if (keyFrom is not null)
-        {
-            if (
-                type.GetMembers(keyFrom).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsStatic) is
-                { } method
-            )
-                keys.Add(IndexModelBuilder.KeyOf(method));
-        }
-        else
-        {
-            foreach (var name in fields)
-            {
-                if (
-                    type.GetMembers(name).OfType<IFieldSymbol>().FirstOrDefault(f => !f.IsStatic) is
-                    { } field
-                )
-                    keys.Add(field.Type);
-            }
-        }
-
-        var ordered = kind == 2;
-        foreach (var key in keys)
-        {
-            if (ordered ? IsComparable(key) : IsEquatable(key))
-                continue;
-            context.ReportDiagnostic(
-                Diagnostic.Create(
-                    Diagnostics.IndexKeyNotComparable,
-                    attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? location,
-                    ordered ? "ordered" : "hashed",
-                    Symbols.Name(type),
-                    Symbols.Name(key),
-                    ordered ? "IComparable<T>" : "IEquatable<T>"
-                )
-            );
-        }
-    }
-
-    static bool IsEquatable(ITypeSymbol type) =>
-        type.SpecialType != SpecialType.None
-        || type.TypeKind == TypeKind.Enum
-        || Implements(type, "IEquatable");
-
-    static bool IsComparable(ITypeSymbol type) =>
-        (type.SpecialType != SpecialType.None && type.SpecialType != SpecialType.System_Object)
-        || type.TypeKind == TypeKind.Enum
-        || Implements(type, "IComparable");
-
-    static bool Implements(ITypeSymbol type, string name) =>
-        type.AllInterfaces.Any(i =>
-            i.Name == name
-            && i.ContainingNamespace?.ToDisplayString() == "System"
-            && i.TypeArguments.Length == 1
-            && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], type)
-        );
 }

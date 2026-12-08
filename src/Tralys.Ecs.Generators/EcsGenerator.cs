@@ -119,6 +119,22 @@ public sealed class EcsGenerator : IIncrementalGenerator
         var allSystems = systems
             .Collect()
             .Select(static (all, _) => new EquatableArray<SystemModel>([.. all]));
+        context.RegisterSourceOutput(
+            allSystems.Select(
+                static (all, _) =>
+                    new EquatableArray<SetMember>([
+                        .. all
+                            .Items.Where(s => s.Public)
+                            .Select(s => s.Member)
+                            .OfType<SetMember>()
+                            .OrderBy(s => s.FullName, StringComparer.Ordinal),
+                    ])
+            ),
+            EmitSystemManifest
+        );
+        var referencedSystems = context.CompilationProvider.Select(
+            static (c, _) => ScheduleEmitter.Referenced(c)
+        );
 
         var schedules = context
             .SyntaxProvider.ForAttributeWithMetadataName(
@@ -128,8 +144,9 @@ public sealed class EcsGenerator : IIncrementalGenerator
             )
             .WhereNotNull();
         context.RegisterSourceOutput(
-            schedules.Combine(allSystems),
-            static (ctx, pair) => ScheduleEmitter.Emit(ctx, pair.Left, pair.Right.Items)
+            schedules.Combine(allSystems).Combine(referencedSystems),
+            static (ctx, all) =>
+                ScheduleEmitter.Emit(ctx, all.Left.Left, all.Left.Right.Items, all.Right.Items)
         );
 
         var views = context
@@ -173,9 +190,27 @@ public sealed class EcsGenerator : IIncrementalGenerator
             return;
         context.AddSource(
             "ComponentOwnership.g.cs",
-            ModuleEmitter.Header
+            Source.Header
                 + "[assembly: global::Tralys.Ecs.Generated.ComponentOwnershipManifest(new string[] { "
                 + string.Join(", ", owned.Items.Select(name => "\"" + name + "\""))
+                + " })]\n"
+        );
+    }
+
+    static void EmitSystemManifest(
+        SourceProductionContext context,
+        EquatableArray<SetMember> systems
+    )
+    {
+        if (systems.Items.IsEmpty)
+            return;
+        context.AddSource(
+            "SystemManifest.g.cs",
+            Source.Header
+                + "[assembly: global::Tralys.Ecs.Generated.SystemManifest(new global::System.Type[] { "
+                + string.Join(", ", systems.Items.Select(s => $"typeof({s.FullName})"))
+                + " }, new global::System.Type[] { "
+                + string.Join(", ", systems.Items.Select(s => $"typeof({s.Set})"))
                 + " })]\n"
         );
     }
@@ -223,7 +258,7 @@ public sealed class EcsGenerator : IIncrementalGenerator
             problem.Report(context);
         if (model.CanEmit)
             context.AddSource(
-                ModuleEmitter.HintName(model.DisplayName) + ".Ecs.g.cs",
+                Source.HintName(model.DisplayName) + ".Ecs.g.cs",
                 ModuleEmitter.Type(model)
             );
     }
@@ -233,7 +268,7 @@ public sealed class EcsGenerator : IIncrementalGenerator
         EquatableArray<AccessorClaim> claims
     )
     {
-        foreach (var clash in claims.Items.GroupBy(c => (c.Namespace, c.Accessor)))
+        foreach (var clash in claims.Items.GroupBy(c => (c.Namespace, c.Kind, c.Accessor)))
         {
             var claimants = clash.ToList();
             if (claimants.Count < 2)
@@ -248,7 +283,7 @@ public sealed class EcsGenerator : IIncrementalGenerator
                     Diagnostics.InvalidDeclaration,
                     claim.Location,
                     claim.DisplayName,
-                    $"generates the accessor class '{claim.Accessor}', as {others} does; rename one of them"
+                    $"generates the {claim.Kind} '{claim.Accessor}', as {others} does; rename one of them"
                 ).Report(context);
             }
         }
@@ -270,13 +305,22 @@ public sealed class EcsGenerator : IIncrementalGenerator
             .Declared.Types.Items.Where(t => t.CanEmit && !t.IsGenericDefinition)
             .OrderBy(t => t.DisplayName, StringComparer.Ordinal)
             .ToList();
-        var instances = new List<(InstanceModel Instance, TypeModel Definition)>();
+        var unemitted = new HashSet<string>(
+            input
+                .Declared.Types.Items.Where(t => t.IsGenericDefinition && !t.CanEmit)
+                .Select(t => t.FullName),
+            StringComparer.Ordinal
+        );
+        var instances = new List<InstanceModel>();
         foreach (var instance in input.Declared.Instances.Items)
         {
             foreach (var problem in instance.Problems.Items)
                 problem.Report(context);
-            if (instance.Problems.Items.IsEmpty && instance.Definition is { } definition)
-                instances.Add((instance, definition));
+            if (
+                instance.CanEmit
+                && (instance.OwnDefinition is null || !unemitted.Contains(instance.OwnDefinition))
+            )
+                instances.Add(instance);
         }
         if (types.Count == 0 && instances.Count == 0 && all.Referenced.Items.IsEmpty)
             return;
@@ -292,7 +336,7 @@ public sealed class EcsGenerator : IIncrementalGenerator
             problem.Report(context);
         if (model.Problems.Items.IsEmpty)
             context.AddSource(
-                ModuleEmitter.HintName(model.FullName.Replace("global::", "")) + ".Bundle.g.cs",
+                Source.HintName(model.FullName.Replace("global::", "")) + ".Bundle.g.cs",
                 BundleEmitter.Emit(model)
             );
     }

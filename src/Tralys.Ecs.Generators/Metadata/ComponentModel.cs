@@ -10,8 +10,6 @@ enum DeclKind
     Rows,
 }
 
-sealed record ContainerModel(string Keyword, string Name);
-
 sealed record PassthroughModel(
     string Attribute,
     EquatableArray<string> Arguments,
@@ -22,11 +20,13 @@ sealed record FieldModel(
     string Name,
     string Access,
     string Type,
+    string TypeName,
     int Capture,
-    EquatableArray<PassthroughModel> Passthrough
+    EquatableArray<PassthroughModel> Passthrough,
+    string? Accessor
 );
 
-sealed record RefModel(string Access, string Type, string? Guard);
+sealed record RefModel(string Access, string Type, string? Guard, EquatableArray<string> Accessors);
 
 sealed record IndexModel(
     int Ordinal,
@@ -71,7 +71,7 @@ sealed record TypeModel(
     EquatableArray<Problem> Problems
 )
 {
-    public bool CanEmit => Problems.Items.IsEmpty;
+    public bool CanEmit => !Problems.Items.Any(p => p.Blocks);
 
     public string? IndexAccessor => Indexes.Items.IsEmpty ? null : AccessorOwner + "Indexes";
 
@@ -80,40 +80,60 @@ sealed record TypeModel(
             ? AccessorOwner + "RowsAccess"
             : null;
 
+    public string IndexMethod(IndexModel index) => Stem + index.Name;
+
+    public string RowsMethod => Symbols.RowsAccessor(Stem);
+
+    string Stem => DeclarationName.TrimStart('@');
+
     string AccessorOwner =>
-        string.Join("_", Containers.Items.Select(c => c.Name).Append(DeclarationName));
+        string.Join("_", Containers.Items.Select(c => c.Name.TrimStart('@')).Append(Stem));
 }
 
 readonly record struct AccessorClaim(
     string Namespace,
+    string Kind,
     string Accessor,
     string DisplayName,
     LocationInfo? Location
 )
 {
-    public static IEnumerable<AccessorClaim> Of(TypeModel model) =>
-        model.CanEmit
-            ? new[] { model.IndexAccessor, model.RowsAccessor }
-                .OfType<string>()
-                .Select(accessor => new AccessorClaim(
-                    model.Namespace,
-                    accessor,
-                    model.DisplayName,
-                    model.Location
-                ))
-            : [];
+    public static IEnumerable<AccessorClaim> Of(TypeModel model)
+    {
+        if (!model.CanEmit)
+            yield break;
+        if (model.IndexAccessor is { } indexes)
+        {
+            yield return Claim(model, "accessor class", indexes);
+            foreach (var index in model.Indexes.Items)
+                yield return Claim(model, "index accessor", model.IndexMethod(index));
+        }
+        if (model.RowsAccessor is { } rows)
+        {
+            yield return Claim(model, "accessor class", rows);
+            yield return Claim(model, "rows accessor", model.RowsMethod);
+        }
+    }
+
+    static AccessorClaim Claim(TypeModel model, string kind, string accessor) =>
+        new(model.Namespace, kind, accessor, model.DisplayName, model.Location);
 }
 
 sealed record InstanceModel(
     string FullName,
     string DisplayName,
     int Version,
-    TypeModel? Definition,
+    DeclKind Kind,
+    EquatableArray<string> TypeArguments,
     EquatableArray<RefModel> EntityRefs,
     EquatableArray<RefModel> BufferHandles,
     ulong Layout,
+    string? OwnDefinition,
     EquatableArray<Problem> Problems
-);
+)
+{
+    public bool CanEmit => !Problems.Items.Any(p => p.Blocks);
+}
 
 sealed record BundleMember(string Argument, string Type, bool IsTag);
 

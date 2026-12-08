@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Tralys.Ecs.Generators.Analyzers;
@@ -21,7 +22,7 @@ sealed class WorldReach(Compilation compilation)
         )
     );
 
-    public Move Of(IOperation operation)
+    public Move Of(IOperation operation, IReadOnlyDictionary<CaptureId, IOperation> captures)
     {
         if (
             operation is IInvocationOperation
@@ -35,7 +36,7 @@ sealed class WorldReach(Compilation compilation)
         var move = default(Move);
         foreach (var callee in EffectGraph.Callees(operation))
         {
-            var call = Call(callee.Method, callee.Instance, callee.Arguments);
+            var call = Call(callee.Method, callee.Instance, callee.Arguments, captures);
             if (call.Storage != 0)
                 move = call with { Storage = call.Storage | move.Storage };
         }
@@ -43,8 +44,17 @@ sealed class WorldReach(Compilation compilation)
     }
 
     // Every [Effect] is checked against its body in the compilation that declares it, so a declared one is trusted.
-    Move Call(IMethodSymbol method, IOperation? instance, IOperation[] arguments)
+    Move Call(
+        IMethodSymbol method,
+        IOperation? instance,
+        IOperation[] arguments,
+        IReadOnlyDictionary<CaptureId, IOperation> captures
+    )
     {
+        if (Implementation(method, instance, captures) is { } known)
+            return known.Method is null
+                ? default
+                : Call(known.Method, known.Receiver, arguments, captures);
         var label = EffectGraph.Name(method);
         arguments = [.. arguments.Where(a => !Empty(a))];
         if (arguments.Any(a => a.Type is { TypeKind: TypeKind.Delegate }))
@@ -61,6 +71,51 @@ sealed class WorldReach(Compilation compilation)
                     || (Sees(method.ContainingAssembly) && Reaches(method, instance, arguments))
                 );
         return reaches ? new Move(Effects.Moves, label) : default;
+    }
+
+    static (IMethodSymbol? Method, IOperation Receiver)? Implementation(
+        IMethodSymbol method,
+        IOperation? instance,
+        IReadOnlyDictionary<CaptureId, IOperation> captures
+    )
+    {
+        if (method.IsStatic || method.ContainingType.TypeKind != TypeKind.Interface)
+            return null;
+        for (var current = instance; current is not null; )
+        {
+            switch (current.Type)
+            {
+                case IArrayTypeSymbol:
+                    return (null, current);
+                case INamedTypeSymbol { IsValueType: true } or INamedTypeSymbol { IsSealed: true }:
+                    return
+                        current.Type.FindImplementationForInterfaceMember(method)
+                            is IMethodSymbol
+                            {
+                                ContainingType.TypeKind: not TypeKind.Interface
+                            } found
+                        ? (found, current)
+                        : null;
+            }
+            if (
+                current is IInvocationOperation invocation
+                && Implementation(invocation.TargetMethod, invocation.Instance, captures)
+                    is (null, _)
+            )
+                return (null, current);
+            current = current switch
+            {
+                IConversionOperation { OperatorMethod: null } conversion => conversion.Operand,
+                IFlowCaptureReferenceOperation reference => captures.TryGetValue(
+                    reference.Id,
+                    out var value
+                )
+                    ? value
+                    : null,
+                _ => null,
+            };
+        }
+        return null;
     }
 
     static bool Empty(IOperation argument)
@@ -224,11 +279,15 @@ sealed class WorldReach(Compilation compilation)
                     Symbols.InRuntime(named)
                         ? Exposes(named, seen)
                         : Sees(named.ContainingAssembly)
-                            && Members(named, true).Any(held => Search(held, seen))
+                            && (Open(named) || Members(named, true).Any(held => Search(held, seen)))
                 ),
             _ => false,
         };
     }
+
+    static bool Open(INamedTypeSymbol type) =>
+        type.TypeKind == TypeKind.Interface
+        || (type.TypeKind == TypeKind.Class && !type.IsSealed && !type.IsStatic);
 
     // A runtime type is reached only through its public members, whose declared effects the build verifies.
     bool Exposes(INamedTypeSymbol type, HashSet<ITypeSymbol> seen)
@@ -273,16 +332,11 @@ sealed class WorldReach(Compilation compilation)
             return type;
         return
             everything.Value.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol full
-            && full.GetTypeByMetadataName(MetadataName(type.OriginalDefinition)) is { } found
+            && full.GetTypeByMetadataName(Symbols.MetadataName(type.OriginalDefinition))
+                is { } found
             ? found
             : type;
     }
-
-    static string MetadataName(INamedTypeSymbol type) =>
-        type.ContainingType is { } outer ? MetadataName(outer) + "+" + type.MetadataName
-        : type.ContainingNamespace is { IsGlobalNamespace: false } space
-            ? space.ToDisplayString() + "." + type.MetadataName
-        : type.MetadataName;
 
     IEnumerable<ITypeSymbol> Members(INamedTypeSymbol type, bool instance)
     {

@@ -11,8 +11,7 @@ partial class CargoSystem
 
     private void RunCount(global::Tralys.Ecs.World world)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        BindLookups(world);
+        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id, this);
         var __kernel = new __Count_Kernel { __self = this };
         world.Query(__Count_Query).Run(ref __kernel);
     }
@@ -22,16 +21,14 @@ partial class CargoSystem
 
     private void RunCountFor(global::Tralys.Ecs.World world, global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> entities)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        BindLookups(world);
+        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id, this);
         var __kernel = new __Count_Kernel { __self = this };
         world.Query(__Count_Query).RunFor(ref __kernel, entities);
     }
 
     private void RunCountForSubtree(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity root)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        BindLookups(world);
+        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id, this);
         var __kernel = new __Count_Kernel { __self = this };
         using var __scope = world.SnapshotSubtree(root);
         world.Query(__Count_Query).RunFor(ref __kernel, __scope.Span);
@@ -39,8 +36,7 @@ partial class CargoSystem
 
     private void RunCountChildrenOf(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity parent)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        BindLookups(world);
+        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id, this);
         var __kernel = new __Count_Kernel { __self = this };
         using var __scope = world.SnapshotChildren(parent);
         world.Query(__Count_Query).RunFor(ref __kernel, __scope.Span);
@@ -49,8 +45,7 @@ partial class CargoSystem
     private void RunCountTargetsOf<TRelation>(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity source)
         where TRelation : struct, global::Tralys.Ecs.IRelation
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        BindLookups(world);
+        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id, this);
         var __kernel = new __Count_Kernel { __self = this };
         using var __scope = world.SnapshotTargets<TRelation>(source);
         world.Query(__Count_Query).RunFor(ref __kernel, __scope.Span);

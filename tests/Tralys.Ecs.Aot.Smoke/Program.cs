@@ -1,6 +1,8 @@
 using Tralys.Ecs;
 using Tralys.Ecs.Downstream.Fixture;
 
+[assembly: ComponentInstance<Crate<int>>]
+
 var registry = Registry.Build(Tralys.Ecs.Aot.Smoke.EcsModule.All);
 using var world = World.Create(registry);
 var failures = new List<string>();
@@ -14,6 +16,14 @@ void Check(bool condition, string what)
 var cargo = registry.Get<Cargo>();
 Check(cargo.EntityRefOffsets.Length == 1, "Cargo has one entity-reference offset");
 Check(cargo.Fields.Count == 2, "Cargo's field table lists both fields");
+
+var crateFields = registry.Get<Crate<int>>().Fields;
+Check(
+    crateFields.Count == 2
+        && crateFields.Single(f => f.Name == "Count").Offset
+            != crateFields.Single(f => f.Name == "Item").Offset,
+    "a closed generic's auto-property is found through its accessor"
+);
 
 var owner = world.Create();
 var carrier = world.Create(

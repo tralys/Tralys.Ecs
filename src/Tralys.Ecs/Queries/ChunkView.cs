@@ -131,11 +131,16 @@ public ref struct ChunkView
         return ColumnOf<T>();
     }
 
-    /// <summary>Whether <paramref name="row"/> holds <typeparamref name="T"/> enabled: false when the archetype lacks it, true when it is not enableable.</summary>
+    /// <summary>Whether <paramref name="row"/> holds <typeparamref name="T"/> enabled, counting what has been recorded for its entity since:
+    /// false when it lacks it or <typeparamref name="T"/> is sparse, true when it is not enableable.</summary>
     public readonly bool IsEnabled<T>(int row)
         where T : struct, IComponent
     {
-        var at = archetype.IndexOf(ComponentType<T>.Index);
+        var type = ComponentType<T>.Index;
+        if (archetype.IsPending(start + row))
+            return world.layout.Class[type] is StorageClass.Column or StorageClass.SignatureTag
+                && world.IsPresent(archetype.Entities[start + row], type);
+        var at = archetype.IndexOf(type);
         if (at < 0)
             return false;
         var enable = archetype.SlotAt(at).Enable;
@@ -459,8 +464,12 @@ public readonly ref struct SparseTerm<T>
     /// <summary>Whether writes are stamped: the type is tracked and no untracked scope is open.</summary>
     public bool Tracks => stamped && (buffer is not null || world.Tracking);
 
-    /// <summary>The entity's value by <c>ref readonly</c>, or an empty optional when it has none.</summary>
-    public Optional<T> Find(Entity entity) => new(in FindSlot(entity, out _));
+    /// <summary>The entity's value by <c>ref readonly</c>, as its recorded changes leave it, or an empty optional when it has none.</summary>
+    public Optional<T> Find(Entity entity)
+    {
+        ref var slot = ref world.allocator.Current(entity);
+        return new(in Read(entity, !Unsafe.IsNullRef(ref slot) && slot.Pending));
+    }
 
     /// <summary>A write to the entity's value, through the value it recorded when it has one, or an edit without a value when it has
     /// none.</summary>

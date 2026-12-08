@@ -2,7 +2,7 @@
 #nullable enable
 #pragma warning disable
 
-[assembly: global::Tralys.Ecs.Generated.ComponentModuleManifest(new string[] {  })]
+[assembly: global::Tralys.Ecs.Generated.ComponentModuleManifest(new string[] { "Tralys.Ecs.Downstream.Fixture.Crate<int>" })]
 
 namespace Tralys.Ecs.Aot.Smoke;
 
@@ -14,8 +14,36 @@ public static class EcsModule
     #else
     const bool Optimized = true;
     #endif
-    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [], optimized: Optimized);
+    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [D0()], optimized: Optimized);
 
     /// <summary>This assembly's module and those of every assembly it references, for <c>Registry.Build(EcsModule.All)</c>.</summary>
     public static readonly global::Tralys.Ecs.ComponentModule[] All = [Module, .. global::Tralys.Ecs.Downstream.Fixture.EcsModule.All];
+
+    static global::Tralys.Ecs.ComponentDescriptor D0() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Downstream.Fixture.Crate<int>>(
+            global::Tralys.Ecs.Downstream.Fixture.Crate<int>.__EcsInfo(
+                "Tralys.Ecs.Downstream.Fixture.Crate<int>",
+                1,
+                2407947934363656286UL,
+                I0EntityRefs(),
+                I0BufferHandles(),
+                I0BufferOps(),
+                ["int"]
+            )
+        );
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    static int[] I0EntityRefs()
+    {
+        return [];
+    }
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    static int[] I0BufferHandles()
+    {
+        return [];
+    }
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    static global::Tralys.Ecs.Generated.BufferOps[] I0BufferOps() => [];
 }

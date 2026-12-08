@@ -1,5 +1,4 @@
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
 namespace Tralys.Ecs.Generators.Systems;
 
@@ -10,7 +9,7 @@ static class SystemEmitter
     public static string Emit(SystemModel model)
     {
         var writer = new CodeWriter();
-        writer.Line(ModuleEmitter.Header);
+        writer.Line(Source.Header);
         if (model.Namespace.Length > 0)
             writer.Line($"namespace {model.Namespace};");
         writer.Line();

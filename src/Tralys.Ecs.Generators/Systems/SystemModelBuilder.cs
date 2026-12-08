@@ -1,7 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
 namespace Tralys.Ecs.Generators.Systems;
 
@@ -17,8 +16,15 @@ sealed record SystemModel(
     EquatableArray<Problem> Problems,
     string FullName,
     string? Set,
-    bool Reachable
-);
+    bool Reachable,
+    bool Public
+)
+{
+    public SetMember? Member =>
+        Set is { } set && Reachable ? new SetMember(FullName, DisplayName, set) : null;
+}
+
+sealed record SetMember(string FullName, string DisplayName, string Set);
 
 static class SystemModelBuilder
 {
@@ -55,7 +61,19 @@ static class SystemModelBuilder
             {
                 switch (member)
                 {
-                    case IFieldSymbol field when !field.IsStatic && IsLookup(field.Type):
+                    case IFieldSymbol field when IsLookup(field.Type):
+                        if (field.IsStatic)
+                        {
+                            problems.Add(
+                                new Problem(
+                                    Diagnostics.InvalidDeclaration,
+                                    LocationInfo.From(field.Locations.FirstOrDefault()),
+                                    Symbols.Name(type),
+                                    $"holds the static lookup '{field.Name}', which every world running the system would share; make it an instance field"
+                                )
+                            );
+                            break;
+                        }
                         if (!own && !Symbols.Has(current, Symbols.System))
                             problems.Add(
                                 new Problem(
@@ -113,14 +131,15 @@ static class SystemModelBuilder
             containers,
             type.IsRecord ? "record" : "class",
             Symbols.DeclarationName(type),
-            ModuleEmitter.HintName(Symbols.Name(type)),
+            Source.HintName(Symbols.Name(type)),
             Symbols.Name(type),
             parallel,
             new([.. lookups]),
             new([.. problems]),
             Symbols.Full(type),
             set,
-            Reachable(type)
+            Reachable(type),
+            Reachable(type) && Symbols.Visibility(type, "public") == "public"
         );
     }
 

@@ -1,7 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
 namespace Tralys.Ecs.Generators.Views;
 
@@ -85,7 +84,7 @@ static class ViewEmitter
             Symbols.Keyword(syntax),
             Symbols.DeclarationName(type),
             type.Name,
-            ModuleEmitter.HintName(Symbols.Name(type)),
+            Source.HintName(Symbols.Name(type)),
             new([.. parts]),
             new([.. problems])
         );
@@ -94,7 +93,7 @@ static class ViewEmitter
     public static string Emit(ViewModel model)
     {
         var writer = new CodeWriter();
-        writer.Line(ModuleEmitter.Header);
+        writer.Line(Source.Header);
         if (model.Namespace.Length > 0)
             writer.Line($"namespace {model.Namespace};");
         writer.Line();
@@ -107,7 +106,9 @@ static class ViewEmitter
         {
             writer.Line($"readonly {Ecs}WorldEntity __entity;");
             writer.Line();
-            writer.Line($"{model.Name}({Ecs}WorldEntity entity) => __entity = entity;");
+            writer.Line(
+                $"{Symbols.Identifier(model.Name)}({Ecs}WorldEntity entity) => __entity = entity;"
+            );
             writer.Line();
             writer.Line(
                 $"public readonly {Ecs}WorldEntity Entity {{ {ReadEffect} get => __entity; }}"
@@ -171,7 +172,7 @@ static class ViewEmitter
             if (!part.Optional)
                 return;
             writer.Line(
-                $"public readonly bool {part.Name} {{ {ReadEffect} get => __entity.Has<{part.Type}>(); }}"
+                $"public readonly bool {Symbols.Identifier(part.Name)} {{ {ReadEffect} get => __entity.Has<{part.Type}>(); }}"
             );
             if (part.ReadOnly)
                 return;
@@ -198,7 +199,7 @@ static class ViewEmitter
         if (part.Optional)
         {
             writer.Line(
-                $"public readonly {part.Type}? {part.Name} {{ {ReadEffect} get => TryGet{part.Name}(out var value) ? value : null; }}"
+                $"public readonly {part.Type}? {Symbols.Identifier(part.Name)} {{ {ReadEffect} get => TryGet{part.Name}(out var value) ? value : null; }}"
             );
             if (part.ReadOnly)
                 return;
@@ -211,7 +212,7 @@ static class ViewEmitter
             return;
         }
         writer.Line(
-            $"public readonly ref readonly {part.Type} {part.Name} {{ {ReadEffect} get => ref __entity.Get<{part.Type}>(); }}"
+            $"public readonly ref readonly {part.Type} {Symbols.Identifier(part.Name)} {{ {ReadEffect} get => ref __entity.Get<{part.Type}>(); }}"
         );
         if (part.ReadOnly)
             return;

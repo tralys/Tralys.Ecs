@@ -1,9 +1,8 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
-namespace Tralys.Ecs.Generators.Indexes;
+namespace Tralys.Ecs.Generators.Metadata;
 
 static class IndexModelBuilder
 {
@@ -25,6 +24,7 @@ static class IndexModelBuilder
                 type,
                 attribute,
                 ordinal,
+                problems,
                 out var name,
                 out var keys,
                 out var problem
@@ -51,9 +51,7 @@ static class IndexModelBuilder
                 problems.Add(
                     new Problem(
                         Diagnostics.InvalidIndex,
-                        LocationInfo.From(
-                            attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
-                        ) ?? LocationInfo.From(type.Locations.FirstOrDefault()),
+                        At(type, attribute),
                         name,
                         Symbols.Name(type),
                         problem
@@ -67,25 +65,14 @@ static class IndexModelBuilder
         return access ?? "";
     }
 
-    public static IEnumerable<string> AccessorNames(INamedTypeSymbol type)
-    {
-        var ordinal = 0;
-        foreach (var attribute in type.GetAttributes())
-        {
-            if (Symbols.IndexKindOf(attribute) is null)
-                continue;
-            Index(type, attribute, ordinal++, out var name, out _, out _);
-            yield return Symbols.DeclarationName(type) + name;
-        }
-    }
-
-    public static List<string> Fields(AttributeData attribute, out int kind)
+    static List<string> Fields(AttributeData attribute, out int kind)
     {
         kind = Symbols.IndexKindOf(attribute) ?? 0;
         var fields = new List<string>();
         if (
             attribute.ConstructorArguments.Length == 1
             && attribute.ConstructorArguments[0].Kind == TypedConstantKind.Array
+            && !attribute.ConstructorArguments[0].IsNull
         )
         {
             foreach (var value in attribute.ConstructorArguments[0].Values)
@@ -97,10 +84,15 @@ static class IndexModelBuilder
         return fields;
     }
 
+    static LocationInfo? At(INamedTypeSymbol type, AttributeData attribute) =>
+        LocationInfo.From(attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation())
+        ?? LocationInfo.From(type.Locations.FirstOrDefault());
+
     static IndexModel? Index(
         INamedTypeSymbol type,
         AttributeData attribute,
         int ordinal,
+        List<Problem> problems,
         out string name,
         out List<ITypeSymbol> keys,
         out string? problem
@@ -157,17 +149,19 @@ static class IndexModelBuilder
             foreach (var field in fields)
             {
                 if (
-                    type.GetMembers(field)
-                        .OfType<IFieldSymbol>()
-                        .FirstOrDefault(f => !f.IsStatic && !f.IsConst)
-                    is not { } symbol
+                    StoredFields
+                        .Of(type)
+                        .Where(f => f.Name == field)
+                        .Select(f => f.Symbol.Type)
+                        .FirstOrDefault()
+                    is not { } key
                 )
                 {
                     problem = $"'{field}' is not an instance field of the type";
                     return null;
                 }
-                keys.Add(symbol.Type);
-                types.Add(Symbols.Full(symbol.Type));
+                keys.Add(key);
+                types.Add(Symbols.Full(key));
             }
             keyType = types.Count == 1 ? types[0] : "(" + string.Join(", ", types) + ")";
             expression =
@@ -176,6 +170,23 @@ static class IndexModelBuilder
                     : "("
                         + string.Join(", ", fields.Select(f => "v." + Symbols.Identifier(f)))
                         + ")";
+        }
+        var ordered = kind == 2;
+        foreach (var key in keys)
+        {
+            if (ordered ? IsComparable(key) : IsEquatable(key))
+                continue;
+            problems.Add(
+                new Problem(
+                    Diagnostics.IndexKeyNotComparable,
+                    At(type, attribute),
+                    ordered ? "ordered" : "hashed",
+                    Symbols.Name(type),
+                    Symbols.Name(key),
+                    ordered ? "IComparable<T>" : "IEquatable<T>",
+                    Blocks: false
+                )
+            );
         }
         if (perParent)
         {
@@ -196,7 +207,7 @@ static class IndexModelBuilder
         );
     }
 
-    public static ITypeSymbol KeyOf(IMethodSymbol keyFrom) =>
+    static ITypeSymbol KeyOf(IMethodSymbol keyFrom) =>
         keyFrom.Parameters.Length == 2 ? keyFrom.Parameters[1].Type : keyFrom.ReturnType;
 
     static bool IsKeyFrom(IMethodSymbol method, INamedTypeSymbol type)
@@ -222,4 +233,22 @@ static class IndexModelBuilder
                 && method.Parameters[1].RefKind == RefKind.Out
             );
     }
+
+    static bool IsEquatable(ITypeSymbol type) =>
+        type.SpecialType != SpecialType.None
+        || type.TypeKind == TypeKind.Enum
+        || Implements(type, "IEquatable");
+
+    static bool IsComparable(ITypeSymbol type) =>
+        (type.SpecialType != SpecialType.None && type.SpecialType != SpecialType.System_Object)
+        || type.TypeKind == TypeKind.Enum
+        || Implements(type, "IComparable");
+
+    static bool Implements(ITypeSymbol type, string name) =>
+        type.AllInterfaces.Any(i =>
+            i.Name == name
+            && i.ContainingNamespace?.ToDisplayString() == "System"
+            && i.TypeArguments.Length == 1
+            && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], type)
+        );
 }

@@ -21,10 +21,26 @@ internal sealed class PendingOverlay
     readonly Dictionary<uint, int> heads = [];
     Entry[] entries = new Entry[32];
     int count;
+    bool marked;
 
-    public bool IsEmpty => heads.Count == 0;
+    // Every end a waiting edge, row write or reparent reaches waits with it, so a later write to that end keeps call order.
+    readonly HashSet<(uint Entity, int Type)> sources = [];
+    readonly HashSet<(uint Entity, int Type)> targets = [];
+    readonly HashSet<(uint Entity, int Type)> rows = [];
+    readonly Dictionary<uint, int> typed = [];
+
+    // A cancel under a dying ancestor records a move to no parent, since it unparents when it applies.
+    readonly Dictionary<uint, Entity> parents = [];
+    readonly HashSet<uint> reparented = [];
+
+    public bool IsEmpty =>
+        heads.Count == 0 && typed.Count == 0 && parents.Count == 0 && reparented.Count == 0;
 
     public bool HasLifecycle { get; private set; }
+
+    public bool HasParents => parents.Count > 0;
+
+    public bool HasReparents => reparented.Count > 0;
 
     int IndexOf(uint entity, int type, out int head)
     {
@@ -64,7 +80,7 @@ internal sealed class PendingOverlay
     public void Mark(uint entity, int lifecycle, bool on)
     {
         entries[EntryOf(entity, lifecycle, false)].Present = on;
-        HasLifecycle = true;
+        marked = HasLifecycle = true;
     }
 
     int EntryOf(uint entity, int type, bool stored)
@@ -101,18 +117,87 @@ internal sealed class PendingOverlay
         }
     }
 
+    public void AddSource(uint entity, int type) => Add(sources, entity, type);
+
+    public void AddTarget(uint entity, int type) => Add(targets, entity, type);
+
+    public void AddRows(uint entity, int type) => Add(rows, entity, type);
+
+    void Add(HashSet<(uint Entity, int Type)> set, uint entity, int type)
+    {
+        if (set.Add((entity, type)))
+            typed[entity] = typed.GetValueOrDefault(entity) + 1;
+    }
+
+    public bool SourceWaits(uint entity, int type) =>
+        sources.Count > 0 && sources.Contains((entity, type));
+
+    public bool TargetWaits(uint entity, int type) =>
+        targets.Count > 0 && targets.Contains((entity, type));
+
+    public bool RowsWait(uint entity, int type) => rows.Count > 0 && rows.Contains((entity, type));
+
+    public void NoteParent(uint child, Entity left, Entity parent)
+    {
+        if (!left.IsDefault)
+            reparented.Add(left.Index);
+        reparented.Add(child);
+        if (!parent.IsDefault)
+            reparented.Add(parent.Index);
+        parents[child] = parent;
+        HasLifecycle = true;
+    }
+
+    public bool Reparented(uint entity) => reparented.Count > 0 && reparented.Contains(entity);
+
+    public bool TryParent(uint child, out Entity parent)
+    {
+        parent = default;
+        return parents.Count > 0 && parents.TryGetValue(child, out parent);
+    }
+
+    public bool HoldsPending(uint entity) => typed.ContainsKey(entity);
+
     public void Drop(uint entity)
     {
         heads.Remove(entity);
         // A closed batch leaves nothing staged, so no playback would ever Clear the entries it wrote.
         if (heads.Count == 0)
-            Clear();
+        {
+            count = 0;
+            marked = false;
+            HasLifecycle = parents.Count > 0;
+        }
+    }
+
+    public void Forget(uint entity)
+    {
+        Drop(entity);
+        if (typed.Remove(entity))
+            ForgetEnds(entity);
+        if (parents.Remove(entity))
+            HasLifecycle = marked || parents.Count > 0;
+        reparented.Remove(entity);
+    }
+
+    // Out of line so releasing an entity with no waiting ends allocates no closure.
+    void ForgetEnds(uint entity)
+    {
+        sources.RemoveWhere(e => e.Entity == entity);
+        targets.RemoveWhere(e => e.Entity == entity);
+        rows.RemoveWhere(e => e.Entity == entity);
     }
 
     public void Clear()
     {
         heads.Clear();
         count = 0;
-        HasLifecycle = false;
+        marked = HasLifecycle = false;
+        sources.Clear();
+        targets.Clear();
+        rows.Clear();
+        typed.Clear();
+        parents.Clear();
+        reparented.Clear();
     }
 }

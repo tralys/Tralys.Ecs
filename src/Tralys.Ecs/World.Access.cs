@@ -28,6 +28,13 @@ internal struct ValueLocation
         || (Kind == LocationKind.Sparse && Tracked >= 0);
 }
 
+internal enum Presence : byte
+{
+    Absent,
+    Disabled,
+    Enabled,
+}
+
 public sealed partial class World
 {
     internal readonly CommandBuffer stage;
@@ -75,17 +82,54 @@ public sealed partial class World
     internal bool IsStored(Entity entity, int type) =>
         Holds(allocator.Slots[entity.Index], entity, type, true);
 
-    bool Holds(in EntitySlot slot, Entity entity, int type, bool disabledToo)
+    bool Holds(in EntitySlot slot, Entity entity, int type, bool disabledToo) =>
+        PresenceOf(slot, entity, type) switch
+        {
+            Presence.Enabled => true,
+            Presence.Disabled => disabledToo,
+            _ => false,
+        };
+
+    Presence PresenceOf(in EntitySlot slot, Entity entity, int type) =>
+        Recorded(slot, entity, type, out var presence, out _, out _)
+            ? presence
+            : StoredPresence(slot, entity, type);
+
+    // A recorded flip of a stored component overlays only the bit, so its value stays in storage.
+    bool Recorded(
+        in EntitySlot slot,
+        Entity entity,
+        int type,
+        out Presence presence,
+        out bool inStorage,
+        out int payload
+    )
     {
         if (
-            slot.Pending
-            && overlay.TryGet(entity.Index, type, out var present, out var enabled, out _)
+            !slot.Pending
+            || !overlay.TryGet(entity.Index, type, out var present, out var enabled, out payload)
         )
-            return disabledToo ? present : enabled;
-        return disabledToo || !layout.Enableable[type]
-            ? StoredIn(slot, entity, type)
-            : slot.Archetype?.EnableSlot(type) is int enable and >= 0
-                && slot.Archetype.IsEnabled(enable, slot.Row);
+        {
+            presence = Presence.Absent;
+            inStorage = false;
+            payload = -1;
+            return false;
+        }
+        presence =
+            !present ? Presence.Absent
+            : enabled ? Presence.Enabled
+            : Presence.Disabled;
+        inStorage = payload == PendingOverlay.Stored;
+        return true;
+    }
+
+    Presence StoredPresence(in EntitySlot slot, Entity entity, int type)
+    {
+        if (!layout.Enableable[type])
+            return StoredIn(slot, entity, type) ? Presence.Enabled : Presence.Absent;
+        return slot.Archetype?.EnableSlot(type) is not (int enable and >= 0) ? Presence.Absent
+            : slot.Archetype.IsEnabled(enable, slot.Row) ? Presence.Enabled
+            : Presence.Disabled;
     }
 
     internal bool StoredIn(in EntitySlot slot, Entity entity, int type) =>
@@ -523,7 +567,7 @@ public sealed partial class World
 
     void RecordRemove(Entity entity, int type)
     {
-        Stage(CommandKind.Remove, entity, type);
+        Record(CommandKind.Remove, entity, type);
         ReleaseSingleton(entity, type);
         RefreshIndexes(entity, type);
     }
@@ -605,25 +649,21 @@ public sealed partial class World
 
     bool Toggle(Entity entity, ref EntitySlot slot, int type, bool enabled)
     {
-        if (slot.Pending && overlay.TryGet(entity.Index, type, out var present, out _, out _))
+        switch (PresenceOf(slot, entity, type))
         {
-            if (!present)
+            case Presence.Absent:
                 return false;
+            case Presence.Enabled when enabled:
+            case Presence.Disabled when !enabled:
+                return true;
+        }
+        if (RecordsStructure(slot))
+        {
+            Record(enabled ? CommandKind.Enable : CommandKind.Disable, entity, type);
+            RefreshIndexes(entity, type);
         }
         else
-        {
-            if (slot.Archetype?.EnableSlot(type) is not (int enable and >= 0))
-                return false;
-            if (slot.Archetype.IsEnabled(enable, slot.Row) == enabled)
-                return true;
-            if (!RecordsStructure(slot))
-            {
-                Flip(entity, ref slot, type, enabled);
-                return true;
-            }
-        }
-        Stage(enabled ? CommandKind.Enable : CommandKind.Disable, entity, type);
-        RefreshIndexes(entity, type);
+            Flip(entity, ref slot, type, enabled);
         return true;
     }
 
@@ -694,29 +734,21 @@ public sealed partial class World
         ref var slot = ref allocator.Current(entity);
         if (Unsafe.IsNullRef(ref slot))
             return ref Unsafe.NullRef<T>();
-        bool? overlaidEnabled = null;
-        var payload = -1;
-        if (
-            slot.Pending
-            && overlay.TryGet(entity.Index, type, out var present, out var enabled, out payload)
-        )
+        if (!Recorded(slot, entity, type, out var presence, out var inStorage, out var payload))
+            return ref Probe<T>(entity, in slot, type, null, ref location);
+        if (presence == Presence.Absent)
+            return ref Unsafe.NullRef<T>();
+        var enabled = presence == Presence.Enabled;
+        if (inStorage)
+            return ref Probe<T>(entity, in slot, type, enabled, ref location);
+        location.Disabled = !enabled;
+        if (payload < 0)
         {
-            if (!present)
-                return ref Unsafe.NullRef<T>();
-            overlaidEnabled = enabled;
+            location.Kind = LocationKind.Tag;
+            return ref TagValue<T>.Value;
         }
-        if (overlaidEnabled is { } pendingEnabled && payload != PendingOverlay.Stored)
-        {
-            location.Disabled = !pendingEnabled;
-            if (payload < 0)
-            {
-                location.Kind = LocationKind.Tag;
-                return ref TagValue<T>.Value;
-            }
-            location.Kind = LocationKind.Overlay;
-            return ref stage.Payloads<T>(type)[payload];
-        }
-        return ref Probe<T>(entity, in slot, type, overlaidEnabled, ref location);
+        location.Kind = LocationKind.Overlay;
+        return ref stage.Payloads<T>(type)[payload];
     }
 
     // Storage only, the overlay already consulted: a recorded flip arrives as overlaidEnabled.
@@ -794,13 +826,11 @@ public sealed partial class World
     {
         var type = registry.IndexOf<T>();
         Debug.Assert(registry[type].IsTracked);
-        if (Unsafe.IsNullRef(ref Locate<T>(entity, type, out var location)))
+        ref var slot = ref allocator.Current(entity);
+        if (Unsafe.IsNullRef(ref slot) || PresenceOf(slot, entity, type) != Presence.Enabled)
             return 0;
-        if (location.Kind == LocationKind.Overlay)
-        {
-            location = default;
-            Probe<T>(entity, in allocator.Slots[entity.Index], type, null, ref location);
-        }
+        ValueLocation location = default;
+        Probe<T>(entity, in slot, type, null, ref location);
         return location.Kind switch
         {
             LocationKind.Column

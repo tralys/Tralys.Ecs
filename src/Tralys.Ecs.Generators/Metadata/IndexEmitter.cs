@@ -1,7 +1,6 @@
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
-namespace Tralys.Ecs.Generators.Indexes;
+namespace Tralys.Ecs.Generators.Metadata;
 
 static class IndexEmitter
 {
@@ -10,7 +9,7 @@ static class IndexEmitter
 
     public static void Keyer(CodeWriter writer, TypeModel model, IndexModel index)
     {
-        writer.Line(ModuleEmitter.Hidden);
+        writer.Line(Source.Hidden);
         using (
             writer.Block(
                 $"public readonly struct __EcsIndex{index.Ordinal} : global::Tralys.Ecs.Generated.IIndexKey<{model.FullName}, {index.KeyType}>"
@@ -38,7 +37,7 @@ static class IndexEmitter
                     $"global::Tralys.Ecs.Generated.Plumbing.{Views[index.Kind]}Of<{model.FullName}, {index.KeyType}>";
                 writer.Line(read);
                 writer.Line(
-                    $"public static {view} {model.DeclarationName}{index.Name}(this global::Tralys.Ecs.World world) => {call}(world, {index.Ordinal});"
+                    $"public static {view} {model.IndexMethod(index)}(this global::Tralys.Ecs.World world) => {call}(world, {index.Ordinal});"
                 );
                 writer.Line(read);
                 writer.Line(
@@ -51,7 +50,7 @@ static class IndexEmitter
 
     public static string Declaration(IndexModel index, string owner) =>
         $"new global::Tralys.Ecs.IndexDeclaration((global::Tralys.Ecs.IndexKind){index.Kind}, \"{index.Name}\", "
-        + $"[{string.Join(", ", index.Fields.Items.Select(f => "\"" + f + "\""))}], {ModuleEmitter.Quote(index.KeyFrom)}, "
+        + $"[{string.Join(", ", index.Fields.Items.Select(f => "\"" + f + "\""))}], {Source.Quote(index.KeyFrom)}, "
         + $"(global::Tralys.Ecs.ConflictPolicy){index.OnConflict}, {(index.PerParent ? "true" : "false")}, "
         + $"global::Tralys.Ecs.Generated.IndexFactory.{Factories[index.Kind]}<{owner}, {index.KeyType}, {owner}.__EcsIndex{index.Ordinal}>())";
 }

@@ -1,5 +1,4 @@
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
 namespace Tralys.Ecs.Generators.Queries;
 

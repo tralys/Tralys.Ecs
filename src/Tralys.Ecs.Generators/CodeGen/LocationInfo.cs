@@ -23,11 +23,13 @@ readonly record struct Problem(
     LocationInfo? Location,
     string Subject,
     string Detail = "",
-    string Extra = ""
+    string Extra = "",
+    string More = "",
+    bool Blocks = true
 )
 {
     public void Report(SourceProductionContext context) =>
         context.ReportDiagnostic(
-            Diagnostic.Create(Descriptor, Location?.ToLocation(), Subject, Detail, Extra)
+            Diagnostic.Create(Descriptor, Location?.ToLocation(), Subject, Detail, Extra, More)
         );
 }

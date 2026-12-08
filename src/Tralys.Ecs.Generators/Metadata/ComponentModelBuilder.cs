@@ -1,7 +1,7 @@
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Indexes;
 
 namespace Tralys.Ecs.Generators.Metadata;
 
@@ -31,7 +31,7 @@ static class ComponentModelBuilder
         : Symbols.IsAttribute(attribute, Symbols.Rows) ? DeclKind.Rows
         : null;
 
-    public static TypeModel Build(
+    static TypeModel Build(
         Compilation compilation,
         INamedTypeSymbol type,
         string keyword,
@@ -56,6 +56,17 @@ static class ComponentModelBuilder
             problems.Add(Invalid(location, type, NotVisible));
 
         var facts = Symbols.Declaration(type);
+        if (facts.IsReplaceOnly && facts.Propagates)
+            problems.Add(
+                new Problem(
+                    Diagnostics.ReplaceOnlyPropagates,
+                    location,
+                    Symbols.Name(type),
+                    Blocks: false
+                )
+            );
+        if (TraitConflict(facts) is { } conflict)
+            problems.Add(Invalid(location, type, conflict) with { Blocks = false });
         var traits = 0;
         if (facts.IsTracked)
             traits |= Traits.Tracked;
@@ -123,6 +134,32 @@ static class ComponentModelBuilder
                     "carries [Alias] but is generic, so each of its closed instances would claim the same former name; drop [Alias]"
                 )
             );
+        if (kind == DeclKind.Tag)
+        {
+            foreach (var field in StoredFields.Of(type))
+                problems.Add(
+                    Invalid(
+                        location,
+                        type,
+                        $"is a tag, which stores no value, but holds the instance field '{field.Name}'; declare it [Component] or drop the field"
+                    )
+                );
+        }
+        if (!facts.IsRows)
+        {
+            foreach (var key in StoredFields.RowKeys(type))
+                problems.Add(
+                    Invalid(
+                        At(key) ?? location,
+                        type,
+                        $"marks '{key.Name}' [RowKey], which only a [Rows] struct reads; declare the type [Rows] or drop [RowKey]"
+                    ) with
+                    {
+                        Blocks = false,
+                    }
+                );
+        }
+        CapturePolicies(type, location, problems);
         var fields = kind == DeclKind.Tag ? [] : Fields(type, location, problems);
         var walker = new LayoutWalker(compilation, type);
         if (kind != DeclKind.Tag)
@@ -139,21 +176,34 @@ static class ComponentModelBuilder
         string? keyType = null;
         if (kind == DeclKind.Rows)
         {
-            var key = type.GetMembers()
-                .OfType<IFieldSymbol>()
-                .FirstOrDefault(f =>
-                    f.GetAttributes().Any(a => Symbols.IsAttribute(a, Symbols.RowKey))
-                );
+            var keys = StoredFields.RowKeys(type).ToList();
+            var key = keys.Count > 0 ? keys[0].Symbol : null;
             keyField = key?.Name;
             keyType = key is null ? null : Symbols.Full(key.Type);
             if (key is null)
                 problems.Add(new Problem(Diagnostics.RowsWithoutKey, location, Symbols.Name(type)));
-            else if (key.IsReadOnly || key.AssociatedSymbol is not null)
+            else if (keys.Count > 1)
                 problems.Add(
                     Invalid(
                         location,
                         type,
-                        $"marks '{key.AssociatedSymbol?.Name ?? key.Name}' [RowKey], but the generated RowKey setter assigns the key; make it a plain field that is not readonly"
+                        $"marks {string.Join(", ", keys.Select(k => $"'{k.Name}'"))} [RowKey], but a row has one key; keep [RowKey] on one field"
+                    )
+                );
+            else if (key.IsStatic)
+                problems.Add(
+                    Invalid(
+                        location,
+                        type,
+                        $"marks the static field '{key.Name}' [RowKey], but each row holds its own key; make it an instance field"
+                    )
+                );
+            else if (key.IsReadOnly || keys[0].IsBacking)
+                problems.Add(
+                    Invalid(
+                        location,
+                        type,
+                        $"marks '{keys[0].Name}' [RowKey], but the generated RowKey setter assigns the key; make it a plain field that is not readonly"
                     )
                 );
             else if (
@@ -163,6 +213,8 @@ static class ComponentModelBuilder
                 problems.Add(
                     new Problem(Diagnostics.PresenceMaskKey, location, Symbols.Name(type), why)
                 );
+            if (key is not null && !generic && Symbols.Visibility(key.Type, "public") is null)
+                problems.Add(Invalid(location, type, KeyNotVisible(key.Type)));
             if (key is not null && !generic && !Symbols.InGenericType(type))
                 accessorVisibility =
                     Symbols.Visibility(key.Type, Symbols.Visibility(type, "public")) ?? "";
@@ -193,7 +245,7 @@ static class ComponentModelBuilder
             new([.. passthrough]),
             keyField,
             keyType,
-            LayoutKey.Of(type),
+            generic ? 0 : LayoutKey.Of(type, compilation.Assembly),
             location,
             new([.. problems])
         );
@@ -232,8 +284,60 @@ static class ComponentModelBuilder
     const string NotVisible =
         "is not visible to the generated EcsModule; make it, and each type it is nested in, public or internal and not file-local";
 
+    static string KeyNotVisible(ITypeSymbol key) =>
+        $"has a row key of type '{Symbols.Name(key)}', which is not visible to the generated EcsModule; make that type, and each type it is nested in, public or internal and not file-local";
+
     static Problem Invalid(LocationInfo? location, INamedTypeSymbol type, string why) =>
         new(Diagnostics.InvalidDeclaration, location, Symbols.Name(type), why);
+
+    static LocationInfo? At(StoredField field) =>
+        LocationInfo.From(field.Declaration.Locations.FirstOrDefault());
+
+    static string? TraitConflict(ComponentFacts facts) =>
+        facts.IsEnableable && facts.IsSparse
+            ? "is enableable and sparse, but a sparse set has no per-row enable bit; drop [Enableable] or [Storage(StorageKind.Sparse)]"
+        : facts.Propagates && (facts.IsRows || facts.IsRelation)
+            ? $"has [PropagateChanges], which only a component's writes raise; drop it from the {(facts.IsRows ? "rows" : "relation")} type"
+        : facts.Propagates && !(facts.ToAncestors || facts.ToRelationSources)
+            ? "has [PropagateChanges] with no direction; set ToAncestors, ToRelationSources or both"
+        : facts.IsTag && facts.IsInherited && !facts.IsEnableable
+            ? "sets Inherited, which only an enableable tag uses; add [Enableable] or drop Inherited"
+        : facts.IsTracked
+        && (facts.IsRelation || (facts.IsTag && (facts.IsSparse || !facts.IsEnableable)))
+            ? "is [Tracked], but a relation, a sparse tag or a tag that is not enableable has no change stamps; drop [Tracked] and watch it with Relation or Presence"
+        : null;
+
+    static void CapturePolicies(
+        INamedTypeSymbol type,
+        LocationInfo? location,
+        List<Problem> problems
+    )
+    {
+        foreach (var field in StoredFields.Of(type))
+        {
+            if (field.PolicyName is not { } policy)
+                continue;
+            var why =
+                field.IsFixed
+                    ? "a fixed buffer cannot carry a capture policy; wrap it in an inline array"
+                : policy != Symbols.Member.Copy && field.IsRowKey
+                    ? "a row key must be captured as it is, or restored rows would collide"
+                : policy == Symbols.Member.Rebase && !field.Symbol.Type.IsUnmanagedType
+                    ? "a Rebase field must be unmanaged, since the rebaser rewrites its bytes"
+                : null;
+            if (why is not null)
+                problems.Add(
+                    new Problem(
+                        Diagnostics.InvalidCapturePolicy,
+                        At(field) ?? location,
+                        field.Name,
+                        Symbols.Name(type),
+                        why,
+                        Blocks: false
+                    )
+                );
+        }
+    }
 
     static List<FieldModel> Fields(
         INamedTypeSymbol type,
@@ -242,49 +346,81 @@ static class ComponentModelBuilder
     )
     {
         var fields = new List<FieldModel>();
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+        var parameters = Nesting(type).SelectMany(t => t.TypeParameters).ToList();
+        foreach (var field in StoredFields.Of(type))
         {
-            if (
-                field.IsStatic
-                || field.IsConst
-                || field.AssociatedSymbol is not null
-                || field.IsFixedSizeBuffer
-            )
+            if (field.IsFixed)
                 continue;
-            if (field.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
+            var uses = new List<PassthroughModel>();
+            foreach (var attribute in field.Symbol.GetAttributes())
+            {
+                if (Passthrough(attribute) is { } use)
+                    uses.Add(use.Model);
+            }
+            var name = field.Name;
+            if (field.Symbol.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
             {
                 problems.Add(
                     Invalid(
                         location,
                         type,
-                        $"holds the pointer field '{field.Name}', which generated metadata cannot describe; store it as nint"
+                        $"holds the pointer field '{name}', which generated metadata cannot describe; store it as nint"
                     )
                 );
                 continue;
             }
-            var capture = 0;
-            var uses = new List<PassthroughModel>();
-            foreach (var attribute in field.GetAttributes())
+            var fieldType = field.Symbol.Type is ITypeParameterSymbol p
+                ? p.Name
+                : Symbols.Full(field.Symbol.Type);
+            var access = "v." + Symbols.Identifier(name);
+            string? accessor = null;
+            if (field.IsBacking)
             {
-                if (Symbols.IsAttribute(attribute, Symbols.Capture))
-                    capture = attribute.ConstructorArguments.FirstOrDefault().Value is int c
-                        ? c
-                        : 0;
-                else if (Passthrough(attribute) is { } use)
-                    uses.Add(use.Model);
+                var method = "__EcsBacking_" + name;
+                access = method + "(ref v)";
+                accessor = field.Accessor(method, fieldType, Symbols.Full(type));
             }
             fields.Add(
                 new FieldModel(
-                    field.Name,
-                    "v." + Symbols.Identifier(field.Name),
-                    field.Type is ITypeParameterSymbol p ? p.Name : Symbols.Full(field.Type),
-                    capture,
-                    new([.. uses])
+                    name,
+                    access,
+                    fieldType,
+                    TypeName(field.Symbol.Type, parameters),
+                    field.Policy,
+                    new([.. uses]),
+                    accessor
                 )
             );
         }
         return fields;
     }
+
+    static string TypeName(ITypeSymbol type, List<ITypeParameterSymbol> parameters)
+    {
+        var parts = new List<string>();
+        var text = new StringBuilder();
+        foreach (var part in type.ToDisplayParts(SymbolDisplayFormat.FullyQualifiedFormat))
+        {
+            var at = part.Symbol is ITypeParameterSymbol parameter
+                ? parameters.FindIndex(p => SymbolEqualityComparer.Default.Equals(p, parameter))
+                : -1;
+            if (at < 0)
+            {
+                text.Append(part);
+                continue;
+            }
+            if (text.Length > 0)
+                parts.Add(Symbols.StringLiteral(text.ToString()));
+            text.Clear();
+            parts.Add($"typeArguments[{at}]");
+        }
+        if (text.Length > 0 || parts.Count == 0)
+            parts.Add(Symbols.StringLiteral(text.ToString()));
+        return string.Join(" + ", parts);
+    }
+
+    static IEnumerable<INamedTypeSymbol> Nesting(INamedTypeSymbol type) =>
+        type.ContainingType is { } outer ? Nesting(outer).Append(type) : [type];
 
     static (PassthroughModel Model, int? CategoryBit)? Passthrough(AttributeData attribute)
     {
@@ -334,16 +470,12 @@ static class ComponentModelBuilder
         );
         var open = closed.OriginalDefinition;
         var declaring = open.GetAttributes().FirstOrDefault(a => KindOf(a) is not null);
-        var definition =
-            declaring is not null && KindOf(declaring) is { } kind
-                ? Build(compilation, open, "struct", declaring, kind) with
-                {
-                    KeyType = ClosedKeyType(closed),
-                    Location = null,
-                    Problems = default,
-                }
-                : null;
-        if (definition is null)
+        var kind = declaring is null ? null : KindOf(declaring);
+        var own = SymbolEqualityComparer.Default.Equals(
+            open.ContainingAssembly,
+            compilation.Assembly
+        );
+        if (declaring is null || kind is null)
             problems.Add(
                 Invalid(
                     location,
@@ -351,11 +483,29 @@ static class ComponentModelBuilder
                     "is named by [ComponentInstance], but its definition is not declared [Component], [Tag], [Relation] or [Rows]; declare it"
                 )
             );
+        else if (!own && open.GetMembers(ModuleEmitter.InfoName).IsEmpty)
+            problems.Add(
+                new Problem(
+                    Diagnostics.UnpublishedDefinition,
+                    location,
+                    Symbols.Name(closed),
+                    open.ContainingAssembly.Name
+                )
+            );
         else if (Symbols.Visibility(closed, "public") is null)
             problems.Add(Invalid(location, closed, NotVisible));
+        else if (
+            kind == DeclKind.Rows
+            && Symbols.Named(declaring, Symbols.Member.PresenceMask, false)
+            && KeyOf(closed, own) is { } key
+            && PresenceMaskProblem(key) is { } why
+        )
+            problems.Add(
+                new Problem(Diagnostics.PresenceMaskKey, location, Symbols.Name(closed), why)
+            );
 
         var walker = new LayoutWalker(compilation, closed, compilation.Assembly, location);
-        if (definition is { Kind: not DeclKind.Tag })
+        if (kind is not (null or DeclKind.Tag))
             walker.Walk();
         problems.AddRange(walker.Problems);
 
@@ -363,21 +513,21 @@ static class ComponentModelBuilder
             Symbols.Full(closed),
             Symbols.Name(closed),
             Symbols.Named(attribute, Symbols.Member.SchemaVersion, 1),
-            definition,
+            kind ?? DeclKind.Component,
+            new([.. Nesting(closed).SelectMany(t => t.TypeArguments).Select(Symbols.Full)]),
             new([.. walker.EntityRefs]),
             new([.. walker.BufferHandles]),
-            LayoutKey.Of(closed),
+            LayoutKey.Of(closed, compilation.Assembly),
+            own ? Symbols.Full(open) : null,
             new([.. problems])
         );
     }
 
-    static string? ClosedKeyType(INamedTypeSymbol closed) =>
-        closed
-            .GetMembers()
-            .OfType<IFieldSymbol>()
-            .FirstOrDefault(f => f.GetAttributes().Any(a => Symbols.IsAttribute(a, Symbols.RowKey)))
-            ?.Type
-            is { } key
-            ? Symbols.Full(key)
-            : null;
+    // This run emits an own definition's IRow<TKey>, so the compilation it reads does not carry one yet.
+    static ITypeSymbol? KeyOf(INamedTypeSymbol closed, bool own) =>
+        own
+            ? StoredFields.RowKeys(closed).Select(f => f.Symbol.Type).FirstOrDefault()
+            : closed
+                .AllInterfaces.FirstOrDefault(i => Symbols.Is(i, Symbols.KeyedRow))
+                ?.TypeArguments[0];
 }

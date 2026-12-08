@@ -113,15 +113,13 @@ public sealed partial class World
             && !ReparentWaits(child, parent)
         )
         {
-            if (!parent.IsDefault && waiting.HasParents)
+            if (!parent.IsDefault && overlay.HasParents)
                 CheckCycle(child, parent, asRecorded: true);
             return false;
         }
         if (!parent.IsDefault)
             CheckParentable(child, parent, asRecorded: true);
-        stage.Record(CommandKind.SetParent, child, payload: index, other: parent);
-        NoteRecordedParent(child, parent);
-        MarkPending(ref slot);
+        Record(CommandKind.SetParent, child, payload: index, other: parent);
         return true;
     }
 
@@ -160,8 +158,8 @@ public sealed partial class World
             );
     }
 
-    /// <summary>The inherited tag <typeparamref name="T"/> is in effect on the entity: enabled on it or on an ancestor. This is the bit
-    /// queries match.</summary>
+    /// <summary>The inherited tag <typeparamref name="T"/> is in effect on the entity: enabled on it or on an ancestor, counting the tag's
+    /// recorded changes. Queries match the same bit once those changes apply; until then they read an ancestor's as stored.</summary>
     /// <exception cref="InvalidOperationException"><typeparamref name="T"/> is not declared <c>Inherited</c>.</exception>
     [Effect(Effects.None)]
     public bool IsEffective<T>(Entity entity)
@@ -174,21 +172,14 @@ public sealed partial class World
             throw new InvalidOperationException(
                 $"{typeof(T).Name} is not an inherited tag; read it with Has."
             );
-        return overlay.IsEmpty ? Effective(entity, kind) : EffectiveWithPending(entity, type, kind);
+        return overlay.IsEmpty ? Effective(entity, kind) : EffectiveWithPending(entity, type);
     }
 
-    bool EffectiveWithPending(Entity entity, int type, int kind)
+    bool EffectiveWithPending(Entity entity, int type)
     {
         for (var node = entity; !node.IsDefault; node = hierarchy.ParentOf(node))
         {
-            if (overlay.TryGet(node.Index, type, out var present, out var enabled, out _))
-            {
-                if (present && enabled)
-                    return true;
-                continue;
-            }
-            ref var slot = ref allocator.Slots[node.Index];
-            if (slot.Archetype is { } archetype && SelfBit(archetype, slot.Row, kind))
+            if (PresenceOf(allocator.Slots[node.Index], node, type) == Presence.Enabled)
                 return true;
         }
         return false;

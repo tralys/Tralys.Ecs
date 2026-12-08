@@ -10,6 +10,14 @@ public sealed partial class IndexConflictTests
         commands.Destroy(entity);
     }
 
+    [Query]
+    static void TakeCode(Entity entity, ref Serial serial, [Arg] int code, [Arg] Entity failing)
+    {
+        if (entity == failing)
+            throw new ApplicationException("the body failed");
+        serial.Code = code;
+    }
+
     [Test]
     public async Task A_conflict_from_CancelDestroy_is_thrown_after_its_children_are_restored()
     {
@@ -82,5 +90,61 @@ public sealed partial class IndexConflictTests
 
         await Assert.That(holder).IsNotEqualTo(original);
         await Assert.That(world.StateOf(holder)).IsEqualTo(LifecycleState.Alive);
+    }
+
+    [Test]
+    public async Task A_walk_that_throws_while_commands_wait_throws_its_conflict_with_the_fault()
+    {
+        using var world = TestWorlds.Create();
+        var waiting = world.Create();
+        using (world.BeginDelivery())
+            world.Set(waiting, new Health { Value = 1 });
+        world.Set(world.Create(), new Serial { Code = 1 });
+        world.Set(world.Create(), new Serial { Code = 2 });
+        var failing = world.Create();
+        world.Set(failing, new Serial { Code = 3 });
+
+        Exception? thrown = null;
+        try
+        {
+            RunTakeCode(world, 1, failing);
+        }
+        catch (Exception error)
+        {
+            thrown = error;
+        }
+
+        await Assert
+            .That(
+                (thrown as AggregateException)?.InnerExceptions.Select(e => e.GetType()).ToArray()
+            )
+            .IsEquivalentTo([typeof(ApplicationException), typeof(IndexConflictException)]);
+        await Assert.That(() => world.Set(world.Create(), new Position())).ThrowsNothing();
+    }
+
+    [Test]
+    public async Task A_walk_close_whose_apply_throws_throws_its_conflict_with_the_failure()
+    {
+        using var world = TestWorlds.Create();
+        world.Set(world.Create(), new Fuse { Code = 1 });
+        var rival = world.Create();
+        world.Set(rival, new Position());
+
+        Exception? thrown = null;
+        try
+        {
+            foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
+                world.Set(rival, new Fuse { Code = 1, Lit = true });
+        }
+        catch (Exception error)
+        {
+            thrown = error;
+        }
+
+        await Assert
+            .That(
+                (thrown as AggregateException)?.InnerExceptions.Select(e => e.GetType()).ToArray()
+            )
+            .IsEquivalentTo([typeof(ApplicationException), typeof(IndexConflictException)]);
     }
 }

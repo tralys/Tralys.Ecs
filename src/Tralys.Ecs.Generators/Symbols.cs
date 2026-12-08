@@ -2,7 +2,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
 namespace Tralys.Ecs.Generators;
 
@@ -19,9 +18,11 @@ static class Symbols
     public const string BufferHandle = "Tralys.Ecs.BufferHandle`1";
     public const string Commands = "Tralys.Ecs.Commands";
     public const string ChunkView = "Tralys.Ecs.ChunkView";
+    public const string CachedQuery = "Tralys.Ecs.CachedQuery";
     public const string IComponent = "Tralys.Ecs.IComponent";
     public const string IDeclared = "Tralys.Ecs.IDeclared";
     public const string IRow = "Tralys.Ecs.IRow";
+    public const string KeyedRow = "Tralys.Ecs.IRow`1";
     public const string Query = "Tralys.Ecs.QueryAttribute";
     public const string Collect = "Tralys.Ecs.CollectAttribute";
     public const string With = "Tralys.Ecs.WithAttribute`1";
@@ -47,6 +48,7 @@ static class Symbols
     public const string ChunkContext = "Tralys.Ecs.ChunkContext";
     public const string ChunkKernel = "Tralys.Ecs.IChunkKernel";
     public const string ReducingKernel = "Tralys.Ecs.IReducingKernel`1";
+    public const string ComponentVisitor = "Tralys.Ecs.IComponentVisitor";
     public const string SystemBase = "Tralys.Ecs.SystemBase";
     public const string Lookup = "Tralys.Ecs.Lookup`1";
     public const string RefLookup = "Tralys.Ecs.RefLookup`1";
@@ -86,6 +88,7 @@ static class Symbols
     public const string Writes = "Tralys.Ecs.WritesAttribute";
     public const string OwnershipManifest =
         "Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute";
+    public const string SystemManifest = "Tralys.Ecs.Generated.SystemManifestAttribute";
     public const string IBundle = "Tralys.Ecs.IBundle";
     public const string ComponentEdit = "Tralys.Ecs.ComponentEdit`1";
     public const string TrackedSpan = "Tralys.Ecs.TrackedSpan`1";
@@ -123,7 +126,9 @@ static class Symbols
         public const string Create = "Create";
         public const string Commands = "Commands";
         public const string Execute = "Execute";
+        public const string Visit = "Visit";
         public const string Act = "Act";
+        public const string ChunkEnumerator = "ChunkEnumerator";
     }
 
     public static readonly (string Type, string Member)[] Members =
@@ -165,7 +170,9 @@ static class Symbols
         (ChunkView, Member.Commands),
         (ChunkKernel, Member.Execute),
         (ReducingKernel, Member.Execute),
+        (ComponentVisitor, Member.Visit),
         (Collect, Member.Act),
+        (CachedQuery, Member.ChunkEnumerator),
     ];
 
     public static readonly SymbolDisplayFormat Display =
@@ -175,6 +182,13 @@ static class Symbols
 
     public static string Full(ITypeSymbol type) =>
         type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+    static readonly SymbolDisplayFormat AnnotatedFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier
+        );
+
+    public static string Annotated(ITypeSymbol type) => type.ToDisplayString(AnnotatedFormat);
 
     public static string Name(ITypeSymbol type) => type.ToDisplayString(Display);
 
@@ -187,6 +201,12 @@ static class Symbols
     public static bool IsAttribute(AttributeData attribute, string metadataName) =>
         attribute.AttributeClass is { } cls
         && Matches(cls.IsGenericType ? cls.OriginalDefinition : cls, metadataName);
+
+    public static string MetadataName(INamedTypeSymbol type) =>
+        type.ContainingType is { } outer ? MetadataName(outer) + "+" + type.MetadataName
+        : type.ContainingNamespace is { IsGlobalNamespace: false } space
+            ? space.ToDisplayString() + "." + type.MetadataName
+        : type.MetadataName;
 
     static bool Matches(INamedTypeSymbol definition, string metadataName)
     {
@@ -345,10 +365,17 @@ static class Symbols
     }
 
     public static bool IsKernelExecute(IMethodSymbol method) =>
+        Implements(method, ChunkKernel, Member.Execute)
+        || Implements(method, ReducingKernel, Member.Execute);
+
+    public static bool RunsInWalk(IMethodSymbol method) =>
+        IsKernelExecute(method) || Implements(method, ComponentVisitor, Member.Visit);
+
+    static bool Implements(IMethodSymbol method, string contractName, string memberName) =>
         method.ContainingType.AllInterfaces.Any(contract =>
-            (Is(contract, ChunkKernel) || Is(contract, ReducingKernel))
+            Is(contract, contractName)
             && contract
-                .GetMembers(Member.Execute)
+                .GetMembers(memberName)
                 .Any(member =>
                     SymbolEqualityComparer.Default.Equals(
                         method.ContainingType.FindImplementationForInterfaceMember(member),
@@ -428,8 +455,11 @@ static class Symbols
 
     public static string DeclarationName(INamedTypeSymbol type) =>
         type.TypeParameters.Length == 0
-            ? type.Name
-            : type.Name + "<" + string.Join(", ", type.TypeParameters.Select(p => p.Name)) + ">";
+            ? Identifier(type.Name)
+            : Identifier(type.Name)
+                + "<"
+                + string.Join(", ", type.TypeParameters.Select(p => Identifier(p.Name)))
+                + ">";
 
     public static (
         EquatableArray<ContainerModel> Containers,
@@ -453,27 +483,53 @@ static class Symbols
     }
 
     public static string Namespace(INamedTypeSymbol type) =>
-        type.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : "";
+        type.ContainingNamespace is { IsGlobalNamespace: false } ns
+            ? string.Join(".", ns.ToDisplayString().Split('.').Select(Identifier))
+            : "";
 
     public static string Literal(TypedConstant constant)
     {
         if (constant.IsNull)
             return "null";
         if (constant.Kind == TypedConstantKind.Array)
-            return "new object?[] { " + string.Join(", ", constant.Values.Select(Literal)) + " }";
+            return constant.Type is IArrayTypeSymbol array
+                ? "new "
+                    + Full(array.ElementType)
+                    + "[] { "
+                    + string.Join(", ", constant.Values.Select(Literal))
+                    + " }"
+                : constant.ToCSharpString();
         if (constant.Kind == TypedConstantKind.Type && constant.Value is ITypeSymbol type)
             return "typeof(" + Full(type) + ")";
         if (constant.Kind == TypedConstantKind.Enum && constant.Type is not null)
-            return "(("
-                + Full(constant.Type)
-                + ")("
-                + Convert.ToString(
-                    constant.Value,
-                    global::System.Globalization.CultureInfo.InvariantCulture
-                )
-                + "))";
-        return constant.ToCSharpString();
+            return "((" + Full(constant.Type) + ")(" + Invariant(constant.Value) + "))";
+        return constant.Value switch
+        {
+            bool value => value ? "true" : "false",
+            char value => SymbolDisplay.FormatLiteral(value, quote: true),
+            string value => StringLiteral(value),
+            sbyte value => "(sbyte)(" + Invariant(value) + ")",
+            byte value => "(byte)" + Invariant(value),
+            short value => "(short)(" + Invariant(value) + ")",
+            ushort value => "(ushort)" + Invariant(value),
+            int value => Invariant(value),
+            uint value => Invariant(value) + "U",
+            long value => Invariant(value) + "L",
+            ulong value => Invariant(value) + "UL",
+            float value => float.IsNaN(value) ? "float.NaN"
+            : float.IsPositiveInfinity(value) ? "float.PositiveInfinity"
+            : float.IsNegativeInfinity(value) ? "float.NegativeInfinity"
+            : value.ToString("R", global::System.Globalization.CultureInfo.InvariantCulture) + "F",
+            double value => double.IsNaN(value) ? "double.NaN"
+            : double.IsPositiveInfinity(value) ? "double.PositiveInfinity"
+            : double.IsNegativeInfinity(value) ? "double.NegativeInfinity"
+            : value.ToString("R", global::System.Globalization.CultureInfo.InvariantCulture) + "D",
+            _ => constant.ToCSharpString(),
+        };
     }
+
+    static string Invariant(object? value) =>
+        Convert.ToString(value, global::System.Globalization.CultureInfo.InvariantCulture) ?? "";
 
     public static string Identifier(string name) =>
         SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;

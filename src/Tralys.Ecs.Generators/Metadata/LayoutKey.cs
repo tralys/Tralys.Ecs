@@ -3,22 +3,22 @@ using Microsoft.CodeAnalysis;
 
 namespace Tralys.Ecs.Generators.Metadata;
 
-// What a stored value's bytes mean through nested structs and buffer elements, never a type or field name, so only a layout change refuses them.
+// What a stored value's bytes mean through nested structs and buffer elements, so only a layout change refuses them; a referenced struct, whose private fields reference assemblies hide, is keyed by its name too.
 static class LayoutKey
 {
     const int MaxDepth = 16;
 
-    public static ulong Of(ITypeSymbol type)
+    public static ulong Of(ITypeSymbol type, IAssemblySymbol own)
     {
         var text = new StringBuilder();
-        Append(text, type, 0);
+        Append(text, type, own, 0);
         var hash = 14695981039346656037UL;
         foreach (var c in text.ToString())
             hash = (hash ^ c) * 1099511628211UL;
         return hash;
     }
 
-    static void Append(StringBuilder text, ITypeSymbol type, int depth)
+    static void Append(StringBuilder text, ITypeSymbol type, IAssemblySymbol own, int depth)
     {
         if (type.SpecialType != SpecialType.None)
         {
@@ -28,7 +28,7 @@ static class LayoutKey
         if (type is IPointerTypeSymbol pointer)
         {
             text.Append('*');
-            Append(text, pointer.PointedAtType, depth + 1);
+            Append(text, pointer.PointedAtType, own, depth + 1);
             return;
         }
         if (!type.IsValueType)
@@ -56,9 +56,29 @@ static class LayoutKey
         )
         {
             text.Append("buffer<");
-            Append(text, named.TypeArguments[0], depth + 1);
+            Append(text, named.TypeArguments[0], own, depth + 1);
             text.Append('>');
             return;
+        }
+        if (
+            type is INamedTypeSymbol metadata
+            && !SymbolEqualityComparer.Default.Equals(
+                metadata.OriginalDefinition.ContainingAssembly,
+                own
+            )
+        )
+        {
+            text.Append(Symbols.MetadataName(metadata.OriginalDefinition));
+            if (metadata.TypeArguments.Length > 0)
+            {
+                text.Append('<');
+                foreach (var argument in metadata.TypeArguments)
+                {
+                    Append(text, argument, own, depth + 1);
+                    text.Append(',');
+                }
+                text.Append('>');
+            }
         }
         foreach (var attribute in type.GetAttributes())
         {
@@ -75,15 +95,19 @@ static class LayoutKey
             }
         }
         text.Append('{');
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+        foreach (var field in StoredFields.Of(type))
         {
-            if (field.IsStatic || field.IsConst)
-                continue;
-            if (field.IsFixedSizeBuffer)
-                text.Append("fixed").Append(field.FixedSize).Append(':');
-            foreach (var attribute in field.GetAttributes())
+            if (field.IsFixed)
+                text.Append("fixed").Append(field.Symbol.FixedSize).Append(':');
+            foreach (var attribute in field.Symbol.GetAttributes())
             {
                 var name = attribute.AttributeClass?.ToDisplayString();
+                if (
+                    name is Symbols.Capture
+                    && Symbols.EnumMember(attribute.ConstructorArguments.FirstOrDefault())
+                        == Symbols.Member.Copy
+                )
+                    continue;
                 if (
                     name
                     is Symbols.Capture
@@ -92,7 +116,7 @@ static class LayoutKey
                 )
                     text.Append('[').Append(attribute).Append(']');
             }
-            Append(text, field.Type, depth + 1);
+            Append(text, field.Symbol.Type, own, depth + 1);
             text.Append(';');
         }
         text.Append('}');

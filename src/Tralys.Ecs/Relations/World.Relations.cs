@@ -56,7 +56,7 @@ public sealed partial class World
         if (RecordsEdge<R>(in steps, source, target, type, adds: true))
         {
             CheckRelatable(type, source, target, Liveness.Recorded);
-            RecordEdge(in steps, type, CommandKind.Relate, source, target, payload);
+            RecordEdge(type, CommandKind.Relate, source, target, payload);
             return;
         }
         CheckRelatable(type, source, target);
@@ -152,7 +152,7 @@ public sealed partial class World
         if (RecordsEdge<R>(in steps, source, target, type, adds: false))
         {
             var related = RelatedAsRecorded<R>(source, target, type);
-            RecordEdge(in steps, type, CommandKind.Unrelate, source, target);
+            RecordEdge(type, CommandKind.Unrelate, source, target);
             return related;
         }
         return FindRelations<R>()?.Apply(in steps, default(R), default) == true;
@@ -185,7 +185,6 @@ public sealed partial class World
         {
             CheckRelatable(type, source, newTarget, Liveness.Recorded);
             RecordEdge(
-                in steps,
                 type,
                 CommandKind.Retarget,
                 source,
@@ -265,7 +264,7 @@ public sealed partial class World
         var steps = layout.Edges[type].Normalize(EdgeWrite.ClearTargets, source, default, default);
         if (RecordsEdge(in steps, type))
         {
-            RecordEdge(in steps, type, CommandKind.ClearTargets, source, default);
+            RecordEdge(type, CommandKind.ClearTargets, source, default);
             return;
         }
         FindRelations<R>()?.Apply(in steps, default(R), default);
@@ -288,7 +287,7 @@ public sealed partial class World
         var steps = layout.Edges[type].Normalize(EdgeWrite.ClearSources, target, default, default);
         if (RecordsEdge(in steps, type))
         {
-            RecordEdge(in steps, type, CommandKind.ClearSources, target, default);
+            RecordEdge(type, CommandKind.ClearSources, target, default);
             return;
         }
         FindRelations<R>()?.Apply(in steps, default(R), default);

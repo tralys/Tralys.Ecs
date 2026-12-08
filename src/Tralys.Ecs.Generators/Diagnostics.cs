@@ -40,7 +40,7 @@ static class Diagnostics
         Declarations,
         DiagnosticSeverity.Error,
         "Component interface implemented by hand",
-        "'{0}' implements IComponent by hand; declare it [Component], [Tag], [Relation] or [Rows] and let the generator add the interface"
+        "'{0}' implements {1} by hand; {2}"
     );
 
     public static readonly DiagnosticDescriptor EntityInManagedCollection = Make(
@@ -281,6 +281,14 @@ static class Diagnostics
         DiagnosticSeverity.Error,
         "Declaration options conflict or have no effect",
         "'{0}' {1}"
+    );
+
+    public static readonly DiagnosticDescriptor UnpublishedDefinition = Make(
+        "TECS0057",
+        Declarations,
+        DiagnosticSeverity.Error,
+        "Generic definition was built by an older generator",
+        "'{0}' is named by [ComponentInstance], but its definition in '{1}' carries no generated __EcsInfo, so '{1}' was built by an older Tralys.Ecs generator; rebuild '{1}' with this one"
     );
 
     public static readonly DiagnosticDescriptor EffectMismatch = Make(

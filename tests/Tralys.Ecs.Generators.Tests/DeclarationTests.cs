@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
@@ -47,7 +48,7 @@ public sealed class DeclarationTests
             namespace App;
             public partial class A { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct B_C { public int Id; } }
             public partial class A_B { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct C { public int Id; } }
-            public partial class A_D { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct C { public int Id; } }
+            public partial class A_D { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Key))] public partial struct C { public int Key; } }
             """,
             [],
             out var diagnostics
@@ -96,13 +97,27 @@ public sealed class DeclarationTests
         await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0005");
     }
 
+    [Test]
+    public async Task Entities_in_a_managed_collection_inside_a_struct_field_are_an_error()
+    {
+        var diagnostics = await Analyze(
+            """
+            namespace App;
+            public struct Inner { public System.Collections.Generic.List<Tralys.Ecs.Entity> Targets; }
+            [Tralys.Ecs.Component] public partial struct Threat { public Inner Inner; }
+            """
+        );
+
+        await Assert.That(diagnostics).Contains("TECS0005");
+    }
+
     static async Task<IEnumerable<string>> Analyze(string source)
     {
-        var compilation = GeneratorHarness.Compile("Declarations", source, []);
+        var compilation = GeneratorHarness.Compile("Declarations", source, [], out var generated);
         var diagnostics = await compilation
             .WithAnalyzers([new ComponentShapeAnalyzer()])
             .GetAnalyzerDiagnosticsAsync();
-        return diagnostics.Select(d => d.Id);
+        return generated.Concat(diagnostics).Select(d => d.Id);
     }
 
     [Test]
@@ -118,5 +133,242 @@ public sealed class DeclarationTests
         );
 
         await Assert.That(diagnostics.Count(id => id == "TECS0042")).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Nested_types_whose_index_accessors_share_a_name_are_both_errors()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            public partial class Red { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct Team { public int Id; } }
+            public partial class Blue { [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct Team { public int Id; } }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Count(d => d.Id == "TECS0042")).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task A_bundle_holding_one_type_twice_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Component] public partial struct Line { public int Page; }
+            [Tralys.Ecs.Bundle] public partial struct Talk { public Line Opening; public Line Reply; }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0042");
+    }
+
+    [Test]
+    public async Task A_tag_with_an_instance_field_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            "namespace App; [Tralys.Ecs.Tag] public partial struct Team { public int Id; }",
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0042");
+    }
+
+    [Test]
+    public async Task A_static_lookup_on_a_system_is_an_error_and_an_instance_one_is_not()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            [System] public sealed partial class Shared : SystemBase
+            {
+                static Lookup<Hp> shared = default;
+                protected override void OnRun(in RunContext context) { }
+            }
+            [System] public sealed partial class Owned : SystemBase
+            {
+                Lookup<Hp> owned;
+                protected override void OnRun(in RunContext context) { }
+            }
+            """,
+            [],
+            out var diagnostics
+        );
+        var refused = diagnostics
+            .Where(d => d.Id == "TECS0042")
+            .Select(d => d.GetMessage())
+            .ToList();
+
+        await Assert.That(refused.Count).IsEqualTo(1);
+        await Assert.That(refused[0]).Contains("'shared'");
+    }
+
+    [Test]
+    public async Task A_category_bit_outside_0_to_63_is_an_error()
+    {
+        var diagnostics = await Analyze(
+            """
+            namespace App;
+            [Tralys.Ecs.ComponentCategory(Bit = 64), System.AttributeUsage(System.AttributeTargets.Struct)]
+            public sealed class SavedAttribute : System.Attribute;
+            """
+        );
+
+        await Assert.That(diagnostics).Contains("TECS0042");
+    }
+
+    [Test]
+    public async Task A_row_key_of_a_type_the_module_cannot_see_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Rows] public partial struct Item { enum Slot { Head } [Tralys.Ecs.RowKey] Slot slot; }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0042");
+    }
+
+    [Test]
+    public async Task A_second_or_a_static_row_key_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Rows] public partial struct Pair { [Tralys.Ecs.RowKey] public int First; [Tralys.Ecs.RowKey] public int Second; }
+            [Tralys.Ecs.Rows] public partial struct Shared { [Tralys.Ecs.RowKey] public static int Key; public int Value; }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Count(d => d.Id == "TECS0042")).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task A_closed_presence_mask_instance_with_a_float_key_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            [assembly: Tralys.Ecs.ComponentInstance<App.Slots<float>>]
+            namespace App;
+            [Tralys.Ecs.Rows(PresenceMask = true)] public partial struct Slots<T> where T : struct { [Tralys.Ecs.RowKey] public T Key; }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0040");
+    }
+
+    [Test]
+    public async Task Only_a_marker_interface_written_on_a_declared_type_is_an_error()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            public interface IStat : Tralys.Ecs.IComponent;
+            [Tralys.Ecs.Component, Tralys.Ecs.Tracked] public partial struct Health { public int Value; }
+            [Tralys.Ecs.Component] public partial struct Mana : Tralys.Ecs.ITracked { public int Value; }
+            """,
+            []
+        );
+        var diagnostics = await compilation
+            .WithAnalyzers([new ComponentShapeAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        await Assert
+            .That(
+                diagnostics
+                    .Where(d => d.Id == "TECS0004")
+                    .Select(d =>
+                        d.Location.SourceTree?.GetText().ToString(d.Location.SourceSpan) ?? ""
+                    )
+            )
+            .IsEquivalentTo(["Tralys.Ecs.ITracked"]);
+    }
+
+    [Test]
+    public async Task A_static_auto_property_beside_an_entity_field_compiles()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Component] public partial struct Link { public Tralys.Ecs.Entity Target; public static Link None { get; } = default; }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_bundle_field_named_writer_compiles()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Component] public partial struct Speed { public float Value; }
+            [Tralys.Ecs.Bundle] public partial struct Launch { public Speed writer; }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task Types_namespaces_and_an_assembly_named_by_keywords_compile()
+    {
+        var errors = Errors(
+            "App.base",
+            """
+            namespace App.@event;
+            public partial class @class
+            {
+                [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct @struct { public int Id; }
+            }
+            [Tralys.Ecs.Rows] public partial struct @base { [Tralys.Ecs.RowKey] public int Slot; }
+            [Tralys.Ecs.Tag] public partial struct @readonly;
+            [Tralys.Ecs.Bundle] public partial struct @fixed { public @readonly Flag; }
+            [Tralys.Ecs.View, Tralys.Ecs.Part<@class.@struct>] public readonly partial struct @checked;
+            public static partial class @static
+            {
+                [Tralys.Ecs.Query] static void Touch(in @class.@struct value) { }
+            }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    static List<string> Errors(string assembly, string source)
+    {
+        var compilation = GeneratorHarness.Compile(assembly, source, [], out var generated);
+        return
+        [
+            .. generated
+                .Concat(compilation.GetDiagnostics())
+                .Where(d => d.Severity == DiagnosticSeverity.Error)
+                .Select(d => d.ToString()),
+        ];
     }
 }

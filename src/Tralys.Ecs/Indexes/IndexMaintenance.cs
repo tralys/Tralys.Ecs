@@ -69,12 +69,7 @@ public sealed partial class World
     {
         var type = registry.IndexOf<TComponent>();
         var slot = layout.IndexBase[type] + ordinal;
-        if (
-            layout.IndexBase[type] < 0
-            || ordinal < 0
-            || slot >= indexStores.Length
-            || layout.IndexSlotType[slot] != type
-        )
+        if (layout.IndexBase[type] < 0 || ordinal < 0 || ordinal >= layout.IndexCount[type])
             throw new ArgumentOutOfRangeException(
                 nameof(ordinal),
                 $"{typeof(TComponent).Name} has no index {ordinal}."
@@ -122,12 +117,11 @@ public sealed partial class World
 
     void RefreshMoved(Entity entity, int type, int first, ref byte before, ref byte after)
     {
-        var slotTypes = layout.IndexSlotType;
         // A pending entity's reads go through the overlay, which can hold a newer value; a disabled value is not indexed.
         var written =
             !allocator.Slots[entity.Index].Pending
             && (!layout.Enableable[type] || IsPresent(entity, type));
-        for (var slot = first; slot < slotTypes.Length && slotTypes[slot] == type; slot++)
+        for (var slot = first; slot < first + layout.IndexCount[type]; slot++)
         {
             if (!KeyMoved(slot, ref before, ref after))
                 continue;
@@ -141,12 +135,8 @@ public sealed partial class World
 
     bool AnyKeyChanged(int type, ref byte before, ref byte after)
     {
-        var slotTypes = layout.IndexSlotType;
-        for (
-            var slot = layout.IndexBase[type];
-            slot < slotTypes.Length && slotTypes[slot] == type;
-            slot++
-        )
+        var first = layout.IndexBase[type];
+        for (var slot = first; slot < first + layout.IndexCount[type]; slot++)
         {
             if (KeyMoved(slot, ref before, ref after))
                 return true;
@@ -159,8 +149,7 @@ public sealed partial class World
 
     void RefreshSlots(Entity entity, int type, int first)
     {
-        var slotTypes = layout.IndexSlotType;
-        for (var slot = first; slot < slotTypes.Length && slotTypes[slot] == type; slot++)
+        for (var slot = first; slot < first + layout.IndexCount[type]; slot++)
             RefreshSlot(slot, type, entity);
     }
 
@@ -236,11 +225,8 @@ public sealed partial class World
 
     void RemoveSlots(Entity entity, int type)
     {
-        var slotTypes = layout.IndexSlotType;
         var first = layout.IndexBase[type];
-        if (first < 0)
-            return;
-        for (var slot = first; slot < slotTypes.Length && slotTypes[slot] == type; slot++)
+        for (var slot = first; slot < first + layout.IndexCount[type]; slot++)
             indexStores[slot].Remove(entity);
     }
 

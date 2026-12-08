@@ -233,6 +233,35 @@ public sealed class WriteTimingTests
     }
 
     [Test]
+    public async Task An_edge_target_a_failed_walk_close_abandoned_takes_later_writes_at_once()
+    {
+        using var world = TestWorlds.Create();
+        var source = world.Create();
+        var target = world.Create();
+        var fuse = world.Create();
+        world.Set(fuse, new Position());
+        Exception? thrown = null;
+        try
+        {
+            foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
+            {
+                world.Relate<Follows>(source, target);
+                world.Set(fuse, new Fuse { Lit = true });
+            }
+        }
+        catch (Exception error)
+        {
+            thrown = error;
+        }
+
+        world.Set(target, new Health { Value = 1 });
+
+        await Assert
+            .That((thrown is ApplicationException, world.Query(Healthy).Count()))
+            .IsEqualTo((true, 1));
+    }
+
+    [Test]
     public async Task Lifecycle_calls_on_an_entity_with_changes_waiting_keep_their_order_with_them()
     {
         using var world = TestWorlds.Create();

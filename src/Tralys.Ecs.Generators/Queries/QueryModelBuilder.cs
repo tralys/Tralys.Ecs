@@ -176,7 +176,7 @@ static class QueryModelBuilder
         if (collect)
         {
             act = Symbols.Named<string?>(attribute, Symbols.Member.Act, null);
-            Act(host, act, parameters, actArgs, out actStatic, Fail);
+            Act(host, method, act, parameters, actArgs, out actStatic, Fail);
         }
 
         return new QueryModel(
@@ -184,7 +184,7 @@ static class QueryModelBuilder
             containers,
             host.IsRecord ? "record" : "class",
             Symbols.DeclarationName(host),
-            Metadata.ModuleEmitter.HintName(Symbols.Name(host)),
+            Source.HintName(Symbols.Name(host)),
             Symbols.Has(host, Symbols.System),
             method.Name,
             Symbols.AccessibilityKeyword(method.DeclaredAccessibility),
@@ -270,7 +270,14 @@ static class QueryModelBuilder
                 );
                 return null;
             }
-            return Make(ParamKind.Arg, modifier: p.RefKind == RefKind.In ? "in" : "");
+            return new(
+                p.Name,
+                ParamKind.Arg,
+                Symbols.Annotated(type),
+                -1,
+                false,
+                p.RefKind == RefKind.In ? "in" : ""
+            );
         }
         if (p.RefKind == RefKind.Out)
         {
@@ -406,6 +413,7 @@ static class QueryModelBuilder
 
     static void Act(
         INamedTypeSymbol host,
+        IMethodSymbol predicate,
         string? actName,
         List<ParamModel> parameters,
         List<ActArgModel> args,
@@ -448,8 +456,9 @@ static class QueryModelBuilder
             else if (Symbols.Is(p.Type, Symbols.World) && p.RefKind == RefKind.None)
                 args.Add(new ActArgModel(ActArgKind.World, p.Name, ""));
             else if (
-                parameters.Find(a => a.Kind == ParamKind.Arg && a.Name == p.Name) is { } arg
-                && arg.Type == Symbols.Full(p.Type)
+                parameters.Exists(a => a.Kind == ParamKind.Arg && a.Name == p.Name)
+                && predicate.Parameters.First(a => a.Name == p.Name).Type is var arg
+                && Symbols.Full(arg) == Symbols.Full(p.Type)
                 && p.RefKind is RefKind.None or RefKind.In
             )
                 args.Add(

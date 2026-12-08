@@ -625,6 +625,399 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task A_ref_held_across_a_foreach_or_using_whose_implementation_is_known_is_kept_and_one_across_an_unknown_one_is_not()
+    {
+        var stale = await Stale(
+            """
+            public struct Token : System.IDisposable { public void Dispose() { } }
+            public sealed class Lease : System.IDisposable { public void Dispose() { } }
+            public sealed class Session(World world) : System.IDisposable { public void Dispose() => world.Create(); }
+
+            public static class Uses
+            {
+                public static int Arrays(World world, Entity entity, int[] deltas)
+                {
+                    ref readonly var arrays = ref world.Get<Score>(entity);
+                    var total = 0;
+                    foreach (var delta in deltas)
+                        total += delta;
+                    return arrays.Value + total;
+                }
+
+                public static int Strings(World world, Entity entity, string text)
+                {
+                    ref readonly var strings = ref world.Get<Score>(entity);
+                    var total = 0;
+                    foreach (var letter in text)
+                        total += letter;
+                    return strings.Value + total;
+                }
+
+                public static int Collections(
+                    World world,
+                    Entity entity,
+                    System.Collections.Generic.List<int> list,
+                    System.Collections.Generic.Dictionary<int, int> map
+                )
+                {
+                    ref readonly var collections = ref world.Get<Score>(entity);
+                    var total = 0;
+                    foreach (var item in list)
+                        total += item;
+                    foreach (var pair in map)
+                        total += pair.Value;
+                    return collections.Value + total;
+                }
+
+                public static int Disposed(World world, Entity entity)
+                {
+                    ref readonly var disposed = ref world.Get<Score>(entity);
+                    using (new Token()) { }
+                    using (var lease = new Lease()) { }
+                    return disposed.Value;
+                }
+
+                public static int Ended(World world, Entity entity, Session session)
+                {
+                    ref readonly var ended = ref world.Get<Score>(entity);
+                    using (session) { }
+                    return ended.Value;
+                }
+
+                public static int Enumerated(World world, Entity entity, System.Collections.Generic.IEnumerable<int> values)
+                {
+                    ref readonly var enumerated = ref world.Get<Score>(entity);
+                    var total = 0;
+                    foreach (var value in values)
+                        total += value;
+                    return enumerated.Value + total;
+                }
+
+                public static int Unknown(World world, Entity entity, System.IDisposable resource)
+                {
+                    ref readonly var unknown = ref world.Get<Score>(entity);
+                    using (resource) { }
+                    return unknown.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["ended", "enumerated", "unknown"]);
+    }
+
+    [Test]
+    public async Task A_ref_held_across_a_call_through_an_interface_or_an_unsealed_class_of_the_program_is_flagged()
+    {
+        var stale = await Stale(
+            """
+            public interface ISpawner { void Spawn(); }
+            public class Wave { public virtual void Next() { } }
+            public sealed class Director(ISpawner spawner) { public void NextWave() => spawner.Spawn(); }
+            public sealed class Conductor(Wave wave) { public void Play() => wave.Next(); }
+
+            public static class Uses
+            {
+                public static int Directed(World world, Entity entity, Director director)
+                {
+                    ref readonly var directed = ref world.Get<Score>(entity);
+                    director.NextWave();
+                    return directed.Value;
+                }
+
+                public static int Conducted(World world, Entity entity, Conductor conductor)
+                {
+                    ref readonly var conducted = ref world.Get<Score>(entity);
+                    conductor.Play();
+                    return conducted.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["directed", "conducted"]);
+    }
+
+    [Test]
+    public async Task A_hand_written_walk_over_a_query_moves_nothing_until_it_closes()
+    {
+        var stale = await Stale(
+            """
+            [Tag] public partial struct Marked;
+            public static class Uses
+            {
+                public static void Walked(World world, QueryDesc desc)
+                {
+                    foreach (var chunk in world.Query(desc))
+                    {
+                        var scores = chunk.Write<Score>();
+                        foreach (var row in chunk.Rows)
+                        {
+                            world.Add<Marked>(chunk.Entities[row]);
+                            scores[row].Value--;
+                        }
+                    }
+                }
+
+                public static int Closed(World world, Entity entity, QueryDesc desc)
+                {
+                    ref readonly var closed = ref world.Get<Score>(entity);
+                    foreach (var chunk in world.Query(desc))
+                        world.Add<Marked>(entity);
+                    return closed.Value;
+                }
+
+                public static int ClosedEarly(World world, Entity entity, QueryDesc desc)
+                {
+                    var walk = world.Query(desc).GetEnumerator();
+                    try
+                    {
+                        while (walk.MoveNext()) { }
+                        walk.Dispose();
+                        ref readonly var early = ref world.Get<Score>(entity);
+                        world.Add<Marked>(entity);
+                        return early.Value;
+                    }
+                    finally
+                    {
+                        walk.Dispose();
+                    }
+                }
+
+                public static int Inside(World world, Entity entity, QueryDesc desc)
+                {
+                    var walk = world.Query(desc).GetEnumerator();
+                    try
+                    {
+                        ref readonly var inside = ref world.Get<Score>(entity);
+                        world.Add<Marked>(entity);
+                        return inside.Value;
+                    }
+                    finally
+                    {
+                        walk.Dispose();
+                    }
+                }
+
+                static CachedQuery.ChunkEnumerator Open(World world, QueryDesc desc) =>
+                    world.Query(desc).GetEnumerator();
+
+                public static int OpenedLateByHelper(World world, Entity entity, QueryDesc desc)
+                {
+                    var walk = default(CachedQuery.ChunkEnumerator);
+                    try
+                    {
+                        ref readonly var helped = ref world.Get<Score>(entity);
+                        world.Add<Marked>(entity);
+                        var value = helped.Value;
+                        walk = Open(world, desc);
+                        while (walk.MoveNext()) { }
+                        return value;
+                    }
+                    finally
+                    {
+                        walk.Dispose();
+                    }
+                }
+
+                public static int OpenedLate(World world, Entity entity, QueryDesc desc)
+                {
+                    var walk = default(CachedQuery.ChunkEnumerator);
+                    try
+                    {
+                        ref readonly var late = ref world.Get<Score>(entity);
+                        world.Add<Marked>(entity);
+                        var value = late.Value;
+                        walk = world.Query(desc).GetEnumerator();
+                        while (walk.MoveNext()) { }
+                        return value;
+                    }
+                    finally
+                    {
+                        walk.Dispose();
+                    }
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["closed", "early", "helped", "late"]);
+    }
+
+    [Test]
+    public async Task A_borrow_held_across_a_move_inside_a_component_visitor_is_not_flagged()
+    {
+        var stale = await Stale(
+            """
+            public struct Pruner : IComponentVisitor
+            {
+                public World Host;
+                public Entity Target;
+                public int Seen;
+
+                public void Visit<T>(ComponentDescriptor descriptor, in T value)
+                    where T : struct
+                {
+                    ref readonly var visited = ref Host.Get<Score>(Target);
+                    Host.Remove<Holder>(Target);
+                    Seen += visited.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_borrow_passed_in_is_flagged_after_a_move_and_an_in_parameter_is_not()
+    {
+        var stale = await Stale(
+            """
+            public static class Uses
+            {
+                public static int Passed(World world, Entity entity, Optional<Score> passed)
+                {
+                    world.Set(entity, new Holder());
+                    return passed.Value.Value;
+                }
+
+                public static int Copied(World world, Entity entity, in Score copied)
+                {
+                    world.Set(entity, new Holder());
+                    return copied.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["passed"]);
+    }
+
+    [Test]
+    public async Task A_borrow_written_after_its_own_right_hand_side_moves_storage_is_flagged_at_the_write()
+    {
+        var lines = await Lines(
+            new RefAcrossStructuralCallAnalyzer(),
+            """
+            public static class Uses
+            {
+                public static void Linked(World world, Entity entity)
+                {
+                    var link = world.Edit<Holder>(entity);
+                    link.Value.Child = world.Create();
+                    link.Dispose();
+                }
+            }
+            """
+        );
+
+        await Assert.That(lines).IsEquivalentTo(["link.Value.Child = world.Create();"]);
+    }
+
+    [Test]
+    public async Task A_scope_stored_by_an_object_initializer_must_be_disposed_where_the_created_value_goes()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            public ref struct Guard
+            {
+                public UntrackedScope Scope;
+                public void Dispose() => Scope.Dispose();
+            }
+
+            public static class Uses
+            {
+                public static void Lost(World world)
+                {
+                    var lost = new Guard { Scope = world.Untracked() };
+                    _ = lost;
+                }
+
+                public static void Kept(World world)
+                {
+                    var kept = new Guard { Scope = world.Untracked() };
+                    kept.Scope.Dispose();
+                }
+
+                public static void Used(World world)
+                {
+                    using var used = new Guard { Scope = world.Untracked() };
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo(["var lost = new Guard { Scope = world.Untracked() };"]);
+    }
+
+    [Test]
+    public async Task A_placeholder_stored_by_an_object_initializer_escapes_where_the_created_value_goes()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Made { public Entity Child; public int Count; }
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity Last;
+                public static Made Kept;
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    var commands = chunk.Commands;
+                    var made = new Made { Child = commands.Create(), Count = 1 };
+                    Last = made.Child;
+                    Kept = new Made { Child = commands.Create() };
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo([
+                "Last = made.Child;",
+                "Kept = new Made { Child = commands.Create() };",
+            ]);
+    }
+
+    [Test]
+    public async Task An_edit_assigned_in_a_condition_and_disposed_on_one_branch_only_is_an_error()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            [Component] public partial struct Mana { public int Value; }
+            public static class Uses
+            {
+                public static void Branched(World world, Entity entity)
+                {
+                    ComponentEdit<Mana> edit;
+                    if ((edit = world.Edit<Mana>(entity)).Value.Value > 0)
+                        edit.Dispose();
+                }
+
+                public static void Joined(World world, Entity entity)
+                {
+                    ComponentEdit<Mana> edit;
+                    if ((edit = world.Edit<Mana>(entity)).Value.Value > 1)
+                        edit.Value.Value++;
+                    edit.Dispose();
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo(["if ((edit = world.Edit<Mana>(entity)).Value.Value > 0)"]);
+    }
+
+    [Test]
     public async Task On_the_runtime_a_wrong_or_missing_effect_declaration_is_an_error()
     {
         var flagged = await RuntimeClosure(
@@ -678,6 +1071,23 @@ public sealed class AnalyzerAccuracyTests
             {
                 [Tralys.Ecs.Generated.Effect(Tralys.Ecs.Generated.Effects.None)]
                 public static void Grow(World world, Entity entity) => world.Set(entity, new Score());
+            }
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0047"]);
+    }
+
+    [Test]
+    public async Task Outside_the_runtime_an_effect_declaration_its_body_does_not_reach_is_an_error()
+    {
+        var ids = await Analyze(
+            new EffectClosureAnalyzer(),
+            """
+            static class Helpers
+            {
+                [Tralys.Ecs.Generated.Effect(Tralys.Ecs.Generated.Effects.Structural)]
+                static void Idle() { }
             }
             """
         );
@@ -764,6 +1174,41 @@ public sealed class AnalyzerAccuracyTests
         );
 
         await Assert.That(ids).Contains("TECS0037");
+    }
+
+    [Test]
+    public async Task A_playback_point_ordered_against_a_system_of_another_assembly_is_left_to_the_schedule_build()
+    {
+        var remote = GeneratorHarness
+            .Compile(
+                "Remote",
+                """
+                using Tralys.Ecs;
+                namespace Remote;
+                [SystemSet] public sealed class Play;
+                [System, InSet<Play>]
+                public sealed partial class Drift : SystemBase
+                {
+                    protected override void OnRun(in RunContext context) { }
+                }
+                """,
+                []
+            )
+            .ToMetadataReference();
+        var compilation = GeneratorHarness.Compile(
+            "Accuracy",
+            """
+            using Tralys.Ecs;
+            namespace App;
+            [Schedule, Set<Remote.Play>, PlaybackPoint("Settle", After = typeof(Remote.Drift))]
+            public sealed partial class Game;
+            """,
+            [remote]
+        );
+
+        await Assert
+            .That(compilation.SyntaxTrees.Any(t => t.FilePath.Contains("Game.Schedule")))
+            .IsTrue();
     }
 
     [Test]
@@ -889,6 +1334,23 @@ public sealed class AnalyzerAccuracyTests
         var compilation = GeneratorHarness.Compile("Accuracy", Prelude + source, []);
         var diagnostics = await compilation.WithAnalyzers([analyzer]).GetAnalyzerDiagnosticsAsync();
         return [.. diagnostics.Select(d => d.Id)];
+    }
+
+    static async Task<ImmutableArray<string>> Lines(DiagnosticAnalyzer analyzer, string source)
+    {
+        var compilation = GeneratorHarness.Compile("Accuracy", Prelude + source, []);
+        var diagnostics = await compilation.WithAnalyzers([analyzer]).GetAnalyzerDiagnosticsAsync();
+        return
+        [
+            .. diagnostics.Select(d =>
+                d.Location.SourceTree is { } tree
+                    ? tree.GetText()
+                        .Lines[d.Location.GetLineSpan().StartLinePosition.Line]
+                        .ToString()
+                        .Trim()
+                    : d.Id
+            ),
+        ];
     }
 
     static async Task<ImmutableArray<string>> Stale(string source)

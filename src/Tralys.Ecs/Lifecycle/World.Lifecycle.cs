@@ -30,7 +30,7 @@ public sealed partial class World
         if (RecordsCreate)
         {
             var reserved = allocator.Allocate(LifecycleState.Reserved);
-            Stage(CommandKind.Create, reserved);
+            Record(CommandKind.Create, reserved);
             return reserved;
         }
         var entity = allocator.Allocate(LifecycleState.Alive);
@@ -42,7 +42,7 @@ public sealed partial class World
     /// <summary>Creates an entity with a whole bundle in one archetype move; inside a query walk or an observer it is reserved, as
     /// <see cref="Create(string, int)"/> makes it.</summary>
     /// <exception cref="InvalidOperationException">A singleton in the bundle is held, or the bundle holds a type outside the world's
-    /// registry.</exception>
+    /// registry or one type twice.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
     [Writes]
     public Entity Create<TBundle>(
@@ -77,7 +77,7 @@ public sealed partial class World
         var recorder = new BundleWriter(stage, entity);
         bundle.Write(ref recorder);
         foreach (var type in info.Tags)
-            Stage(CommandKind.Set, entity, type);
+            Record(CommandKind.Set, entity, type);
         foreach (var type in info.Singletons)
             ClaimSingleton(entity, type);
         return entity;
@@ -213,7 +213,7 @@ public sealed partial class World
         // Guarded at playback, once the round's reparents have landed.
         if (RecordsLifecycle(slot))
         {
-            Stage(CommandKind.Destroy, entity, reason: reason);
+            Record(CommandKind.Destroy, entity, reason: reason);
             return;
         }
         if (OwnsDestroy(slot))
@@ -419,7 +419,7 @@ public sealed partial class World
         ref var slot = ref Slot(entity);
         if (RecordsStructure(slot))
         {
-            Stage(detached ? CommandKind.Detach : CommandKind.Reattach, entity, reason: reason);
+            Record(detached ? CommandKind.Detach : CommandKind.Reattach, entity, reason: reason);
             return;
         }
         if (slot.DetachedSelf == detached)
@@ -531,6 +531,7 @@ public sealed partial class World
             return null;
         using var delivery = BeginDelivery();
         context.Freeze(freeze);
+        var watermark = observers.Watermark;
         try
         {
             List<Exception>? errors = null;
@@ -539,6 +540,7 @@ public sealed partial class World
                 observers.RunDestroy(
                     new ObserverContext(this, reason ?? ReleaseReason(entity)),
                     entity,
+                    watermark,
                     ref errors
                 );
             }
@@ -551,11 +553,12 @@ public sealed partial class World
     }
 
     // A spare revives the sources an earlier root's check counted as dying, so the roots are checked again until none is spared.
-    void SpareViolatingRoots(List<Entity> roots, int count)
+    bool SpareViolatingRoots(List<Entity> roots, int count)
     {
         if (!guardsTargets || !AnyThrowEdge())
-            return;
+            return false;
         bool spared;
+        var any = false;
         do
         {
             spared = false;
@@ -571,9 +574,10 @@ public sealed partial class World
                     continue;
                 commandFailures.Add(error);
                 Spare(root, ref slot);
-                spared = true;
+                spared = any = true;
             }
         } while (spared);
+        return any;
     }
 
     void Release(Entity entity, LifecycleReason reason, LogKind kind)

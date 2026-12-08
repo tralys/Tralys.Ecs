@@ -1,5 +1,4 @@
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 
 namespace Tralys.Ecs.Generators.Queries;
 
@@ -13,7 +12,7 @@ static class QueryEmitter
     public static string Emit(QueryModel model)
     {
         var writer = new CodeWriter();
-        writer.Line(ModuleEmitter.Header);
+        writer.Line(Source.Header);
         if (model.Namespace.Length > 0)
             writer.Line($"namespace {model.Namespace};");
         writer.Line();
@@ -54,22 +53,29 @@ static class QueryEmitter
 
     static void Desc(CodeWriter writer, QueryModel model)
     {
+        var chain = model
+            .Terms.Items.Select(term =>
+                term.Kind == TermKind.AnyOf
+                    ? $".AnyOf<{term.Type}>({term.Group})"
+                    : $".{term.Kind}<{term.Type}>()"
+            )
+            .ToList();
+        if (model.IncludePending)
+            chain.Add(".IncludePendingDestroy()");
+        if (model.IncludeDetached)
+            chain.Add(".IncludeDetached()");
+        var own = model.Terms.Items.Any(t => t.Kind == TermKind.Changed);
+        if (own)
+            chain[chain.Count - 1] += ");";
+        else
+            chain.Add(".Build();");
         writer.Line(
-            $"static readonly {Ecs}QueryDesc {QueryField(model)} = {Ecs}QueryDesc.Builder()"
+            $"static readonly {Ecs}QueryDesc {QueryField(model)} = {(own ? $"{Ecs}Generated.Plumbing.OwnDesc(" : "")}{Ecs}QueryDesc.Builder()"
         );
         using (writer.Indented())
         {
-            foreach (var term in model.Terms.Items)
-                writer.Line(
-                    term.Kind == TermKind.AnyOf
-                        ? $".AnyOf<{term.Type}>({term.Group})"
-                        : $".{term.Kind}<{term.Type}>()"
-                );
-            if (model.IncludePending)
-                writer.Line(".IncludePendingDestroy()");
-            if (model.IncludeDetached)
-                writer.Line(".IncludeDetached()");
-            writer.Line(".Build();");
+            foreach (var line in chain)
+                writer.Line(line);
         }
         if (!model.IsSystem)
         {
@@ -232,21 +238,24 @@ static class QueryEmitter
     static void RunFor(CodeWriter writer, QueryModel model, RunNames names, string entities)
     {
         var query = $"{names.World}.Query({QueryField(model)})";
+        var records =
+            model.Parallel && model.Params.Items.Any(p => p.Kind == ParamKind.Commands)
+                ? "Parallel"
+                : "";
         writer.Line(
             model.Accumulator is { } accumulator
-                ? $"return {query}.ReduceFor<{accumulator}, {KernelName(model)}>(ref __kernel, {entities});"
-                : $"{query}.RunFor(ref __kernel, {entities});"
+                ? $"return {query}.Reduce{records}For<{accumulator}, {KernelName(model)}>(ref __kernel, {entities});"
+                : $"{query}.Run{records}For(ref __kernel, {entities});"
         );
     }
 
     static void Prologue(CodeWriter writer, QueryModel model, RunNames names)
     {
         var run = model.IsSystem ? "Descriptor.Id" : OwnerField(model);
+        var host = model.IsSystem && !model.RunStatic ? ", this" : "";
         writer.Line(
-            $"using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun({names.World}, {run});"
+            $"using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun({names.World}, {run}{host});"
         );
-        if (model.IsSystem && !model.RunStatic)
-            writer.Line($"BindLookups({names.World});");
         foreach (var lookup in model.Lookups.Items)
         {
             if (lookup.IsStatic || !model.RunStatic)

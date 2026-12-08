@@ -59,12 +59,14 @@ internal struct WriteContext
 
     public void EnterDelivery() => iterations++;
 
-    // True when the outermost walk closed with nothing else iterating, so what it recorded applies now.
-    public bool ExitIteration(bool walk)
+    // True when the outermost walk closed; applies when it may and nothing else iterates, so what it recorded applies now.
+    public bool ExitIteration(bool walk, out bool applies)
     {
         if (iterations > 0)
             iterations--;
-        return walk && walks > 0 && --walks == 0 && walkApplies && iterations == 0;
+        var closed = walk && walks > 0 && --walks == 0;
+        applies = closed && walkApplies && iterations == 0;
+        return closed;
     }
 
     public void EnterPartition()
@@ -113,8 +115,6 @@ internal struct WriteContext
 public sealed partial class World
 {
     internal WriteContext context;
-
-    readonly WaitingWrites waiting = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     bool Holds(bool byDelivery) => context.Holds(byDelivery);
@@ -169,18 +169,12 @@ public sealed partial class World
 
     EdgeChange LatestEdgeWrite(Entity source, Entity target, int type, out int record)
     {
-        var rules = layout.Edges[type];
         for (record = stage.count - 1; record >= 0; record--)
         {
             ref readonly var recorded = ref stage.records[record];
             if (recorded.Type != type)
                 continue;
-            var steps = rules.Normalize(
-                CommandKinds.EdgeWriteOf(recorded.Kind),
-                recorded.Entity,
-                recorded.Other,
-                recorded.OldTarget
-            );
+            var steps = StepsOf(in recorded);
             for (var i = steps.Count - 1; i >= 0; i--)
             {
                 if (
@@ -213,10 +207,10 @@ public sealed partial class World
         && allocator.Slots[entity.Index].State == LifecycleState.Reserved;
 
     bool SourceWaits(Entity source, int type) =>
-        !source.IsDefault && (Reserved(source) || waiting.SourceWaits(source.Index, type));
+        !source.IsDefault && (Reserved(source) || overlay.SourceWaits(source.Index, type));
 
     bool TargetWaits(Entity target, int type) =>
-        !target.IsDefault && (Reserved(target) || waiting.TargetWaits(target.Index, type));
+        !target.IsDefault && (Reserved(target) || overlay.TargetWaits(target.Index, type));
 
     bool EdgeWaits(in EdgeSteps steps, int type)
     {
@@ -238,64 +232,22 @@ public sealed partial class World
     }
 
     internal bool RowsWait(Entity owner, int type) =>
-        Reserved(owner) || waiting.RowsWait(owner.Index, type);
+        Reserved(owner) || overlay.RowsWait(owner.Index, type);
 
-    void RecordEdge(
-        in EdgeSteps steps,
-        int type,
-        CommandKind kind,
-        Entity entity,
-        Entity other,
-        Entity oldTarget = default
-    )
-    {
-        stage.Record(kind, entity, type, other: other, oldTarget: oldTarget);
-        NoteRecordedEdge(in steps, type);
-    }
-
-    void RecordEdge<R>(
-        in EdgeSteps steps,
-        int type,
-        CommandKind kind,
-        Entity entity,
-        Entity other,
-        in R payload,
-        Entity oldTarget = default
-    )
-        where R : struct
-    {
-        stage.RecordValue(kind, entity, payload, other, oldTarget);
-        NoteRecordedEdge(in steps, type);
-    }
-
-    void NoteRecordedEdge(in EdgeSteps steps, int type)
-    {
-        Span<(Entity Entity, EdgeRole Role)> ends = stackalloc (Entity, EdgeRole)[4];
-        for (var i = 0; i < steps.Count; i++)
-        {
-            var count = EdgeRules.Ends(steps[i], ends);
-            for (var e = 0; e < count; e++)
-            {
-                var (entity, role) = ends[e];
-                if (role == EdgeRole.Source)
-                    waiting.AddSource(entity.Index, type);
-                else
-                    waiting.AddTarget(entity.Index, type);
-                MarkPending(ref allocator.Slots[entity.Index]);
-            }
-        }
-    }
-
-    void Stage(
+    // Every serial write that waits records here, so the overlay and the pending bits never miss one.
+    void Record(
         CommandKind kind,
         Entity entity,
         int type = -1,
         int payload = -1,
-        LifecycleReason reason = default
+        LifecycleReason reason = default,
+        Entity other = default,
+        Entity oldTarget = default,
+        bool unparents = false
     )
     {
+        stage.Record(kind, entity, type, payload, reason, other, oldTarget);
         var index = entity.Index;
-        ref var slot = ref allocator.Slots[index];
         switch (kind)
         {
             case CommandKind.Set or CommandKind.Remove or CommandKind.Enable or CommandKind.Disable:
@@ -303,14 +255,83 @@ public sealed partial class World
                 break;
             case CommandKind.Destroy or CommandKind.CancelDestroy:
                 overlay.Mark(index, PendingOverlay.Destroying, kind == CommandKind.Destroy);
+                if (unparents)
+                    overlay.NoteParent(index, ParentAsRecorded(entity), default);
                 break;
             case CommandKind.Detach or CommandKind.Reattach:
                 overlay.Mark(index, PendingOverlay.Detaching, kind == CommandKind.Detach);
                 break;
+            case CommandKind.SetParent:
+                overlay.NoteParent(index, ParentAsRecorded(entity), other);
+                break;
+            case CommandKind.UpsertRow or CommandKind.RemoveRow:
+                overlay.AddRows(index, type);
+                break;
+            case CommandKind.Relate
+            or CommandKind.Unrelate
+            or CommandKind.Retarget
+            or CommandKind.ClearTargets
+            or CommandKind.ClearSources:
+                NoteRecordedEdge(in stage.records[stage.count - 1]);
+                return;
         }
-        stage.Record(kind, entity, type, payload, reason);
-        MarkPending(ref slot);
+        MarkPending(ref allocator.Slots[index]);
     }
+
+    void NoteRecordedEdge(in CommandRecord record)
+    {
+        var steps = StepsOf(in record);
+        Span<(Entity Entity, EdgeRole Role)> ends = stackalloc (Entity, EdgeRole)[4];
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var count = EdgeRules.Ends(steps[i], ends);
+            for (var e = 0; e < count; e++)
+            {
+                var (end, role) = ends[e];
+                if (role == EdgeRole.Source)
+                    overlay.AddSource(end.Index, record.Type);
+                else
+                    overlay.AddTarget(end.Index, record.Type);
+                MarkPending(ref allocator.Slots[end.Index]);
+            }
+        }
+    }
+
+    void SettleEnds(in CommandRecord record)
+    {
+        SettleEnd(record.Entity);
+        if (!CommandKinds.IsEdge(record.Kind))
+            return;
+        SettleEnd(record.Other);
+        SettleEnd(record.OldTarget);
+    }
+
+    void SettleEnd(Entity end)
+    {
+        if (!end.IsDefault && allocator.IsCurrent(end))
+            ClearPending(ref allocator.Slots[end.Index]);
+    }
+
+    void RecordEdge(int type, CommandKind kind, Entity entity, Entity other) =>
+        Record(kind, entity, type, other: other);
+
+    void RecordEdge<R>(
+        int type,
+        CommandKind kind,
+        Entity entity,
+        Entity other,
+        in R payload,
+        Entity oldTarget = default
+    )
+        where R : struct =>
+        Record(
+            kind,
+            entity,
+            type,
+            stage.Payloads<R>(type).Add(payload),
+            other: other,
+            oldTarget: oldTarget
+        );
 
     // Spares what reads see dying: its own destroy, or an ancestor's, which leaves the entity rescued; anything else is not recorded.
     bool StageCancel(Entity entity)
@@ -318,31 +339,26 @@ public sealed partial class World
         var cancel = CancelOf(entity, asRecorded: true);
         if (cancel == CancelKind.None)
             return false;
-        Stage(CommandKind.CancelDestroy, entity);
-        if (cancel == CancelKind.Unparent)
-            NoteRecordedParent(entity, default);
+        Record(CommandKind.CancelDestroy, entity, unparents: cancel == CancelKind.Unparent);
         return true;
     }
 
-    internal void NoteRecordedParent(Entity child, Entity parent) =>
-        waiting.NoteParent(child.Index, ParentAsRecorded(child), parent);
-
     bool ReparentWaits(Entity child, Entity parent) =>
-        waiting.HasReparents
+        overlay.HasReparents
         && (
-            waiting.Reparented(child.Index)
-            || (!parent.IsDefault && waiting.Reparented(parent.Index))
+            overlay.Reparented(child.Index)
+            || (!parent.IsDefault && overlay.Reparented(parent.Index))
             || (
                 ParentAsRecorded(child) is { IsDefault: false } left
-                && waiting.Reparented(left.Index)
+                && overlay.Reparented(left.Index)
             )
         );
 
     internal Entity ParentAsRecorded(Entity entity) =>
-        waiting.TryParent(entity.Index, out var parent) ? parent : hierarchy.ParentOf(entity);
+        overlay.TryParent(entity.Index, out var parent) ? parent : hierarchy.ParentOf(entity);
 
     internal void StageSet<T>(Entity entity, int type, in T value)
-        where T : struct => Stage(CommandKind.Set, entity, type, stage.PayloadFor(type, value));
+        where T : struct => Record(CommandKind.Set, entity, type, stage.PayloadFor(type, value));
 
     [OwnedBy(typeof(ComponentSlot<>))]
     internal void EditedRecorded(Entity entity, int type)
@@ -354,9 +370,8 @@ public sealed partial class World
     internal int RecordRow<TRow>(Entity owner, int type, CommandKind kind, in TRow row)
         where TRow : struct
     {
-        var payload = stage.RecordValue(kind, owner, row);
-        waiting.AddRows(owner.Index, type);
-        MarkPending(ref allocator.Slots[owner.Index]);
+        var payload = stage.Payloads<TRow>(type).Add(row);
+        Record(kind, owner, type, payload);
         return payload;
     }
 
@@ -365,17 +380,15 @@ public sealed partial class World
     {
         stage.Drop(batch);
         overlay.Drop(batch.Index);
-        if (!waiting.HoldsPending(batch.Index))
-            ClearPending(ref allocator.Slots[batch.Index]);
+        ref var slot = ref allocator.Slots[batch.Index];
+        if (overlay.HoldsPending(batch.Index))
+            MarkPending(ref slot);
+        else
+            ClearPending(ref slot);
     }
 
     // A released index is reused at once, so nothing recorded about the entity may hold its successor back.
-    void ForgetReleased(uint index)
-    {
-        overlay.Drop(index);
-        if (!waiting.IsEmpty)
-            waiting.Forget(index);
-    }
+    void ForgetReleased(uint index) => overlay.Forget(index);
 
     // Not submitted: parallel commands apply after every serial write, a walk's included.
     bool WalkMayApply() =>
@@ -405,8 +418,8 @@ public sealed partial class World
             if (world is not { } closing)
                 return;
             world = null;
-            if (closing.context.ExitIteration(walk))
-                closing.ApplyWalk(fault);
+            if (closing.context.ExitIteration(walk, out var applies))
+                closing.CloseWalk(applies, fault);
         }
     }
 

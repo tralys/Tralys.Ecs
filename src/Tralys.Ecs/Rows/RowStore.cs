@@ -495,8 +495,13 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         block.Count--;
         block.Rows[block.Count] = default;
         block.Moves++;
-        if (block.Index is not null)
-            BuildIndex(block);
+        if (block.Index is not { } index)
+            return;
+        for (var i = at; i < block.Count; i++)
+        {
+            if (!block.Dead[i])
+                index[block.Rows[i].RowKey] = i;
+        }
     }
 
     void Compact(Block block)

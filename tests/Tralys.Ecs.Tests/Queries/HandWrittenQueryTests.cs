@@ -33,6 +33,43 @@ public sealed class HandWrittenQueryTests
     }
 
     [Test]
+    public async Task A_sparse_term_finds_a_value_as_the_walk_recorded_it()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Health { Value = 1 });
+        world.Set(entity, new Dialog { Page = 1 });
+        var found = true;
+
+        foreach (var chunk in world.Query(QueryDesc.Builder().Read<Health>().Build()))
+        {
+            world.Remove<Dialog>(entity);
+            found = chunk.Sparse<Dialog>().Find(entity).HasValue;
+        }
+
+        await Assert.That(found).IsFalse();
+    }
+
+    [Test]
+    public async Task A_row_reads_a_disable_the_walk_recorded_for_it_as_disabled()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Health { Value = 1 });
+        world.Set(entity, new Burning { Ticks = 1 });
+        var enabled = true;
+
+        foreach (var chunk in world.Query(QueryDesc.Builder().Read<Health>().Build()))
+        {
+            world.SetEnabled<Burning>(entity, false);
+            foreach (var row in chunk.Rows)
+                enabled = chunk.IsEnabled<Burning>(row);
+        }
+
+        await Assert.That(enabled).IsFalse();
+    }
+
+    [Test]
     public async Task Equal_descriptions_are_one_description()
     {
         var first = QueryDesc.Builder().Read<Health>().Without<Frozen>().Build();

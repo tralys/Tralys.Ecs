@@ -2,19 +2,11 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tralys.Ecs.Generators.CodeGen;
-using Tralys.Ecs.Generators.Metadata;
 using Tralys.Ecs.Generators.Systems;
 
 namespace Tralys.Ecs.Generators.Schedules;
 
-sealed record PointModel(
-    string Name,
-    string? After,
-    string? AfterName,
-    string? Before,
-    string? BeforeName,
-    bool FinalizesDestroys
-);
+sealed record PointModel(string Name, string? After, string? Before, bool FinalizesDestroys);
 
 sealed record ScheduleModel(
     string Namespace,
@@ -25,12 +17,11 @@ sealed record ScheduleModel(
     string DisplayName,
     EquatableArray<string> Sets,
     EquatableArray<PointModel> Points,
-    LocationInfo? Location,
     EquatableArray<Problem> Problems
 );
 
-/// <summary>Checks a <c>[Schedule]</c>'s playback points against its sets and the systems this compilation puts in them, and emits its
-/// declaration.</summary>
+/// <summary>Checks that a <c>[Schedule]</c>'s playback points order against its sets or system types, and emits its declaration with
+/// the systems in its sets, this compilation's and those referenced assemblies publish.</summary>
 static class ScheduleEmitter
 {
     public static ScheduleModel? Build(GeneratorAttributeSyntaxContext context)
@@ -49,6 +40,7 @@ static class ScheduleEmitter
             );
         var sets = new List<string>();
         var points = new List<PointModel>();
+        var targets = new List<(string Point, ITypeSymbol Target)>();
         foreach (var attribute in type.GetAttributes())
         {
             if (
@@ -89,36 +81,88 @@ static class ScheduleEmitter
                             problem
                         )
                     );
+                foreach (var target in new[] { after, before })
+                {
+                    if (target is not null)
+                        targets.Add((name, target));
+                }
                 points.Add(
                     new PointModel(
                         name,
                         after is null ? null : Symbols.Full(after),
-                        after?.Name,
                         before is null ? null : Symbols.Full(before),
-                        before?.Name,
                         finalizes
                     )
                 );
             }
+        }
+        foreach (var (point, target) in targets)
+        {
+            if (
+                sets.Contains(Symbols.Full(target))
+                || Symbols.DerivesFrom(target, Symbols.SystemBase)
+            )
+                continue;
+            problems.Add(
+                new Problem(
+                    Diagnostics.InvalidPlaybackPoint,
+                    location,
+                    point,
+                    Symbols.Name(type),
+                    $"orders against '{target.Name}', which is neither one of its sets nor a system; name a set of the schedule or a system"
+                )
+            );
         }
         return new ScheduleModel(
             Symbols.Namespace(type),
             containers,
             type.IsRecord ? "record" : "class",
             Symbols.DeclarationName(type),
-            ModuleEmitter.HintName(Symbols.Name(type)),
+            Source.HintName(Symbols.Name(type)),
             Symbols.Name(type),
             new([.. sets]),
             new([.. points]),
-            location,
             new([.. problems])
         );
+    }
+
+    public static EquatableArray<SetMember> Referenced(Compilation compilation)
+    {
+        var members = new List<SetMember>();
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            foreach (var attribute in assembly.GetAttributes())
+            {
+                if (
+                    !Symbols.IsAttribute(attribute, Symbols.SystemManifest)
+                    || attribute.ConstructorArguments.Length != 2
+                    || attribute.ConstructorArguments[0].Kind != TypedConstantKind.Array
+                    || attribute.ConstructorArguments[1].Kind != TypedConstantKind.Array
+                )
+                    continue;
+                var systems = attribute.ConstructorArguments[0].Values;
+                var sets = attribute.ConstructorArguments[1].Values;
+                for (var i = 0; i < systems.Length && i < sets.Length; i++)
+                {
+                    if (systems[i].Value is ITypeSymbol system && sets[i].Value is ITypeSymbol set)
+                        members.Add(
+                            new SetMember(
+                                Symbols.Full(system),
+                                Symbols.Name(system),
+                                Symbols.Full(set)
+                            )
+                        );
+                }
+            }
+        }
+        return new([.. members]);
     }
 
     public static void Emit(
         SourceProductionContext context,
         ScheduleModel schedule,
-        IEnumerable<SystemModel> all
+        IEnumerable<SystemModel> all,
+        IEnumerable<SetMember> referenced
     )
     {
         foreach (var problem in schedule.Problems.Items)
@@ -127,42 +171,14 @@ static class ScheduleEmitter
             return;
 
         var sets = schedule.Sets.Items;
-        var members = all.Where(s => s.Set is { } set && sets.Contains(set))
-            .OrderBy(s => s.DisplayName, StringComparer.Ordinal)
-            .ToList();
-        var valid = true;
-        foreach (var point in schedule.Points.Items)
-        {
-            foreach (
-                var (target, name) in new[]
-                {
-                    (point.After, point.AfterName),
-                    (point.Before, point.BeforeName),
-                }
-            )
-            {
-                if (
-                    target is null
-                    || sets.Contains(target)
-                    || members.Exists(m => m.FullName == target)
-                )
-                    continue;
-                valid = false;
-                new Problem(
-                    Diagnostics.InvalidPlaybackPoint,
-                    schedule.Location,
-                    point.Name,
-                    schedule.DisplayName,
-                    $"orders against '{name ?? target}', which is neither one of its sets nor a system in them; name a set of the schedule or a system in one"
-                ).Report(context);
-            }
-        }
-        if (!valid)
-            return;
-
-        var order = members.Where(m => m.Reachable).Select(m => $"typeof({m.FullName})");
+        var order = all.Select(s => s.Member)
+            .OfType<SetMember>()
+            .Concat(referenced)
+            .Where(m => sets.Contains(m.Set))
+            .OrderBy(m => m.DisplayName, StringComparer.Ordinal)
+            .Select(m => $"typeof({m.FullName})");
         var writer = new CodeWriter();
-        writer.Line(ModuleEmitter.Header);
+        writer.Line(Source.Header);
         if (schedule.Namespace.Length > 0)
             writer.Line($"namespace {schedule.Namespace};");
         writer.Line();
