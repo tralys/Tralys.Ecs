@@ -3,6 +3,27 @@ namespace Tralys.Ecs.Tests;
 public sealed class PendingOverlayTests
 {
     [Test]
+    public async Task A_tracked_tag_disabled_and_added_again_while_recorded_reads_its_stored_stamp()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Add<Frozen>(entity);
+        var stored = world.Changes.VersionOf<Frozen>(entity);
+
+        ulong read;
+        using (world.BeginDelivery())
+        {
+            world.SetEnabled<Frozen>(entity, false);
+            world.Add<Frozen>(entity);
+            read = world.Changes.VersionOf<Frozen>(entity);
+        }
+        world.Playback();
+
+        await Assert.That(stored).IsNotEqualTo(0UL);
+        await Assert.That(read).IsEqualTo(stored);
+    }
+
+    [Test]
     public async Task Single_entity_reads_see_the_stage_pending_remove_and_re_add()
     {
         using var world = TestWorlds.Create();

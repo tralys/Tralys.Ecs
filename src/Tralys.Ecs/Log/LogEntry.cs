@@ -120,12 +120,21 @@ public readonly record struct CategoryMask(ulong Bits)
     /// <summary>The empty mask, which passes every type.</summary>
     public static CategoryMask All => default;
 
-    /// <summary>The mask with each of <paramref name="bits"/> set; bits run 0 to 63.</summary>
+    /// <summary>The mask with each of <paramref name="bits"/> set.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">A bit is outside 0 to 63.</exception>
     public static CategoryMask Of(params ReadOnlySpan<int> bits)
     {
         ulong mask = 0;
         foreach (var bit in bits)
+        {
+            if (bit is < 0 or > 63)
+                throw new ArgumentOutOfRangeException(
+                    nameof(bits),
+                    bit,
+                    "A category bit runs 0 to 63."
+                );
             mask |= 1UL << bit;
+        }
         return new CategoryMask(mask);
     }
 

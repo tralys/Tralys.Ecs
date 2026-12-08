@@ -20,6 +20,7 @@ public sealed class SparseEditTests
         return WriteAfterRemoval(world, entity, ref edit);
     }
 
+#pragma warning disable TECS0019
     static (bool Write, bool Dispose) WriteAfterRemoval(
         World world,
         Entity entity,
@@ -47,4 +48,5 @@ public sealed class SparseEditTests
             return (write, true);
         }
     }
+#pragma warning restore TECS0019
 }

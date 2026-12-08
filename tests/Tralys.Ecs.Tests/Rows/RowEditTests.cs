@@ -25,6 +25,7 @@ public sealed partial class RowEditTests
         return WriteAfterPlayback(world, ref edit);
     }
 
+#pragma warning disable TECS0019
     static bool WriteAfterPlayback(World world, ref RowEdit<int, Tally> edit)
     {
         world.Playback();
@@ -46,6 +47,7 @@ public sealed partial class RowEditTests
             catch (InvalidOperationException) { }
         }
     }
+#pragma warning restore TECS0019
 
     [Test]
     public async Task Removing_an_earlier_row_while_an_edit_is_open_throws_and_keeps_both_rows()
@@ -107,6 +109,7 @@ public sealed partial class RowEditTests
         return WriteAfterReset(world, baseline, ref edit);
     }
 
+#pragma warning disable TECS0019
     static bool WriteAfterReset(World world, WorldSnapshot baseline, ref RowEdit<int, Effect> edit)
     {
         world.Reset(baseline);
@@ -128,6 +131,7 @@ public sealed partial class RowEditTests
             catch (InvalidOperationException) { }
         }
     }
+#pragma warning restore TECS0019
 
     static bool RemoveFirstWhileEditingSecond(World world, Entity entity)
     {
@@ -135,6 +139,7 @@ public sealed partial class RowEditTests
         return RemoveFirstWhileEditing(world, entity, ref edit);
     }
 
+#pragma warning disable TECS0019
     static bool RemoveFirstWhileEditing(World world, Entity entity, ref RowEdit<int, Effect> edit)
     {
         try
@@ -151,4 +156,5 @@ public sealed partial class RowEditTests
             edit.Dispose();
         }
     }
+#pragma warning restore TECS0019
 }

@@ -8,7 +8,7 @@ namespace Tralys.Ecs;
 internal static class CaptureFormat
 {
     const uint Magic = 0x49434C54;
-    const ushort Version = 3;
+    const ushort Version = 4;
 
     public static void Write(CaptureImage image, Stream stream)
     {
@@ -26,9 +26,19 @@ internal static class CaptureFormat
                 );
         }
 
+        var measure = new Measure();
+        using (var counter = new BinaryWriter(measure, Encoding.UTF8, leaveOpen: true))
+            Body(counter, image, table);
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
         writer.Write(Magic);
         writer.Write(Version);
+        writer.Write(measure.Length);
+        Body(writer, image, table);
+    }
+
+    static void Body(BinaryWriter writer, CaptureImage image, TypeTable table)
+    {
+        var registry = image.Registry;
         writer.Write(table.Types.Count);
         foreach (var type in table.Types)
         {
@@ -108,17 +118,29 @@ internal static class CaptureFormat
     {
         if (!BitConverter.IsLittleEndian)
             throw new NotSupportedException("Capture images are read little-endian only.");
-        if (!stream.CanSeek)
-        {
-            var copy = new MemoryStream();
-            stream.CopyTo(copy);
-            copy.Position = 0;
-            stream = copy;
-        }
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         try
         {
-            return new Reader(reader, registry).Read();
+            if (reader.ReadUInt32() != Magic)
+                throw new InvalidDataException("The stream does not hold a capture image.");
+            if (reader.ReadUInt16() is var version and not Version)
+                throw new InvalidDataException(
+                    $"The capture image is format version {version}; this build reads version {Version}."
+                );
+            var length = reader.ReadInt64();
+            if (length < 0)
+                throw new InvalidDataException("The capture image is corrupt.");
+            if (stream.CanSeek)
+            {
+                if (length > stream.Length - stream.Position)
+                    throw new EndOfStreamException();
+                return new Reader(reader, registry, stream.Position + length).Read();
+            }
+            if (length > int.MaxValue)
+                throw new InvalidDataException("The capture image is corrupt.");
+            using var copy = Copy(stream, length);
+            using var body = new BinaryReader(copy, Encoding.UTF8, leaveOpen: true);
+            return new Reader(body, registry, length).Read();
         }
         catch (EndOfStreamException error)
         {
@@ -134,6 +156,22 @@ internal static class CaptureFormat
         {
             throw new InvalidDataException("The capture image is corrupt.", error);
         }
+    }
+
+    static MemoryStream Copy(Stream stream, long length)
+    {
+        var copy = new MemoryStream();
+        var chunk = new byte[(int)Math.Min(length, 81920)];
+        for (var left = length; left > 0; )
+        {
+            var read = stream.Read(chunk, 0, (int)Math.Min(chunk.Length, left));
+            if (read == 0)
+                throw new EndOfStreamException();
+            copy.Write(chunk, 0, read);
+            left -= read;
+        }
+        copy.Position = 0;
+        return copy;
     }
 
     // A new trait shapes the bytes until listed here, so an image written before it is refused rather than misread.
@@ -244,23 +282,49 @@ internal static class CaptureFormat
         }
     }
 
-    sealed class Reader(BinaryReader reader, Registry registry)
+    sealed class Measure : Stream
+    {
+        long length;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => length;
+
+        public override long Position
+        {
+            get => length;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => length += count;
+
+        public override void Write(ReadOnlySpan<byte> buffer) => length += buffer.Length;
+
+        public override void WriteByte(byte value) => length++;
+
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    sealed class Reader(BinaryReader reader, Registry registry, long end)
     {
         const int MaxName = 4096;
 
         int[] types = [];
         int entityCount;
 
-        long Remaining => reader.BaseStream.Length - reader.BaseStream.Position;
+        long Remaining => end - reader.BaseStream.Position;
 
         public CaptureImage Read()
         {
-            if (reader.ReadUInt32() != Magic)
-                throw new InvalidDataException("The stream does not hold a capture image.");
-            if (reader.ReadUInt16() is var version and not Version)
-                throw new InvalidDataException(
-                    $"The capture image is format version {version}; this build reads version {Version}."
-                );
             types = new int[Count()];
             for (var t = 0; t < types.Length; t++)
                 types[t] = Resolve(Name(), reader.ReadInt32(), reader.ReadUInt64());
@@ -332,6 +396,8 @@ internal static class CaptureFormat
                 var owners = Locals();
                 rows[r] = new RowRecord(type, owners, Values(type, owners.Length));
             }
+            if (Remaining != 0)
+                throw Corrupt();
 
             var image = new CaptureImage(
                 registry,
@@ -470,7 +536,6 @@ internal static class CaptureFormat
         readonly bool[] placed = new bool[image.Sources.Length];
         readonly Dictionary<int, int> holders = [];
         readonly HashSet<int> recorded = [];
-        readonly HashSet<(int Local, int Type)> held = [];
 
         public void Run()
         {
@@ -506,16 +571,6 @@ internal static class CaptureFormat
                     : image.Sources.Length;
             }
             Acyclic(parents);
-            foreach (var (local, type) in held)
-            {
-                foreach (var required in registry[type].Requires)
-                {
-                    if (!held.Contains((local, required)))
-                        throw new InvalidDataException(
-                            $"The capture image holds {registry[type].Name} without {registry[required].Name}, which it requires; the requirement was added since the image was written."
-                        );
-                }
-            }
             foreach (var record in image.Rows)
             {
                 Require(
@@ -546,8 +601,6 @@ internal static class CaptureFormat
                 if (descriptor.IsEnableable)
                     enables.Add(type);
                 Hold(type, page.Locals.Length);
-                foreach (var local in page.Locals)
-                    held.Add((local, type));
             }
             Require(
                 columns.SetEquals(page.ColumnTypes) && columns.Count == page.ColumnTypes.Length
@@ -570,10 +623,7 @@ internal static class CaptureFormat
             Require(descriptor.Kind == kind && descriptor.IsSparse == sparse && recorded.Add(type));
             var seen = new HashSet<int>();
             foreach (var local in locals)
-            {
                 Require(seen.Add(local));
-                held.Add((local, type));
-            }
             Hold(type, locals.Length);
         }
 

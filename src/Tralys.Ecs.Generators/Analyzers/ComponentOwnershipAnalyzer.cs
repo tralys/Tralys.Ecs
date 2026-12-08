@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -42,6 +43,7 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
                 SymbolKind.Method,
                 SymbolKind.Property
             );
+            start.RegisterSymbolAction(CheckInheritedMarks, SymbolKind.NamedType);
             start.RegisterOperationAction(CheckLambdaMark, OperationKind.AnonymousFunction);
             if (!ownership.Applies)
                 return;
@@ -52,6 +54,16 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
                 OperationKind.PropertyReference,
                 OperationKind.ObjectCreation
             );
+            start.RegisterOperationAction(
+                CheckConstructedThrough,
+                OperationKind.Invocation,
+                OperationKind.MethodReference,
+                OperationKind.PropertyReference,
+                OperationKind.FieldReference,
+                OperationKind.EventReference,
+                OperationKind.ObjectCreation
+            );
+            start.RegisterSymbolAction(CheckInheritedBindings, SymbolKind.NamedType);
             start.RegisterSymbolAction(
                 symbol => CheckSignature(symbol, ownership),
                 SymbolKind.Method,
@@ -187,9 +199,53 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
             return "an operator, conversion or finalizer runs where no call is checked";
         if (CalledImplicitly.Contains(symbol.Name))
             return "the language can call it implicitly, where no check runs";
+        if (symbol is IMethodSymbol method && RunByGeneratedCode(method))
+            return "generated code runs it, where no check runs";
         if (Implements(symbol))
             return "a call through the interface it implements is not checked";
         return null;
+    }
+
+    static bool RunByGeneratedCode(IMethodSymbol method) =>
+        Symbols.Has(method, Symbols.Query)
+        || Symbols.Has(method, Symbols.Collect)
+        || method
+            .ContainingType.GetMembers()
+            .Any(member =>
+                Symbols.Attribute(member, Symbols.Collect) is { } collect
+                && Symbols.Named<string?>(collect, Symbols.Member.Act, null) == method.Name
+            );
+
+    static void CheckInheritedMarks(SymbolAnalysisContext context)
+    {
+        var type = (INamedTypeSymbol)context.Symbol;
+        if (context.IsGeneratedCode || type.TypeKind == TypeKind.Interface)
+            return;
+        foreach (var contract in type.AllInterfaces)
+        {
+            foreach (var required in contract.GetMembers())
+            {
+                if (
+                    required is IMethodSymbol { AssociatedSymbol: not null }
+                    || type.FindImplementationForInterfaceMember(required) is not { } implementation
+                    || SymbolEqualityComparer.Default.Equals(
+                        implementation.ContainingType.OriginalDefinition,
+                        type.OriginalDefinition
+                    )
+                    || Symbols.Attribute(implementation, Symbols.Writes) is null
+                    || UncheckedBecause(implementation.OriginalDefinition) is not null
+                )
+                    continue;
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        Diagnostics.UncheckedWriteMark,
+                        type.Locations.FirstOrDefault() ?? Location.None,
+                        implementation.ContainingType.Name + "." + implementation.Name,
+                        $"'{type.Name}' implements '{contract.Name}.{required.Name}' with it, and a call through the interface is not checked"
+                    )
+                );
+            }
+        }
     }
 
     static bool Implements(ISymbol member)
@@ -232,7 +288,6 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
         };
         if (member is null)
             return;
-        CheckConstructedThrough(context, member, method);
         var definition = member is IMethodSymbol m
             ? (m.ReducedFrom ?? m).OriginalDefinition
             : member.OriginalDefinition;
@@ -265,35 +320,86 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    static void CheckConstructedThrough(
-        OperationAnalysisContext context,
-        ISymbol member,
-        IMethodSymbol? method
+    static void CheckConstructedThrough(OperationAnalysisContext context)
+    {
+        IEnumerable<(ITypeParameterSymbol, ITypeSymbol)> bindings = context.Operation switch
+        {
+            IInvocationOperation invocation => Bindings(invocation.TargetMethod),
+            IMethodReferenceOperation reference => Bindings(reference.Method),
+            IMemberReferenceOperation reference => Bindings(reference.Member.ContainingType),
+            IObjectCreationOperation { Type: { } created } => Bindings(created),
+            _ => [],
+        };
+        ReportConstructed(
+            context.ReportDiagnostic,
+            context.Operation.Syntax.GetLocation(),
+            bindings
+        );
+    }
+
+    static void CheckInheritedBindings(SymbolAnalysisContext context)
+    {
+        var type = (INamedTypeSymbol)context.Symbol;
+        var inherited = type.BaseType is { } baseType
+            ? type.Interfaces.Prepend(baseType)
+            : type.Interfaces;
+        ReportConstructed(
+            context.ReportDiagnostic,
+            type.Locations.FirstOrDefault() ?? Location.None,
+            inherited.SelectMany(Bindings)
+        );
+    }
+
+    static void ReportConstructed(
+        Action<Diagnostic> report,
+        Location location,
+        IEnumerable<(ITypeParameterSymbol Parameter, ITypeSymbol Argument)> bindings
     )
     {
-        var type = member as INamedTypeSymbol ?? member.ContainingType;
-        var pairs = (method?.TypeParameters ?? []).Zip(
-            method?.TypeArguments ?? [],
-            (p, a) => (p, a)
-        );
-        for (var t = type; t is not null; t = t.ContainingType)
-            pairs = pairs.Concat(t.TypeParameters.Zip(t.TypeArguments, (p, a) => (p, a)));
-        foreach (var (parameter, argument) in pairs)
+        var reported = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var (parameter, argument) in bindings)
         {
             if (
                 parameter.HasConstructorConstraint
                 && Symbols.Attribute(argument, Symbols.Writes) is not null
+                && reported.Add(argument)
             )
-                context.ReportDiagnostic(
+                report(
                     Diagnostic.Create(
                         Diagnostics.UncheckedWriteMark,
-                        context.Operation.Syntax.GetLocation(),
+                        location,
                         argument.Name,
                         "a new() constraint constructs it where no check runs"
                     )
                 );
         }
     }
+
+    static IEnumerable<(ITypeParameterSymbol, ITypeSymbol)> Bindings(IMethodSymbol method)
+    {
+        var full = method.ReducedFrom is null
+            ? method
+            : method.GetConstructedReducedFrom() ?? method;
+        return Bindings(full.TypeParameters, full.TypeArguments)
+            .Concat(Bindings(full.ContainingType));
+    }
+
+    static IEnumerable<(ITypeParameterSymbol, ITypeSymbol)> Bindings(ITypeSymbol? type) =>
+        type switch
+        {
+            IArrayTypeSymbol array => Bindings(array.ElementType),
+            INamedTypeSymbol named => Bindings(named.TypeParameters, named.TypeArguments)
+                .Concat(Bindings(named.ContainingType)),
+            _ => [],
+        };
+
+    static IEnumerable<(ITypeParameterSymbol, ITypeSymbol)> Bindings(
+        ImmutableArray<ITypeParameterSymbol> parameters,
+        ImmutableArray<ITypeSymbol> arguments
+    ) =>
+        parameters
+            .Zip(arguments, (parameter, argument) => (parameter, argument))
+            .SelectMany(pair => Bindings(pair.argument).Prepend(pair));
 
     static bool IsLifetime(AttributeData writes) =>
         writes.NamedArguments.Any(a => a is { Key: "Lifetime", Value.Value: true });
@@ -662,27 +768,43 @@ sealed class Ownership
 
     public ITypeSymbol? Entity => compilation.GetTypeByMetadataName(Symbols.Entity);
 
-    public static bool IsOpen(INamedTypeSymbol type) =>
-        type.TypeArguments.Any(argument =>
-            argument is ITypeParameterSymbol || argument is INamedTypeSymbol named && IsOpen(named)
-        );
+    public static bool IsOpen(INamedTypeSymbol type)
+    {
+        for (
+            INamedTypeSymbol? current = type;
+            current is not null;
+            current = current.ContainingType
+        )
+        {
+            if (
+                current.TypeArguments.Any(argument =>
+                    argument is ITypeParameterSymbol
+                    || argument is INamedTypeSymbol named && IsOpen(named)
+                )
+            )
+                return true;
+        }
+        return false;
+    }
 
     public bool OwnsEveryInstance(INamedTypeSymbol open, INamedTypeSymbol? writer)
     {
         var definition = open.OriginalDefinition;
-        var prefix = Symbols.Name(definition);
-        prefix = prefix.Substring(0, prefix.IndexOf('<') + 1);
-        if (elsewhere.Keys.Any(name => name.StartsWith(prefix, StringComparison.Ordinal)))
+        var shape = Unbound(Symbols.Name(definition));
+        if (elsewhere.Keys.Any(name => Unbound(name) == shape))
             return false;
+        var governed = false;
         if (
             !SymbolEqualityComparer.Default.Equals(
                 definition.ContainingAssembly,
                 compilation.Assembly
-            )
-            && authorities.TryGetValue(definition.ContainingAssembly, out var names)
-            && !names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
+            ) && authorities.TryGetValue(definition.ContainingAssembly, out var names)
         )
-            return false;
+        {
+            if (!names.Contains(compilation.AssemblyName, StringComparer.Ordinal))
+                return false;
+            governed = true;
+        }
         var instances = owners
             .Where(pair =>
                 pair.Key is INamedTypeSymbol closed
@@ -690,8 +812,25 @@ sealed class Ownership
             )
             .ToList();
         if (instances.Count == 0)
-            return true;
+            return !governed;
         return instances.All(pair => Denial(pair.Key, writer) is null);
+    }
+
+    static string Unbound(string name)
+    {
+        var shape = new StringBuilder(name.Length);
+        var depth = 0;
+        foreach (var c in name)
+        {
+            var outside = depth == 0;
+            if (c is '<' or '(' or '[')
+                depth++;
+            else if (c is '>' or ')' or ']')
+                depth--;
+            if (outside || depth == 0 || c == ',' && depth == 1)
+                shape.Append(c);
+        }
+        return shape.ToString();
     }
 
     public bool EndsHere(ITypeSymbol type) =>

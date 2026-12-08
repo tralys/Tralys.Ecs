@@ -34,6 +34,7 @@ public sealed class WorldClearTests
         return DisposeAfterClear(world, ref edit);
     }
 
+#pragma warning disable TECS0019
     static bool DisposeAfterClear(World world, ref ComponentEdit<Position> edit)
     {
         world.Clear();
@@ -47,6 +48,7 @@ public sealed class WorldClearTests
             return true;
         }
     }
+#pragma warning restore TECS0019
 
     [Test]
     public async Task A_handle_taken_before_a_clear_stays_dead_when_its_slot_is_reused()

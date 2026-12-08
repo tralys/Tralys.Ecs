@@ -107,4 +107,30 @@ public sealed class QueryBodyTests
             )
             .IsEmpty();
     }
+
+    [Test]
+    public async Task A_nullable_arg_takes_null_at_the_call()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "NullableArg",
+            """
+            #nullable enable
+            using System.Collections.Generic;
+            using Tralys.Ecs;
+            namespace App;
+            [Component] public partial struct Score { public int Value; }
+            public sealed partial class Scans
+            {
+                [Query]
+                static void Note(Entity entity, in Score score, [Arg] List<Entity>? seen) => seen?.Add(entity);
+
+                static void Skip(World world) => RunNote(world, null);
+            }
+            """,
+            [],
+            out _
+        );
+
+        await Assert.That(compilation.GetDiagnostics().Select(d => d.Id)).DoesNotContain("CS8625");
+    }
 }

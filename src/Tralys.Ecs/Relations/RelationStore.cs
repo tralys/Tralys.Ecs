@@ -488,11 +488,12 @@ public readonly ref struct RelationTargets<R>
         }
     }
 
-    /// <summary>The payload of the edge at <paramref name="index"/>; the ref is valid while the list is.</summary>
-    public ref readonly R Payload(int index)
+    /// <summary>A copy of the payload of the edge at <paramref name="index"/>; it throws once an edge from the source is made or
+    /// broken.</summary>
+    public R Payload(int index)
     {
         Check();
-        return ref Edges[index].Payload;
+        return Edges[index].Payload;
     }
 
     /// <summary>Walks the targets in the order they were related; it throws once an edge from the source is made or broken.</summary>

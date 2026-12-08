@@ -18,13 +18,14 @@ public sealed class SystemTiming
         public bool Quarantined;
     }
 
-    sealed class Table(Slot[] slots, SystemDescriptor[] systems)
+    sealed class Table(Slot[] slots, SystemDescriptor[] systems, int[] rowOfSlot)
     {
         public readonly Slot[] Slots = slots;
         public readonly SystemDescriptor[] Systems = systems;
+        public readonly int[] RowOfSlot = rowOfSlot;
     }
 
-    Table table = new([], []);
+    Table table = new([], [], []);
 
     /// <summary>Every timed system in schedule order with its sample, all taken from one table, so a replan between reads cannot pair a
     /// system with another's sample.</summary>
@@ -87,7 +88,8 @@ public sealed class SystemTiming
         long skipped
     )
     {
-        ref var slot = ref table.Slots[index];
+        var current = table;
+        ref var slot = ref current.Slots[current.RowOfSlot[index]];
         slot.Sequence++;
         Interlocked.MemoryBarrier();
         slot.Runs++;
@@ -101,26 +103,35 @@ public sealed class SystemTiming
         Volatile.Write(ref slot.Sequence, slot.Sequence + 1);
     }
 
-    internal void Track(List<SystemSlot> scheduled)
+    internal void Track(List<SystemSlot> scheduled, SchedulePlan plan)
     {
         var current = table;
         var next = new Slot[scheduled.Count];
         var descriptors = new SystemDescriptor[scheduled.Count];
-        for (var i = 0; i < scheduled.Count; i++)
+        var rowOfSlot = new int[scheduled.Count];
+        var row = 0;
+        foreach (var step in plan.Steps)
         {
-            descriptors[i] = scheduled[i].Descriptor;
-            var previous = Array.IndexOf(current.Systems, descriptors[i]);
+            if (!step.IsSystem)
+                continue;
+            rowOfSlot[step.Slot] = row;
+            descriptors[row] = scheduled[step.Slot].Descriptor;
+            var previous = Array.IndexOf(current.Systems, descriptors[row]);
             if (previous >= 0)
-                next[i] = current.Slots[previous];
-            next[i].Sequence = 0;
+                next[row] = current.Slots[previous];
+            next[row].Sequence = 0;
+            row++;
         }
-        Volatile.Write(ref table, new Table(next, descriptors));
+        Volatile.Write(ref table, new Table(next, descriptors, rowOfSlot));
     }
 
     internal void Reset()
     {
         var current = table;
-        Volatile.Write(ref table, new Table(new Slot[current.Slots.Length], current.Systems));
+        Volatile.Write(
+            ref table,
+            new Table(new Slot[current.Slots.Length], current.Systems, current.RowOfSlot)
+        );
     }
 
     static TimeSpan Duration(long ticks) =>

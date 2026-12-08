@@ -20,6 +20,38 @@ public sealed partial class ChangedFilterTests
         await Assert.That(seen).IsEquivalentTo([entity]);
     }
 
+    [System]
+    sealed partial class TwinChanged : SystemBase
+    {
+        public int First;
+        public int Second;
+
+        [Query, Changed<Health>]
+        void CountFirst(in Health health) => First++;
+
+        [Query, Changed<Health>]
+        void CountSecond(in Health health) => Second++;
+
+        protected override void OnRun(in RunContext context)
+        {
+            RunCountFirst(context.World);
+            RunCountSecond(context.World);
+        }
+    }
+
+    [Test]
+    public async Task Two_changed_queries_of_equal_terms_in_one_system_each_see_a_change()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Health { Value = 1 });
+        var system = new TwinChanged();
+
+        system.Run(world);
+
+        await Assert.That((system.First, system.Second)).IsEqualTo((1, 1));
+    }
+
     struct CountChanged : IChunkKernel
     {
         public int Rows;

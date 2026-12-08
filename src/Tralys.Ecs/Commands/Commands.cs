@@ -21,7 +21,7 @@ public readonly ref struct Commands
 
     /// <summary>Creates an entity with the whole bundle at the next playback, and returns a placeholder valid only in this
     /// buffer.</summary>
-    /// <exception cref="InvalidOperationException">The bundle holds a type outside the world's registry.</exception>
+    /// <exception cref="InvalidOperationException">The bundle holds a type outside the world's registry or one type twice.</exception>
     [Effect(Effects.Structural)]
     [Writes]
     public Entity Create<TBundle>(

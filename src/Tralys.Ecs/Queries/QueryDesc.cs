@@ -110,10 +110,7 @@ public sealed class QueryDescBuilder
     /// cached query for them however often they are built.</summary>
     public QueryDesc Build()
     {
-        if (!terms.Exists(t => t.Positive || t.Kind == TermKind.AnyOf))
-            throw new InvalidOperationException(
-                "A query needs a positive term (a read, write, With, AnyOf or Changed); without one it would match every entity."
-            );
+        CheckPositive();
         var key =
             string.Join(
                 ";",
@@ -127,6 +124,20 @@ public sealed class QueryDescBuilder
                 Interned[key] = desc = new QueryDesc([.. terms], includePending, includeDetached);
             return desc;
         }
+    }
+
+    internal QueryDesc BuildOwn()
+    {
+        CheckPositive();
+        return new QueryDesc([.. terms], includePending, includeDetached);
+    }
+
+    void CheckPositive()
+    {
+        if (!terms.Exists(t => t.Positive || t.Kind == TermKind.AnyOf))
+            throw new InvalidOperationException(
+                "A query needs a positive term (a read, write, With, AnyOf or Changed); without one it would match every entity."
+            );
     }
 
     QueryDescBuilder Add<T>(TermKind kind, bool write, int group = -1)

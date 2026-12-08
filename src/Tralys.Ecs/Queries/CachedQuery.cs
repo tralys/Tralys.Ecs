@@ -693,6 +693,81 @@ public sealed class CachedQuery
         return result;
     }
 
+    /// <summary>Runs <paramref name="kernel"/> for each listed entity the query matches, in list order, on the calling thread as the one
+    /// worker of a partitioned run: as in <see cref="RunParallel{TKernel}"/>, the body may not change the world directly, and what it
+    /// records through <see cref="ChunkView.Commands"/> applies at the next playback, or is dropped when it throws. Changed terms use the
+    /// query's last completed run, which this run does not advance. Rethrows what the body threw, throws
+    /// <see cref="IndexConflictException"/> for a unique-key conflict its writes left (an <see cref="AggregateException"/> of both when
+    /// both happen), and throws <see cref="InvalidOperationException"/> inside another partitioned run or, with
+    /// <see cref="WorldOptions.CheckThread"/>, off the owner thread.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
+    public void RunParallelFor<TKernel>(ref TKernel kernel, ReadOnlySpan<Entity> entities)
+        where TKernel : struct, IChunkKernel
+    {
+        world.CheckWritable();
+        PartitionedFor(ref kernel, entities);
+    }
+
+    /// <summary>Folds each listed entity the query matches, in list order, recording and throwing as
+    /// <see cref="RunParallelFor{TKernel}"/> does. Changed terms use the query's last completed run, which this run does not
+    /// advance.</summary>
+    [Effect(
+        Effects.Structural
+            | Effects.MovesEntities
+            | Effects.Mutates
+            | Effects.OwnerThread
+            | Effects.MovesRowBlocks
+    )]
+    public TAccumulator ReduceParallelFor<TAccumulator, TKernel>(
+        ref TKernel kernel,
+        ReadOnlySpan<Entity> entities
+    )
+        where TAccumulator : struct, IReduction<TAccumulator>
+        where TKernel : struct, IReducingKernel<TAccumulator>
+    {
+        world.CheckWritable();
+        var folding = new Folding<TAccumulator, TKernel>(kernel);
+        try
+        {
+            PartitionedFor(ref folding, entities);
+        }
+        finally
+        {
+            kernel = folding.Kernel;
+        }
+        return folding.Result;
+    }
+
+    void PartitionedFor<TKernel>(ref TKernel kernel, ReadOnlySpan<Entity> entities)
+        where TKernel : IChunkKernel, allows ref struct
+    {
+        var since = Since;
+        var buffers = Workers(1);
+        var partition = world.BeginPartition(buffers, 1);
+        var buffer = buffers[0];
+        Exception? fault = null;
+        try
+        {
+            for (var i = 0; i < entities.Length; i++)
+            {
+                buffer.chunkIndex = i;
+                if (SingleView(entities[i], i, since, out var view, buffer: buffer))
+                    kernel.Execute(ref view);
+            }
+        }
+        catch (Exception error)
+        {
+            fault = error;
+        }
+        ThrowPartitioned(fault, partition.End(fault is null));
+    }
+
     CommandBuffer[] Workers(int workers)
     {
         if (workerBuffers.Length < workers)
@@ -794,7 +869,14 @@ public sealed class CachedQuery
         return rows != 0;
     }
 
-    bool SingleView(Entity entity, int index, ulong since, out ChunkView view, bool count = true)
+    bool SingleView(
+        Entity entity,
+        int index,
+        ulong since,
+        out ChunkView view,
+        bool count = true,
+        CommandBuffer? buffer = null
+    )
     {
         view = default;
         ref var slot = ref world.allocator.Current(entity);
@@ -807,7 +889,7 @@ public sealed class CachedQuery
         var rows = RowMask(m, slot.Row, 1, aligned: false, since);
         if (count ? !world.CountChunk(rows) : rows == 0)
             return false;
-        view = new ChunkView(this, m, slot.Row, 1, rows, index, 0, null);
+        view = new ChunkView(this, m, slot.Row, 1, rows, index, 0, buffer);
         return true;
     }
 

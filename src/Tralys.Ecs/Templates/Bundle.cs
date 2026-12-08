@@ -60,11 +60,16 @@ internal sealed class BundleInfo
         var types = new List<int>();
         var shape = new BundleShape(types);
         TBundle.Describe(ref shape);
+        var seen = new HashSet<int>();
         foreach (var type in types)
         {
             if (!registry.Contains(type))
                 throw new InvalidOperationException(
                     $"Bundle {typeof(TBundle).Name} holds a type outside this world's registry."
+                );
+            if (!seen.Add(type))
+                throw new InvalidOperationException(
+                    $"Bundle {typeof(TBundle).Name} holds {registry[type].Name} twice."
                 );
             foreach (var required in registry[type].Requires)
             {

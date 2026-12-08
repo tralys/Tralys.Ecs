@@ -9,6 +9,61 @@ public sealed class DanglingRefTests
         public void OnDanglingReference(in DanglingReference reference) => Found.Add(reference);
     }
 
+    sealed class PlaysBack(World world) : IReferenceFaultSink
+    {
+        public void OnDanglingReference(in DanglingReference reference) => world.Playback();
+    }
+
+    sealed class Fails : IReferenceFaultSink
+    {
+        public void OnDanglingReference(in DanglingReference reference) =>
+            throw new InvalidOperationException("the sink failed");
+    }
+
+    sealed class ThrowsOnDestroy : IDestroyObserver
+    {
+        public void OnDestroy(in ObserverContext context, Entity entity) =>
+            throw new ApplicationException("destroy observer failed");
+    }
+
+    static World Dangling(Func<World, IReferenceFaultSink> sink)
+    {
+        var world = TestWorlds.Create(new WorldOptions { VerifyReferences = true });
+        world.ReferenceFaults = sink(world);
+        world.Observers.OnDestroy(new ThrowsOnDestroy());
+        var target = world.Create();
+        world.Set(world.Create(), new Link { Target = target });
+        world.Destroy(target);
+        return world;
+    }
+
+    [Test]
+    public async Task A_playback_the_sink_runs_leaves_the_failures_to_the_playback_that_found_the_reference()
+    {
+        using var world = Dangling(w => new PlaysBack(w));
+
+        await Assert.That(() => world.Playback()).Throws<ApplicationException>();
+    }
+
+    [Test]
+    public async Task A_sink_that_throws_is_reported_with_the_playback_s_failures()
+    {
+        using var world = Dangling(_ => new Fails());
+        AggregateException? failure = null;
+        try
+        {
+            world.Playback();
+        }
+        catch (AggregateException error)
+        {
+            failure = error;
+        }
+
+        await Assert
+            .That(failure?.InnerExceptions.Select(e => e.GetType()).ToArray())
+            .IsEquivalentTo([typeof(ApplicationException), typeof(InvalidOperationException)]);
+    }
+
     [Test]
     public async Task Dead_handles_in_nested_generic_and_nullable_fields_are_reported_after_playback()
     {

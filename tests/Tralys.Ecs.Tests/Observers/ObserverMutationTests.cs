@@ -67,4 +67,43 @@ public sealed class ObserverMutationTests
 
         await Assert.That(removed.Count).IsEqualTo(0);
     }
+
+    sealed class Hears : IDestroyObserver
+    {
+        public readonly List<Entity> Heard = [];
+
+        public void OnDestroy(in ObserverContext context, Entity entity) => Heard.Add(entity);
+    }
+
+    sealed class RegistersOnce(Hears late) : IDestroyObserver
+    {
+        bool registered;
+
+        public void OnDestroy(in ObserverContext context, Entity entity)
+        {
+            if (registered)
+                return;
+            registered = true;
+            context.World.Observers.OnDestroy(late);
+        }
+    }
+
+    [Test]
+    public async Task A_destroy_observer_registered_during_a_release_hears_none_of_it()
+    {
+        using var world = TestWorlds.Create();
+        var late = new Hears();
+        world.Observers.OnDestroy(new RegistersOnce(late));
+        world.Destroy(world.Create());
+        world.Destroy(world.Create());
+        world.Playback();
+        var duringRelease = late.Heard.Count;
+
+        var next = world.Create();
+        world.Destroy(next);
+        world.Playback();
+
+        await Assert.That(duringRelease).IsEqualTo(0);
+        await Assert.That(late.Heard).IsEquivalentTo([next]);
+    }
 }

@@ -94,6 +94,42 @@ public sealed class SingletonTests
     }
 
     [Test]
+    public async Task A_claim_whose_required_singleton_another_entity_holds_turns_no_rival_away()
+    {
+        using var world = TestWorlds.Create();
+        var claimant = world.Create();
+        var holder = world.Create();
+        world.Set(holder, new Clock { Tick = 1 });
+        var buffer = world.RentBuffer(world.runSequence, 0);
+        buffer.Commands.Set(claimant, new Almanac { Day = 1 });
+        buffer.Commands.Set(claimant, new Clock { Tick = 2 });
+        buffer.Commands.Set(holder, new Almanac { Day = 2 });
+        world.Submit(buffer);
+
+        await Assert.That(() => world.Playback()).Throws<CommandRejectedException>();
+        await Assert.That(world.SingletonEntity<Almanac>()).IsEqualTo(holder);
+    }
+
+    [Test]
+    public async Task A_claim_whose_required_singleton_a_rival_claims_first_turns_no_rival_away()
+    {
+        using var world = TestWorlds.Create();
+        var claimant = world.Create();
+        var rival = world.Create();
+        var buffer = world.RentBuffer(world.runSequence, 0);
+        buffer.Commands.Set(claimant, new Almanac { Day = 1 });
+        buffer.Commands.Set(rival, new Clock { Tick = 1 });
+        buffer.Commands.Set(claimant, new Clock { Tick = 2 });
+        buffer.Commands.Set(rival, new Almanac { Day = 2 });
+        world.Submit(buffer);
+
+        await Assert.That(() => world.Playback()).Throws<CommandRejectedException>();
+        await Assert
+            .That((world.SingletonEntity<Clock>(), world.SingletonEntity<Almanac>()))
+            .IsEqualTo((rival, rival));
+    }
+
+    [Test]
     public async Task A_singleton_set_after_its_owner_was_destroyed_survives_finalisation()
     {
         using var world = TestWorlds.Create();

@@ -38,7 +38,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
             context.ContainingSymbol is IMethodSymbol method
             && (Symbols.Has(method, Symbols.Query) || Symbols.IsKernelExecute(method));
 
-        var use = Consumer(invocation);
+        var use = Destination(Consumer(invocation));
         if (Escape(use, inQuery) is { } how)
         {
             context.ReportDiagnostic(
@@ -70,6 +70,7 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                     && ReferenceEquals(EffectGraph.Unwrap(assignment.Target), reached)
                 )
                     continue;
+                consumer = Destination(consumer);
                 if (Escape(consumer, inQuery) is { } escape)
                     context.ReportDiagnostic(
                         Diagnostic.Create(
@@ -92,6 +93,13 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
             ISimpleAssignmentOperation { Target: var target } => HeldValue.Of(target),
             _ => null,
         };
+
+    static IOperation Destination(IOperation consumer) =>
+        consumer is ISimpleAssignmentOperation { Target: var target }
+        && HeldValue.Of(target) is null
+        && HeldValue.Creation(target) is { } creation
+            ? Destination(Consumer(creation))
+            : consumer;
 
     static string? Escape(IOperation consumer, bool inQuery) =>
         consumer switch

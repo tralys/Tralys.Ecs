@@ -37,7 +37,7 @@ public sealed partial class Schedule<TTick> : IScheduleSteps
         this.setConditions = setConditions;
         this.policy = policy;
         this.observer = observer;
-        Timing.Track(slots);
+        Timing.Track(slots, plan);
     }
 
     /// <summary>The declaration the schedule was built from.</summary>

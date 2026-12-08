@@ -122,7 +122,8 @@ public sealed class WorkerPool : IChunkExecutor, IDisposable
         if (stopping)
             return;
         stopping = true;
-        wake.Release(threads.Length);
+        if (threads.Length > 0)
+            wake.Release(threads.Length);
         foreach (var thread in threads)
             thread.Join();
         wake.Dispose();

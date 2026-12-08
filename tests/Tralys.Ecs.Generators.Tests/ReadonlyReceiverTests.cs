@@ -57,6 +57,25 @@ public sealed class ReadonlyReceiverTests
         await Assert.That(ids).IsEmpty();
     }
 
+    [Test]
+    public async Task An_interface_call_through_a_readonly_struct_type_parameter_is_an_error_and_one_through_a_class_is_not()
+    {
+        var ids = await AnalyzerIds(
+            "ReadonlyTypeParameter",
+            """
+            namespace App;
+            public interface ITickable { void Tick(); }
+            public static class Ticks
+            {
+                public static void Value<T>(in T item) where T : struct, ITickable => item.Tick();
+                public static void Reference<T>(in T item) where T : class, ITickable => item.Tick();
+            }
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0046"]);
+    }
+
     static async Task<string[]> AnalyzerIds(string name, string source)
     {
         var compilation = GeneratorHarness.Compile(name, source, []);

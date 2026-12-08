@@ -42,7 +42,8 @@ public readonly record struct DanglingReference(
 /// <summary>Receives the dangling references <see cref="WorldOptions.VerifyReferences"/> finds. Without a sink they throw.</summary>
 public interface IReferenceFaultSink
 {
-    /// <summary>Called once per dangling reference found after a playback; a playback the sink runs is not verified.</summary>
+    /// <summary>Called once per dangling reference found after a playback; a playback the sink runs is not verified, and what the sink
+    /// throws is thrown with the playback's own failures.</summary>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities

@@ -83,8 +83,9 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                         && LaterHandedOn(new HeldValue(local, []), initializer, followed);
             case ISimpleAssignmentOperation { Target: var target } assignment
                 when assignment.Value == operation:
-                return HeldValue.Of(target) is { } held
-                    ? LaterHandedOn(held, assignment, followed)
+                return HeldValue.Of(target) is { Variable: not ILocalSymbol { IsUsing: true } } held
+                        ? LaterHandedOn(held, assignment, followed)
+                    : HeldValue.Creation(target) is { } creation ? HandedOn(creation, followed)
                     : EffectGraph.Unwrap(target)
                         is IParameterReferenceOperation
                             {
@@ -151,16 +152,11 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         {
             for (var i = 0; i < block.Operations.Length; i++)
             {
-                if (
-                    block
-                        .Operations[i]
-                        .DescendantsAndSelf()
-                        .Any(operation =>
-                            Assigns(operation, held) && operation.Syntax.Span.Contains(assigned)
-                        )
-                )
+                if (Writes(block.Operations[i], held, assigned))
                     return (graph, block, i + 1);
             }
+            if (block.BranchValue is { } value && Writes(value, held, assigned))
+                return (graph, block, block.Operations.Length + 1);
         }
         foreach (var function in graph.LocalFunctions)
         {
@@ -171,7 +167,10 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         }
         foreach (var block in graph.Blocks)
         {
-            foreach (var operation in block.Operations)
+            var operations = block.BranchValue is { } value
+                ? block.Operations.Add(value)
+                : block.Operations;
+            foreach (var operation in operations)
             {
                 foreach (
                     var lambda in operation
@@ -189,6 +188,11 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         }
         return null;
     }
+
+    static bool Writes(IOperation operation, HeldValue held, TextSpan assigned) =>
+        operation
+            .DescendantsAndSelf()
+            .Any(inner => Assigns(inner, held) && inner.Syntax.Span.Contains(assigned));
 
     static bool Assigns(IOperation operation, HeldValue held) =>
         operation is ISimpleAssignmentOperation { Target: var target }
@@ -232,7 +236,11 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             var step = Step.None;
             for (var i = from; i < block.Operations.Length && step == Step.None; i++)
                 step = Of(block.Operations[i], held, handOns);
-            if (step == Step.None && block.BranchValue is { } value)
+            if (
+                step == Step.None
+                && from <= block.Operations.Length
+                && block.BranchValue is { } value
+            )
                 step = Of(value, held, handOns);
             if (step == Step.Overwritten)
                 return false;

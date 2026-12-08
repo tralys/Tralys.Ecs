@@ -4,7 +4,7 @@ public sealed partial class World
 {
     internal ulong version = 1;
     internal int untrackedDepth;
-    internal int runSequence;
+    internal long runSequence;
     internal SystemId currentSystem;
 
     /// <summary>The world's change version. It advances before every system run, every playback and every cursor read, so a write is never stamped with a version a consumer has already read.</summary>

@@ -5,8 +5,9 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Tralys.Ecs.Generators.Analyzers;
 
-/// <summary>A struct method or property setter that is not readonly, called through a readonly reference, runs on a hidden copy, so
-/// whatever it writes is lost without a diagnostic from the compiler. A getter is not checked.</summary>
+/// <summary>A struct method or property setter that is not readonly, or an interface one reached through a type parameter constrained to
+/// a struct, called through a readonly reference, runs on a hidden copy, so whatever it writes is lost without a diagnostic from the
+/// compiler. A getter is not checked.</summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ReadonlyReceiverAnalyzer : DiagnosticAnalyzer
 {
@@ -38,7 +39,7 @@ public sealed class ReadonlyReceiverAnalyzer : DiagnosticAnalyzer
         var invocation = (IInvocationOperation)context.Operation;
         if (
             invocation.Instance is { } receiver
-            && Mutates(invocation.TargetMethod)
+            && Mutates(invocation.TargetMethod, receiver)
             && IsReadonly(receiver, context.ContainingSymbol)
         )
             Report(context, invocation.TargetMethod.Name, receiver);
@@ -59,7 +60,7 @@ public sealed class ReadonlyReceiverAnalyzer : DiagnosticAnalyzer
                     Property.SetMethod: { } setter,
                     Instance: { } receiver,
                 } property
-            && Mutates(setter)
+            && Mutates(setter, receiver)
             && IsReadonly(receiver, context.ContainingSymbol)
         )
             Report(context, property.Property.Name, receiver);
@@ -75,11 +76,16 @@ public sealed class ReadonlyReceiverAnalyzer : DiagnosticAnalyzer
             )
         );
 
-    static bool Mutates(IMethodSymbol method) =>
+    static bool Mutates(IMethodSymbol method, IOperation receiver) =>
         !method.IsStatic
         && !method.IsReadOnly
         && !method.IsImplicitlyDeclared
-        && method.ContainingType is { IsValueType: true, IsReadOnly: false } type
+        && method.ContainingType is { } type
+        && (
+            type is { IsValueType: true, IsReadOnly: false }
+            || type.TypeKind == TypeKind.Interface
+                && receiver.Type is ITypeParameterSymbol { IsValueType: true }
+        )
         && !InSystem(type.ContainingNamespace);
 
     // The BCL marks what it does not mutate; what remains (ValueTuple.Equals and the like) would only report noise.

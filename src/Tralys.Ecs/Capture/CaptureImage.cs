@@ -67,8 +67,9 @@ public sealed class CaptureImage
         CaptureFormat.Write(this, stream);
     }
 
-    /// <summary>Reads an image <see cref="Write"/> wrote, to restore into worlds built on <paramref name="registry"/>. Its
-    /// <see cref="SourceEntities"/> still name the entities of the world it was captured from.</summary>
+    /// <summary>Reads an image <see cref="Write"/> wrote, to restore into worlds built on <paramref name="registry"/>, taking only its
+    /// bytes, so the stream is left right after it. Its <see cref="SourceEntities"/> still name the entities of the world it was
+    /// captured from.</summary>
     /// <exception cref="InvalidDataException">The stream holds no image, a format version this build cannot read, or a corrupt one; or
     /// it holds a type <paramref name="registry"/> does not declare, declares at another schema version, or lays out differently.</exception>
     public static CaptureImage Read(Stream stream, Registry registry)

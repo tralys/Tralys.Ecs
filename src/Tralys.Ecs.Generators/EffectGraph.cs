@@ -216,7 +216,7 @@ sealed class EffectGraph
                 node.Root(stated, "declares [Effect(" + Effects.Describe(stated) + ")]");
             return node;
         }
-        if (declared is { } primitive && !Visible(method))
+        if (declared is { } primitive && !Visible(method) && Symbols.InRuntime(method))
             node.Root(primitive, "is marked [Effect(" + Effects.Describe(primitive) + ")]");
         foreach (var body in bodies)
             Walk(body, node, root: true);

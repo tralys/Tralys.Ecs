@@ -234,12 +234,19 @@ public sealed class ObserverRegistry
 
     internal bool AnyDestroy => destroys.Length > 0;
 
+    internal int Watermark => nextId;
+
     // An observer that throws stops none of the others.
-    internal void RunDestroy(ObserverContext context, Entity entity, ref List<Exception>? errors)
+    internal void RunDestroy(
+        ObserverContext context,
+        Entity entity,
+        int watermark,
+        ref List<Exception>? errors
+    )
     {
         foreach (var (id, observer) in destroys)
         {
-            if (removed.Contains(id))
+            if (id >= watermark || removed.Contains(id))
                 continue;
             try
             {
@@ -326,7 +333,8 @@ public sealed class ObserverRegistry
 
     /// <summary>Entities about to be released by finalisation or by <see cref="World.Extract"/>, called while every component is still readable.
     /// During finalisation the release is already decided: every structural write the observer makes, destroys, cancels, reparents and edge
-    /// and row adds and removes included, applies after it, later in the same playback, while a value write applies at once.</summary>
+    /// and row adds and removes included, applies after it, later in the same playback, while a value write applies at once. An observer
+    /// registered while a release is being announced hears none of that release.</summary>
     public ObserverId OnDestroy(IDestroyObserver observer)
     {
         var id = nextId++;

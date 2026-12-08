@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -267,6 +268,69 @@ public sealed class ImageBytesTests
             );
 
         await Assert.That(ShapeWithYAt(8)).IsNotEqualTo(ShapeWithYAt(4));
+    }
+
+    [Test]
+    public async Task An_entity_that_lost_a_requirement_after_its_add_reads_back()
+    {
+        using var source = TestWorlds.Create();
+        var entity = source.Create();
+        source.Set(entity, new Position());
+        source.Set(entity, new Anchored { Length = 1 });
+        source.Remove<Position>(entity);
+
+        using var target = TestWorlds.Create();
+        var restored = target.Restore(RoundTrip(source.Capture([entity]))).Map(entity);
+
+        await Assert
+            .That((target.Has<Anchored>(restored), target.Has<Position>(restored)))
+            .IsEqualTo((true, false));
+    }
+
+    static GZipStream Unseekable(ReadOnlySpan<byte> bytes)
+    {
+        var zipped = new MemoryStream();
+        using (var zip = new GZipStream(zipped, CompressionLevel.Fastest, leaveOpen: true))
+            zip.Write(bytes);
+        zipped.Position = 0;
+        return new GZipStream(zipped, CompressionMode.Decompress);
+    }
+
+    [Test]
+    public async Task Images_in_one_stream_that_cannot_seek_read_back_one_at_a_time()
+    {
+        using var source = TestWorlds.Create();
+        var first = source.Create();
+        source.Set(first, new Position { X = 3 });
+        var second = source.Create();
+        source.Set(second, new Position { X = 4 });
+        using var bytes = new MemoryStream();
+        source.Capture([first]).Write(bytes);
+        source.Capture([second]).Write(bytes);
+        using var stream = Unseekable(bytes.ToArray());
+
+        var firstRead = CaptureImage.Read(stream, TestWorlds.Registry);
+        var secondRead = CaptureImage.Read(stream, TestWorlds.Registry);
+        using var target = TestWorlds.Create();
+        float X(CaptureImage image, Entity entity) =>
+            target.Get<Position>(target.Restore(image).Map(entity)).X;
+
+        await Assert.That((X(firstRead, first), X(secondRead, second))).IsEqualTo((3f, 4f));
+    }
+
+    [Test]
+    public async Task An_image_cut_short_in_a_stream_that_cannot_seek_is_refused()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Position { X = 1 });
+        using var bytes = new MemoryStream();
+        world.Capture([entity]).Write(bytes);
+        using var stream = Unseekable(bytes.ToArray().AsSpan()[..^1]);
+
+        await Assert
+            .That(() => CaptureImage.Read(stream, TestWorlds.Registry))
+            .Throws<InvalidDataException>();
     }
 
     [Test]

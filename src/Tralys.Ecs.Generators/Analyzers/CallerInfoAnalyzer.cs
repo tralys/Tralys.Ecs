@@ -41,7 +41,7 @@ public sealed class CallerInfoAnalyzer : DiagnosticAnalyzer
                 ArgumentKind.DefaultValue when Unforwarded(invocation, kind) is { } own =>
                     $"is left to the compiler while the caller's {(kind == FilePath ? "line" : "file")} is forwarded; forward '{own.Name}' as well",
                 ArgumentKind.DefaultValue
-                    when OwnParameter(context.ContainingSymbol, kind) is { } own =>
+                    when OwnParameter(invocation, context.ContainingSymbol, kind) is { } own =>
                     $"is left to the compiler, so the log names this helper instead of its caller; forward '{own.Name}'",
                 _ => null,
             };
@@ -75,7 +75,27 @@ public sealed class CallerInfoAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
-    static IParameterSymbol? OwnParameter(ISymbol? containing, string kind) =>
+    static IParameterSymbol? OwnParameter(IOperation operation, ISymbol? containing, string kind)
+    {
+        for (var parent = operation.Parent; parent is not null; parent = parent.Parent)
+        {
+            var function = parent switch
+            {
+                ILocalFunctionOperation local => local.Symbol,
+                IAnonymousFunctionOperation lambda => lambda.Symbol,
+                _ => null,
+            };
+            if (function is null)
+                continue;
+            if (Declared(function, kind) is { } own)
+                return own;
+            if (function.IsStatic)
+                return null;
+        }
+        return Declared(containing, kind);
+    }
+
+    static IParameterSymbol? Declared(ISymbol? containing, string kind) =>
         containing is IMethodSymbol helper
             ? helper.Parameters.FirstOrDefault(p => CallerKind(p) == kind)
             : null;

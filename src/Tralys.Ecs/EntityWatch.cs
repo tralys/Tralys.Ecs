@@ -37,13 +37,14 @@ public struct EntityWatch<T>(Entity entity)
             seen = 0;
             return WatchResult.Removed;
         }
+        var stamp = world.changes.VersionOf<T>(entity);
         // A reset rewinds versions, so a stamp from the abandoned timeline says nothing about this one.
         if (world.changes.Epoch != epoch)
         {
             epoch = world.changes.Epoch;
-            seen = 0;
+            seen = stamp;
+            return WatchResult.Changed;
         }
-        var stamp = world.changes.VersionOf<T>(entity);
         if (stamp > seen)
         {
             seen = stamp;

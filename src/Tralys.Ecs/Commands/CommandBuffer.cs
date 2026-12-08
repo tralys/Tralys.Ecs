@@ -92,7 +92,7 @@ internal struct CommandRecord
     public Entity OldTarget;
     public int Type;
     public int Payload;
-    public int SchedulePosition;
+    public long SchedulePosition;
     public int ChunkIndex;
     public int Sequence;
     public int Buffer;
@@ -127,7 +127,7 @@ internal sealed class CommandBuffer
     internal CommandRecord[] records = new CommandRecord[16];
     internal int count;
     int untracked;
-    internal int schedulePosition;
+    internal long schedulePosition;
     internal int chunkIndex;
     int sequence;
     internal int placeholders;

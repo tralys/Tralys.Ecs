@@ -10,7 +10,7 @@ public sealed class WorldSnapshot
         AllocatorState allocator,
         int[] homes,
         ulong version,
-        int runSequence,
+        long runSequence,
         ArchetypeSignature[] signatures,
         ArchetypeState[] archetypes,
         SparseStorage?[] sparse,
@@ -55,7 +55,7 @@ public sealed class WorldSnapshot
 
     internal int[] Homes { get; }
     internal ulong Version { get; }
-    internal int RunSequence { get; }
+    internal long RunSequence { get; }
     internal ArchetypeSignature[] Signatures { get; }
     internal ArchetypeState[] Archetypes { get; }
     internal SparseStorage?[] Sparse { get; }

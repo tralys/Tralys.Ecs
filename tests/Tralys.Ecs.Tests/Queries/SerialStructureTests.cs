@@ -90,6 +90,28 @@ public sealed partial class SerialStructureTests
     }
 
     [Test]
+    public async Task A_body_moving_a_later_entity_under_a_dying_parent_visits_neither_it_nor_its_children()
+    {
+        using var world = TestWorlds.Create();
+        var dying = world.Create();
+        world.Destroy(dying);
+        var first = Spawn(world);
+        var moved = Spawn(world);
+        var child = Spawn(world);
+        world.SetParent(child, moved);
+
+        foreach (var chunk in world.Query(Healthy))
+        foreach (var row in chunk.Rows)
+        {
+            visited.Add(chunk.Entities[row]);
+            if (chunk.Entities[row] == first)
+                world.SetParent(moved, dying);
+        }
+
+        await Assert.That(visited).IsEquivalentTo([first]);
+    }
+
+    [Test]
     public async Task A_later_row_reads_and_writes_the_value_a_body_recorded_for_it()
     {
         using var world = TestWorlds.Create();

@@ -114,6 +114,29 @@ public sealed class EntityBatchTests
         await Assert.That(world.Has<Health>(entity)).IsTrue();
     }
 
+    [Test]
+    public async Task A_destroy_after_a_batch_closed_under_a_waiting_edge_onto_it_waits_behind_the_edge()
+    {
+        using var world = TestWorlds.Create();
+        var escort = world.Create();
+        var charge = world.Create();
+        world.Set(charge, new Position());
+        using (var batch = world.Batch(charge))
+        {
+            batch.Set(new Health { Value = 1 });
+            foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
+            foreach (var _ in chunk.Rows)
+                world.Relate(escort, charge, new Escorts());
+        }
+
+        world.Destroy(charge);
+
+        await Assert.That(() => world.Playback()).Throws<TargetPolicyException>();
+        await Assert
+            .That((world.IsLive(charge), world.HasRelation<Escorts>(escort, charge)))
+            .IsEqualTo((true, true));
+    }
+
     static void AbandonBatch(World world, Entity entity)
     {
         var batch = world.Batch(entity);

@@ -63,3 +63,11 @@ public partial struct Stock
 
     static double ExpiryOf(Stock stock) => stock.Expires;
 }
+
+[Component]
+public partial struct Crate<T>
+    where T : unmanaged
+{
+    public int Count { get; set; }
+    public T Item;
+}

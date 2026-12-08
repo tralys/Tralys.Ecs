@@ -37,6 +37,6 @@ public sealed partial class Schedule<TTick>
         plan = SchedulePlan.Build(declaration, next);
         slots.Clear();
         slots.AddRange(next);
-        Timing.Track(slots);
+        Timing.Track(slots, plan);
     }
 }

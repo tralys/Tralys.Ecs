@@ -245,6 +245,88 @@ public sealed class OwnershipTests
     }
 
     [Test]
+    public async Task A_write_mark_on_a_query_a_collect_predicate_or_an_act_is_refused()
+    {
+        var flagged = await Flagged(
+            "Marks",
+            Components
+                + """
+                public sealed partial class Walks
+                {
+                    [Writes(typeof(Health)), Query] static void Walk(ref Health health) { }
+
+                    [Writes(typeof(Health)), Collect(Act = nameof(Heal))]
+                    static bool Hurt(in Health health) => health.Value > 0;
+
+                    [Writes(typeof(Health))] static void Heal(WorldEntity e) => e.Set(new Health());
+                }
+
+                [Owns<Health>] public static class Healer;
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo(["TECS0056 Walks.Walk", "TECS0056 Walks.Hurt", "TECS0056 Walks.Heal"]);
+    }
+
+    [Test]
+    public async Task A_write_mark_on_a_base_member_a_derived_type_implements_an_interface_with_is_refused()
+    {
+        var flagged = await Flagged(
+            "Marks",
+            Components
+                + """
+                public interface IHurts { void Hurt(WorldEntity e); }
+                public class Base { [Writes(typeof(Health))] public void Hurt(WorldEntity e) => e.Set(new Health()); }
+                public sealed class Derived : Base, IHurts;
+
+                [Owns<Health>] public static class Healer;
+                """,
+            []
+        );
+
+        await Assert.That(flagged).IsEquivalentTo(["TECS0056 Derived"]);
+    }
+
+    [Test]
+    public async Task A_write_class_reaching_a_new_constraint_through_a_nested_argument_a_member_or_a_base_is_refused()
+    {
+        var flagged = await Flagged(
+            "Marks",
+            Components
+                + """
+                [Writes(typeof(Health))]
+                public sealed class Constructed { public void Hurt(WorldEntity e) => e.Set(new Health()); }
+
+                public class Box<T> where T : new() { public static T Made = new T(); }
+                public sealed class Holder<T>;
+
+                public static class Factory
+                {
+                    public static T Make<T>() where T : new() => new T();
+                    public static object Nested() => Make<Holder<Box<Constructed>>>();
+                    public static object Member() => Box<Constructed>.Made;
+                }
+
+                public sealed class Inherits : Box<Constructed>;
+
+                [Owns<Health>] public static class Healer;
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0056 Factory.Nested",
+                "TECS0056 Factory.Member",
+                "TECS0056 Inherits",
+            ]);
+    }
+
+    [Test]
     public async Task A_type_parameter_write_is_checked_where_its_Writes_wrapper_is_closed()
     {
         var flagged = await Flagged(
@@ -327,6 +409,61 @@ public sealed class OwnershipTests
             }
             """,
             []
+        );
+
+        await Assert.That(flagged).IsEquivalentTo(["TECS0054 Outsider.Stamp"]);
+    }
+
+    [Test]
+    public async Task An_open_write_of_a_component_nested_in_a_generic_is_checked_as_open()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            """
+            using Tralys.Ecs;
+            namespace App;
+            public partial class Outer<T> where T : struct
+            {
+                [Component] public partial struct Inner { public int Value; }
+            }
+
+            [Owns<Outer<int>.Inner>] public static class Healer;
+
+            public static class Outsider
+            {
+                public static void Stamp<T>(WorldEntity e) where T : struct => e.Set(new Outer<T>.Inner());
+            }
+            """,
+            []
+        );
+
+        await Assert.That(flagged).IsEquivalentTo(["TECS0054 Outsider.Stamp"]);
+    }
+
+    [Test]
+    public async Task An_open_write_of_a_shared_generic_this_assembly_holds_no_owner_of_is_refused()
+    {
+        var shared = Reference(
+            "Shared",
+            """
+            using Tralys.Ecs;
+            [assembly: ComponentAuthority("Server")]
+            namespace App;
+            [Component] public partial struct Hash<T> where T : struct { public int Value; }
+            """
+        );
+
+        var flagged = await Flagged(
+            "Server",
+            """
+            using Tralys.Ecs;
+            using App;
+            public static class Outsider
+            {
+                public static void Stamp<T>(WorldEntity e) where T : struct => e.Set(new Hash<T>());
+            }
+            """,
+            [shared]
         );
 
         await Assert.That(flagged).IsEquivalentTo(["TECS0054 Outsider.Stamp"]);

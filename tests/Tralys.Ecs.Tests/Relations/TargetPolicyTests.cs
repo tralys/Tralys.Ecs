@@ -22,6 +22,42 @@ public sealed class TargetPolicyTests
     }
 
     [Test]
+    public async Task A_recorded_destroy_spared_out_of_a_dying_parent_spares_the_target_its_throw_edge_holds()
+    {
+        using var world = TestWorlds.Create();
+        var parent = world.Create();
+        var escort = world.Create();
+        var charge = world.Create();
+        var guard = world.Create();
+        world.SetParent(escort, parent);
+        world.Relate(escort, charge, new Escorts());
+        world.Destroy(parent);
+        world.Destroy(charge);
+        var buffer = world.RentBuffer(world.runSequence, 0);
+        buffer.Commands.Destroy(escort);
+        buffer.Commands.ClearParent(escort);
+        buffer.Commands.Relate(guard, escort, new Escorts());
+        world.Submit(buffer);
+
+        AggregateException? failure = null;
+        try
+        {
+            world.Playback(finalizeDestroys: false);
+        }
+        catch (AggregateException error)
+        {
+            failure = error;
+        }
+
+        await Assert
+            .That(failure?.InnerExceptions.Select(e => e.GetType()).Distinct().ToArray())
+            .IsEquivalentTo([typeof(TargetPolicyException)]);
+        await Assert
+            .That((world.StateOf(escort), world.StateOf(charge)))
+            .IsEqualTo((LifecycleState.Alive, LifecycleState.Alive));
+    }
+
+    [Test]
     public async Task Destroying_an_ancestor_of_a_throw_target_throws()
     {
         using var world = TestWorlds.Create();

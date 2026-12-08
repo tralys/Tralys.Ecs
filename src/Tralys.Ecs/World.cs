@@ -149,12 +149,12 @@ public sealed partial class World : IDisposable, IMoveCount
         return query;
     }
 
-    /// <summary>Drops every archetype's rows and chunk storage; do not use the world afterwards. Throws while a query iterates or
-    /// observers run.</summary>
+    /// <summary>Drops every archetype's rows and chunk storage; do not use the world afterwards. Throws while a query iterates, observers
+    /// run or a partitioned query runs, and, with <see cref="WorldOptions.CheckThread"/>, on a thread other than the owner.</summary>
     [Effect(Effects.MovesEntities | Effects.Mutates | Effects.Settled)]
     public void Dispose()
     {
-        CheckSerial();
+        CheckWritable();
         CheckSettled(nameof(Dispose), Settle.Iteration);
         structuralCount++;
         foreach (var archetype in archetypes)
