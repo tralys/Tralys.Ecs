@@ -22,7 +22,7 @@
     <Company>Tralys</Company>
     <Product>Tralys.Ecs</Product>
     <Copyright>Copyright (c) Tralys.Ecs contributors</Copyright>
-    <VersionPrefix>0.6.1</VersionPrefix>
+    <VersionPrefix>0.6.2</VersionPrefix>
     <IsPackable>false</IsPackable>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/tralys/Tralys.Ecs</PackageProjectUrl>
