@@ -1082,6 +1082,57 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task On_the_runtime_code_consumers_write_reached_past_its_declared_effect_is_an_error()
+    {
+        var flagged = await RuntimeClosure(
+            """
+            public interface IStep
+            {
+                [Effect(Effects.None)]
+                void Quiet(World world);
+
+                void Loud(World world);
+            }
+
+            internal sealed class Noisy : IStep
+            {
+                public void Quiet(World world) => world.moves++;
+
+                public void Loud(World world) { }
+            }
+
+            public class Hooks
+            {
+                public virtual void OnTick() { }
+            }
+
+            public sealed unsafe class World
+            {
+                [Effect(Effects.MovesEntities)]
+                internal int moves;
+
+                [Effect(Effects.None)]
+                internal static delegate*<World, void> hook = &Bump;
+
+                static void Bump(World world) => world.moves++;
+
+                [Effect(Effects.None)]
+                public void Tick(Hooks hooks) => hooks.OnTick();
+            }
+            """
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                ("TECS0048", "IStep.Loud(World)"),
+                ("TECS0048", "Noisy.Quiet(World)"),
+                ("TECS0048", "World.hook"),
+                ("TECS0048", "Hooks.OnTick"),
+            ]);
+    }
+
+    [Test]
     public async Task A_helper_that_declares_caller_info_and_forwards_none_is_flagged()
     {
         var ids = await Analyze(
@@ -1264,7 +1315,7 @@ public sealed class AnalyzerAccuracyTests
                     )
                     .Select(path => MetadataReference.CreateFromFile(path)),
             ],
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true)
         );
 
     static async Task<ImmutableArray<string>> Analyze(DiagnosticAnalyzer analyzer, string source) =>

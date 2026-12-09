@@ -58,7 +58,23 @@ jobs:
 
       - run: dotnet restore Tralys.Ecs.slnx
 
+      # Cleared so a file the generator no longer emits shows up as deleted below.
+      - name: Clear checked-in generator output
+        if: matrix.rid == 'linux-x64'
+        run: rm -rf tests/Tralys.Ecs.Aot.Smoke/Generated
+
       - run: dotnet build Tralys.Ecs.slnx -c Release --no-restore "$VERSION_ARGS"
+
+      - name: Checked-in generator output is current
+        if: matrix.rid == 'linux-x64'
+        run: |
+          generated=tests/Tralys.Ecs.Aot.Smoke/Generated
+          if [ -n "$(git status --porcelain -- "$generated")" ]; then
+            git status --short --untracked-files=all -- "$generated"
+            git diff -- "$generated"
+            echo "::error::$generated differs from what the generator emits: build and commit it"
+            exit 1
+          fi
 
       - name: Test
         run: |
