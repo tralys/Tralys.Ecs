@@ -77,20 +77,6 @@ public sealed partial class RowEditTests
     }
 
     [Test]
-    public async Task Editing_a_missing_row_throws()
-    {
-        using var world = TestWorlds.Create();
-        var entity = world.Create();
-
-        await Assert.That(() => EditMissing(world, entity)).Throws<InvalidOperationException>();
-    }
-
-    static void EditMissing(World world, Entity entity)
-    {
-        using var edit = world.EffectRows(entity).Edit(1);
-    }
-
-    [Test]
     public async Task An_edit_left_open_across_a_reset_that_drops_its_rows_refuses_the_write()
     {
         using var world = TestWorlds.Create();

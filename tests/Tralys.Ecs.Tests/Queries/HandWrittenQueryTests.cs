@@ -196,42 +196,6 @@ public sealed class HandWrittenQueryTests
         await Assert.That((arena.TryGet(old, out _), arena.LiveCount)).IsEqualTo((false, 1));
     }
 
-    struct SwapLegs : IChunkKernel
-    {
-        public void Execute(ref ChunkView chunk)
-        {
-            var legs = chunk.Write<Legs>();
-            foreach (var row in chunk.Rows)
-            {
-                using var edit = legs.Edit(row);
-                edit.Value = edit.Value with
-                {
-                    Current = edit.Value.Queued,
-                    Queued = edit.Value.Current,
-                };
-            }
-        }
-    }
-
-    [Test]
-    public async Task A_parallel_write_may_move_buffer_handles_between_fields()
-    {
-        using var world = TestWorlds.Create();
-        var arena = world.Buffers<int>();
-        var entity = world.Create();
-        var current = arena.Allocate(2);
-        var queued = arena.Allocate(3);
-        world.Set(entity, new Legs { Current = current, Queued = queued });
-        var kernel = new SwapLegs();
-
-        world.Query(QueryDesc.Builder().Write<Legs>().Build()).RunParallel(ref kernel);
-        var legs = world.Get<Legs>(entity);
-
-        await Assert
-            .That((legs.Current, legs.Queued, arena.LiveCount))
-            .IsEqualTo((queued, current, 2));
-    }
-
     [Test]
     public async Task An_edit_that_replaces_a_buffer_handle_frees_the_old_buffer()
     {

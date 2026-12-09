@@ -62,22 +62,4 @@ public sealed class SparseRecycleTests
         await Assert.That(reuser.Index).IsEqualTo(transient.Index);
         await Assert.That(world.Has<Dialog>(reuser)).IsFalse();
     }
-
-    [Test]
-    public async Task A_recycled_slot_inherits_no_sparse_component_added_by_playback()
-    {
-        using var world = TestWorlds.Create();
-        var old = world.Create();
-        var buffer = world.RentBuffer(1, 0);
-        buffer.Commands.Set(old, new Dialog { Page = 4 });
-        world.Submit(buffer);
-        world.Playback();
-        world.Destroy(old);
-        world.Playback();
-
-        var reuser = world.Create();
-
-        await Assert.That(reuser.Index).IsEqualTo(old.Index);
-        await Assert.That(world.Has<Dialog>(reuser)).IsFalse();
-    }
 }

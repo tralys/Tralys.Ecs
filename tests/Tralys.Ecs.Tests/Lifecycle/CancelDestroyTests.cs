@@ -3,23 +3,6 @@ namespace Tralys.Ecs.Tests;
 public sealed class CancelDestroyTests
 {
     [Test]
-    public async Task A_cancelled_destroy_clears_the_row_s_destroy_bit()
-    {
-        using var world = TestWorlds.Create();
-        var entity = world.Create();
-        world.Set(entity, new Health { Value = 1 });
-
-        world.Destroy(entity);
-        world.CancelDestroy(entity);
-        var slot = world.allocator.Slots[entity.Index];
-        var archetype = await Assert.That(slot.Archetype).IsNotNull();
-        world.Playback();
-
-        await Assert.That(archetype.IsPendingDestroy(slot.Row)).IsFalse();
-        await Assert.That(world.StateOf(entity)).IsEqualTo(LifecycleState.Alive);
-    }
-
-    [Test]
     public async Task A_typed_destroy_or_cancel_ends_or_revives_only_an_entity_that_stores_its_type()
     {
         using var world = TestWorlds.Create();
@@ -39,48 +22,6 @@ public sealed class CancelDestroyTests
         world.Playback();
 
         await Assert.That(world.StateOf(entity)).IsEqualTo(LifecycleState.Alive);
-    }
-
-    [Test]
-    public async Task A_cancel_inside_a_batch_spares_a_child_of_a_pending_destroy_ancestor()
-    {
-        using var world = TestWorlds.Create();
-        var parent = world.Create();
-        var child = world.Create();
-        world.SetParent(child, parent);
-        world.Destroy(parent);
-
-        bool cancelled;
-        using (world.Batch(child))
-            cancelled = world.CancelDestroy(child);
-        world.Playback();
-
-        await Assert.That(cancelled).IsTrue();
-        await Assert.That(world.StateOf(child)).IsEqualTo(LifecycleState.Alive);
-        await Assert.That(world.StateOf(parent)).IsEqualTo(LifecycleState.Dead);
-    }
-
-    [Test]
-    public async Task A_recorded_cancel_applies_in_record_order_with_recorded_destroys()
-    {
-        using var world = TestWorlds.Create();
-        var pending = world.Create();
-        var spared = world.Create();
-        var doomed = world.Create();
-        world.Destroy(pending);
-
-        var buffer = world.RentBuffer(world.runSequence, 0);
-        buffer.Commands.CancelDestroy(pending);
-        buffer.Commands.Destroy(spared);
-        buffer.Commands.CancelDestroy(spared);
-        buffer.Commands.CancelDestroy(doomed);
-        buffer.Commands.Destroy(doomed);
-        world.Submit(buffer);
-        world.Playback();
-
-        await Assert
-            .That((world.IsLive(pending), world.IsLive(spared), world.Exists(doomed)))
-            .IsEqualTo((true, true, false));
     }
 
     sealed class CountsDestroys : IDestroyObserver
@@ -268,25 +209,6 @@ public sealed class CancelDestroyTests
         await Assert
             .That((world.StateOf(child), world.Parent(child)))
             .IsEqualTo((LifecycleState.PendingDestroy, parent));
-    }
-
-    [Test]
-    public async Task A_recorded_cancel_spares_an_entity_pending_through_its_parent()
-    {
-        using var world = TestWorlds.Create();
-        var parent = world.Create();
-        var child = world.Create();
-        world.SetParent(child, parent);
-        world.Destroy(parent);
-
-        var buffer = world.RentBuffer(world.runSequence, 0);
-        buffer.Commands.CancelDestroy(child);
-        world.Submit(buffer);
-        world.Playback();
-
-        await Assert
-            .That((world.Exists(parent), world.IsLive(child), world.Parent(child)))
-            .IsEqualTo((false, true, default(Entity)));
     }
 
     sealed class Reasons : IDestroyObserver

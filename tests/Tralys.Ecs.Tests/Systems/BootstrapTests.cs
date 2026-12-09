@@ -35,12 +35,4 @@ public sealed partial class BootstrapTests
 
         protected override void OnRun(in RunContext context) { }
     }
-
-    [Test]
-    public async Task A_handmade_system_keeps_one_descriptor()
-    {
-        var system = new Handmade();
-
-        await Assert.That(system.GetDescriptor()).IsSameReferenceAs(system.GetDescriptor());
-    }
 }

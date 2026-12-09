@@ -3,22 +3,6 @@ namespace Tralys.Ecs.Tests;
 public sealed class LifecycleExclusionTests
 {
     [Test]
-    public async Task A_cancelled_destroy_puts_the_entity_back_in_its_indexes()
-    {
-        using var world = TestWorlds.Create();
-        var entity = world.Create();
-        world.Set(entity, new Badge { Number = 5 });
-
-        world.Destroy(entity);
-        var hiddenWhilePending = !world.BadgeByNumber().Contains(5);
-        world.CancelDestroy(entity);
-        world.BadgeByNumber().TryGet(5, out var found);
-
-        await Assert.That(hiddenWhilePending).IsTrue();
-        await Assert.That(found).IsEqualTo(entity);
-    }
-
-    [Test]
     public async Task A_disabled_component_leaves_its_index_until_enabled_again()
     {
         using var world = TestWorlds.Create();

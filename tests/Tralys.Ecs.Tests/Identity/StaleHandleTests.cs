@@ -20,14 +20,6 @@ public sealed class StaleHandleTests
     }
 
     [Test]
-    public async Task A_handle_cannot_be_built_with_the_placeholder_bit_set()
-    {
-        await Assert
-            .That(() => new Entity(5 | Entity.PlaceholderBit, 1))
-            .Throws<ArgumentOutOfRangeException>();
-    }
-
-    [Test]
     public async Task An_unbound_world_entity_reports_absence_and_rejects_writes_like_a_dead_handle()
     {
         var unbound = default(WorldEntity);

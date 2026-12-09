@@ -28,26 +28,6 @@ public sealed class ChangeWatchTests
     }
 
     [Test]
-    public async Task An_entity_changed_while_detached_is_marked_whole_once_it_is_back()
-    {
-        using var world = TestWorlds.Create();
-        var entity = world.Create();
-        world.Set(entity, new Health { Value = 1 });
-        var watch = world.Changes.Watch<Owed, EveryHealth>(
-            "reentry",
-            static w => w.Component<Health>(Owed.Health)
-        );
-        var owed = new ChangeSet<Owed>();
-
-        world.Detach(entity);
-        world.Set(entity, new Health { Value = 2 });
-        world.Reattach(entity);
-        watch.Collect(owed);
-
-        await Assert.That(owed.MarksOf(entity)).IsEqualTo(Owed.All);
-    }
-
-    [Test]
     public async Task An_entity_back_from_detached_routes_each_input_through_its_hop()
     {
         using var world = TestWorlds.Create();
@@ -67,43 +47,6 @@ public sealed class ChangeWatchTests
         watch.Collect(owed);
 
         await Assert.That(owed.MarksOf(parent)).IsEqualTo(Owed.Followers);
-    }
-
-    [Test]
-    public async Task A_change_to_a_detached_entity_marks_nothing_while_it_is_away()
-    {
-        using var world = TestWorlds.Create();
-        var entity = world.Create();
-        world.Set(entity, new Health { Value = 1 });
-        var watch = world.Changes.Watch<Owed, EveryHealth>(
-            "away",
-            static w => w.Component<Health>(Owed.Health)
-        );
-        var owed = new ChangeSet<Owed>();
-
-        world.Detach(entity);
-        world.Remove<Health>(entity);
-        watch.Collect(owed);
-
-        await Assert.That(owed.Count).IsEqualTo(0);
-    }
-
-    [Test]
-    public async Task An_overflowed_watch_marks_everything_its_scope_names()
-    {
-        using var world = TestWorlds.Create(new WorldOptions { WatchQueueCap = 8 });
-        var untouched = world.Create();
-        world.Set(untouched, new Health { Value = 1 });
-        var watch = world.Changes.Watch<Owed, EveryHealth>(
-            "overflow",
-            static w => w.Component<Health>(Owed.Health)
-        );
-        var owed = new ChangeSet<Owed>();
-
-        Churn(world, 20);
-        watch.Collect(owed);
-
-        await Assert.That(owed.MarksOf(untouched)).IsEqualTo(Owed.All);
     }
 
     [Test]

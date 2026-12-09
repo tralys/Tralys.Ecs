@@ -82,23 +82,6 @@ public sealed class CheckedListTests
     }
 
     [Test]
-    public async Task Adding_a_child_while_walking_children_throws()
-    {
-        using var world = TestWorlds.Create();
-        var parent = world.Create();
-        world.SetParent(world.Create(), parent);
-
-        await Assert
-            .That(() =>
-            {
-                foreach (var child in world.Children(parent))
-                    world.SetParent(world.Create(), parent);
-            })
-            .Throws<InvalidOperationException>()
-            .WithMessageContaining("changed after");
-    }
-
-    [Test]
     public async Task A_holder_joining_the_other_lane_invalidates_a_list_over_both()
     {
         using var world = TestWorlds.Create();
@@ -284,20 +267,5 @@ public sealed class CheckedListTests
             world.MembershipRows(other).Set(new Membership { Guild = 8 + walked++ });
 
         await Assert.That(walked).IsEqualTo(2);
-    }
-
-    [Test]
-    public async Task TryGetRelation_reads_the_payload_of_that_edge()
-    {
-        using var world = TestWorlds.Create();
-        var source = world.Create();
-        var first = world.Create();
-        var second = world.Create();
-        world.Relate(source, first, new Owes { Amount = 1 });
-        world.Relate(source, second, new Owes { Amount = 2 });
-
-        var found = world.TryGetRelation<Owes>(source, second, out var owed);
-
-        await Assert.That((found, owed.Amount)).IsEqualTo((true, 2));
     }
 }

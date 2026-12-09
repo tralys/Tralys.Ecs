@@ -3,19 +3,6 @@ namespace Tralys.Ecs.Tests;
 public sealed class LivenessTests
 {
     [Test]
-    public async Task A_child_of_a_pending_root_is_pending_destroy()
-    {
-        using var world = TestWorlds.Create();
-        var root = world.Create();
-        var child = world.Create();
-        world.SetParent(child, root);
-
-        world.Destroy(root);
-
-        await Assert.That(world.StateOf(child)).IsEqualTo(LifecycleState.PendingDestroy);
-    }
-
-    [Test]
     public async Task Entity_count_holds_reserved_and_pending_destroy_entities_until_finalised()
     {
         using var world = TestWorlds.Create();

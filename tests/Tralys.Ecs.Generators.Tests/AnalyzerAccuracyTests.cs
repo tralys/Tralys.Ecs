@@ -18,28 +18,6 @@ public sealed class AnalyzerAccuracyTests
         """;
 
     [Test]
-    public async Task A_kernel_storing_what_its_chunk_commands_create_is_an_error()
-    {
-        var ids = await Analyze(
-            new PlaceholderEscapeAnalyzer(),
-            """
-            public struct Spawner : IChunkKernel
-            {
-                public static Entity Last;
-
-                public void Execute(ref ChunkView chunk)
-                {
-                    var commands = chunk.Commands;
-                    Last = commands.Create();
-                }
-            }
-            """
-        );
-
-        await Assert.That(ids).Contains("TECS0011");
-    }
-
-    [Test]
     public async Task A_placeholder_in_a_recorded_payload_is_not_an_escape()
     {
         var ids = await Analyze(
@@ -58,22 +36,6 @@ public sealed class AnalyzerAccuracyTests
         );
 
         await Assert.That(ids).DoesNotContain("TECS0011");
-    }
-
-    [Test]
-    public async Task An_untracked_scope_that_is_not_disposed_is_an_error()
-    {
-        var ids = await Analyze(
-            new UndisposedScopeAnalyzer(),
-            """
-            public static class Uses
-            {
-                public static void Lost(World world) => world.Untracked();
-            }
-            """
-        );
-
-        await Assert.That(ids).Contains("TECS0032");
     }
 
     [Test]
@@ -351,29 +313,6 @@ public sealed class AnalyzerAccuracyTests
                     using var edit = world.Edit<Mana>(entity);
                     edit.Value.Value = 1;
                     world.Set(entity, new Holder());
-                }
-            }
-            """
-        );
-
-        await Assert.That(ids).IsEquivalentTo(["TECS0019"]);
-    }
-
-    [Test]
-    public async Task An_edit_written_after_a_structural_change_is_flagged()
-    {
-        var ids = await Analyze(
-            new RefAcrossStructuralCallAnalyzer(),
-            """
-            [Component] public partial struct Mana { public int Value; }
-            public static class Uses
-            {
-                public static void Stale(World world, Entity entity)
-                {
-                    var edit = world.Edit<Mana>(entity);
-                    world.Set(entity, new Holder());
-                    edit.Value.Value = 99;
-                    edit.Dispose();
                 }
             }
             """

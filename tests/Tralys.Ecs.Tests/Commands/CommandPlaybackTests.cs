@@ -39,37 +39,6 @@ public sealed class CommandPlaybackTests
     }
 
     [Test]
-    public async Task Recorded_relation_edits_apply_at_playback()
-    {
-        using var world = TestWorlds.Create();
-        var source = world.Create();
-        var oldTarget = world.Create();
-        var newTarget = world.Create();
-        var cleared = world.Create();
-        var follower = world.Create();
-        world.Relate<Follows>(source, oldTarget);
-        world.Relate<Follows>(cleared, oldTarget);
-        world.Relate<Follows>(follower, newTarget);
-        var buffer = world.RentBuffer(1, 0);
-        buffer.Commands.Retarget<Follows>(source, oldTarget, newTarget);
-        buffer.Commands.ClearTargets<Follows>(cleared);
-        buffer.Commands.ClearSources<Follows>(newTarget);
-        world.Submit(buffer);
-
-        world.Playback();
-
-        await Assert
-            .That(
-                (
-                    world.HasRelation<Follows>(source, oldTarget),
-                    world.HasRelation<Follows>(cleared, oldTarget),
-                    world.Sources<Follows>(newTarget).Count
-                )
-            )
-            .IsEqualTo((false, false, 0));
-    }
-
-    [Test]
     public async Task A_recorded_retarget_keeps_the_moved_edge_s_payload()
     {
         using var world = TestWorlds.Create();

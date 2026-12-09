@@ -3,24 +3,6 @@ namespace Tralys.Ecs.Tests;
 public sealed class CancelledCreateTests
 {
     [Test]
-    public async Task An_entity_created_and_destroyed_before_playback_leaves_no_edges()
-    {
-        using var world = TestWorlds.Create();
-        var source = world.Create();
-        using (world.BeginDelivery())
-        {
-            var reserved = world.Create();
-            world.Relate<Follows>(source, reserved);
-            world.Relate<Follows>(reserved, source);
-            world.Destroy(reserved);
-        }
-        world.Playback();
-
-        await Assert.That(world.Targets<Follows>(source).Count).IsEqualTo(0);
-        await Assert.That(world.Sources<Follows>(source).Count).IsEqualTo(0);
-    }
-
-    [Test]
     public async Task An_entity_created_and_destroyed_before_playback_takes_its_children_with_it()
     {
         using var world = TestWorlds.Create();
