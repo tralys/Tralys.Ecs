@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 
 namespace Tralys.Ecs.Tests;
@@ -522,8 +523,7 @@ public sealed partial class DifferentialModelTests
                 RowCases[0].Set(writer, a, step.Value & 1, step.Value);
                 return null;
             case Op.RemoveRow:
-                RowCases[0].Remove(writer, a, step.Value & 1);
-                return null;
+                return RowCases[0].Remove(writer, a, step.Value & 1);
             case Op.SetOtherRow:
             {
                 var rows = RowCases[TallyRows + step.Relation % (RowCases.Length - TallyRows)];
@@ -578,7 +578,7 @@ public sealed partial class DifferentialModelTests
                 writer.EditRowKey(a, step.Value & 1);
                 return null;
         }
-        return null;
+        throw new UnreachableException($"{step.Op} has no case.");
     }
 
     static bool? Run(IWriter writer, in Step step, List<Entity> handles)
@@ -965,7 +965,7 @@ public sealed partial class DifferentialModelTests
         var alive = handles.Where(e => world.StateOf(e) == LifecycleState.Alive).ToArray();
         var visible = handles.Select(e => alive.Contains(e) && !world.IsDetached(e) ? e : default);
         return new Outcome(
-            Fingerprint(world, handles, ids, ordered: true),
+            Fingerprint(world, handles, ids),
             Stamps(world, watch.Cursor, ids),
             watch.Owed(world, [.. visible]),
             writer?.Results is { } results ? new string([.. results]) : null,
@@ -1045,19 +1045,12 @@ public sealed partial class DifferentialModelTests
         return string.Join(" ", stamps);
     }
 
-    static string Fingerprint(
-        World world,
-        List<Entity> handles,
-        Dictionary<Entity, int> ids,
-        bool ordered
-    )
+    static string Fingerprint(World world, List<Entity> handles, Dictionary<Entity, int> ids)
     {
         string Id(Entity entity) =>
             entity.IsDefault ? "-"
             : ids.TryGetValue(entity, out var id) ? id.ToString()
             : "?";
-        IEnumerable<string> Ordered(IEnumerable<string> items) =>
-            ordered ? items : items.Order(StringComparer.Ordinal);
         var text = new StringBuilder();
         for (var i = 0; i < handles.Count; i++)
         {
@@ -1089,19 +1082,17 @@ public sealed partial class DifferentialModelTests
                 var children = new List<string>();
                 foreach (var child in world.Children(entity))
                     children.Add(" child " + Id(child));
-                text.AppendJoin("", Ordered(children));
+                text.AppendJoin("", children);
                 for (var relation = 0; relation < RelationCases.Length; relation++)
                     text.AppendJoin(
                         "",
-                        Ordered(
-                            TargetsOf(world, relation, entity)
-                                .Select(t =>
-                                    $" r{relation}>{Id(t)}{RelationCases[relation].Payload(world, entity, t)}"
-                                )
-                        )
+                        TargetsOf(world, relation, entity)
+                            .Select(t =>
+                                $" r{relation}>{Id(t)}{RelationCases[relation].Payload(world, entity, t)}"
+                            )
                     );
                 foreach (var rows in RowCases)
-                    text.AppendJoin("", Ordered(rows.Rows(world, entity)));
+                    text.AppendJoin("", rows.Rows(world, entity));
             }
             text.AppendLine();
         }
@@ -1296,14 +1287,14 @@ public sealed partial class DifferentialModelTests
     static void Rebadge(ref Badge badge, in Scratchpad pad, [Arg] Thrower thrower)
     {
         thrower.Run();
-        badge.Number = badge.Number % 3 + 1;
+        badge.Number += 10;
         throw new Injected();
     }
 
     [Query(Parallel = true)]
-    static void Renumber(Entity entity, ref Badge badge, [Arg] Entity boom)
+    static void Renumber(Entity entity, ref Badge badge, in Scratchpad pad, [Arg] Entity boom)
     {
-        badge.Number = badge.Number % 3 + 1;
+        badge.Number = badge.Number % 3 + 10;
         if (entity == boom)
             throw new Injected();
     }
@@ -1313,7 +1304,7 @@ public sealed partial class DifferentialModelTests
         using var world = TestWorlds.Logged();
         var (handles, trigger) = Setup(world, seed);
         world.Set(trigger, new Scratchpad());
-        world.Set(trigger, new Badge { Number = 1 });
+        world.Set(trigger, new Badge { Number = 10 });
         var watch = new Watch(world, handles, new LogTail(world));
         bool[] start = [.. handles.Select(world.IsDetached)];
         var policed = new Flag();
@@ -1342,7 +1333,15 @@ public sealed partial class DifferentialModelTests
     {
         using var world = TestWorlds.Logged();
         var (handles, trigger) = Setup(world, seed);
-        world.Set(trigger, new Badge { Number = 1 });
+        world.Set(trigger, new Scratchpad());
+        world.Set(trigger, new Badge { Number = 10 });
+        var apart = world.Create();
+        world.Set(apart, new Scratchpad());
+        world.Set(apart, new Badge { Number = 11 });
+        world.Set(apart, new Position { X = 1 });
+        var beside = world.Create();
+        world.Set(beside, new Scratchpad());
+        world.Set(beside, new Badge { Number = 12 });
         var watch = new Watch(world, handles, new LogTail(world));
         bool[] start = [.. handles.Select(world.IsDetached)];
         var writer = new WorldWriter(world);
@@ -1359,10 +1358,7 @@ public sealed partial class DifferentialModelTests
             thrown = error;
         }
         var outcome = Finish(world, handles, watch, start, writer, () => policed);
-        return outcome with
-        {
-            Lost = world.Has<Badge>(trigger) && world.IsLive(trigger) && !Carries(thrown),
-        };
+        return outcome with { Lost = !Carries(thrown) };
     }
 
     static Outcome Observed(int seed, Step[] steps, int count, bool throws)
@@ -1550,13 +1546,15 @@ public sealed partial class DifferentialModelTests
         return false;
     }
 
-    static readonly HashSet<Tolerance> excused = [];
-
-    static void Excused(Tolerance tolerance)
-    {
-        lock (excused)
-            excused.Add(tolerance);
-    }
+    static Tolerance? Excuse(string path, Step[] steps, Outcome expected, Outcome actual) =>
+        path switch
+        {
+            "Commands" when JudgedAsBatch(steps, expected, actual) => Tolerance.JudgedAsBatch,
+            "Commands" when ReadsAhead(steps) => Tolerance.ReadsAhead,
+            "Walk after parallel commands" when ClaimsThenReleases(steps) =>
+                Tolerance.CreatedAndDestroyed,
+            _ => null,
+        };
 
     // Only the answers both paths gave: a write that waits is checked when it applies, so where one threw the other may not have.
     static int? Answers(string? actual, string? expected)
@@ -1606,16 +1604,28 @@ public sealed partial class DifferentialModelTests
             };
     }
 
+    static readonly string[] Claimed =
+    [
+        TestWorlds.Registry.Get<Clock>().Name,
+        TestWorlds.Registry.Get<Anchored>().Name,
+    ];
+
     static bool JudgedAsBatch(Step[] steps, Outcome expected, Outcome recorded) =>
         steps.Any(Claims)
         && (
-            recorded.First is CommandRejectedException
-            || (
-                recorded.First is AggregateException aggregate
-                && aggregate.InnerExceptions.Any(e => e is CommandRejectedException)
-            )
+            RejectsClaim(recorded.First)
             || steps.Where((step, i) => Claims(step) && expected.Results?[i] == '!').Any()
         );
+
+    static bool RejectsClaim(Exception? error) =>
+        error switch
+        {
+            CommandRejectedException rejected => rejected.Rejections.Any(r =>
+                Claimed.Any(name => r.StartsWith(name + " ", StringComparison.Ordinal))
+            ),
+            AggregateException aggregate => aggregate.InnerExceptions.Any(RejectsClaim),
+            _ => false,
+        };
 
     static string? Consistent(string path, bool netted, Outcome expected, Outcome actual)
     {
@@ -1668,7 +1678,9 @@ public sealed partial class DifferentialModelTests
     public async Task Every_write_path_ends_where_the_immediate_writes_do()
     {
         var kinds = new HashSet<CommandKind>();
-        var drawn = new HashSet<Op>();
+        var effective = new HashSet<Op>();
+        var excused = new HashSet<Tolerance>();
+        var compared = new Dictionary<string, int>();
         var mismatches = new List<string>();
         for (var run = -Pinned.Length; run < Sequences && mismatches.Count < 3; run++)
         {
@@ -1683,7 +1695,6 @@ public sealed partial class DifferentialModelTests
                     out var real,
                     run < 0 ? Pinned[run + Pinned.Length].Steps : null
                 );
-                drawn.UnionWith(steps.Select(step => step.Op));
                 if (expected.Replay is { } replay)
                     mismatches.Add($"run {run}: a second immediate playback threw {replay}");
                 if (expected.Leftover)
@@ -1694,11 +1705,11 @@ public sealed partial class DifferentialModelTests
                 var netted = !steps.Any(Reparents);
                 var nettedCut = !steps.Take(cut).Any(Reparents);
                 var replayed = Replayed(seed, steps, cut, settled: false);
-                // An observer's destroys, cancels, reparents and edges apply at once beside its recorded writes: no order across entities.
+                var full = true;
+                // An observer's destroys, cancels, reparents and edges apply at once beside its recorded writes, so its partition moves are not netted.
                 foreach (
-                    var (path, equal, strict, nets, reference, outcome) in new (
+                    var (path, strict, nets, reference, outcome) in new (
                         string,
-                        bool,
                         bool,
                         bool,
                         Func<Outcome>,
@@ -1708,24 +1719,21 @@ public sealed partial class DifferentialModelTests
                         (
                             "Commands",
                             true,
-                            true,
                             netted,
                             () => expected,
                             () => Recorded(seed, steps, real, kinds)
                         ),
-                        ("Batch", true, false, false, () => expected, () => Batched(seed, steps)),
-                        ("Walk", true, true, netted, () => expected, () => Walked(seed, steps)),
+                        ("Batch", true, false, () => expected, () => Batched(seed, steps)),
+                        ("Walk", true, netted, () => expected, () => Walked(seed, steps)),
                         (
                             "Observer",
-                            false,
-                            false,
+                            true,
                             false,
                             () => expected,
                             () => Observed(seed, steps, steps.Length, throws: false)
                         ),
                         (
                             "Finalisation",
-                            true,
                             true,
                             netted,
                             () => Replayed(seed, steps, steps.Length, settled: true),
@@ -1734,7 +1742,6 @@ public sealed partial class DifferentialModelTests
                         (
                             "Walk after parallel commands",
                             true,
-                            true,
                             netted,
                             () => AfterParallel(seed, steps, walk: false),
                             () => AfterParallel(seed, steps, walk: true)
@@ -1742,15 +1749,13 @@ public sealed partial class DifferentialModelTests
                         (
                             "Walk that throws",
                             true,
-                            true,
                             nettedCut,
                             () => replayed,
                             () => WalkedThrowing(seed, steps, cut)
                         ),
                         (
                             "Observer that throws",
-                            false,
-                            false,
+                            true,
                             false,
                             () => replayed,
                             () => Observed(seed, steps, cut, throws: true)
@@ -1758,59 +1763,52 @@ public sealed partial class DifferentialModelTests
                         (
                             "Finalisation that throws",
                             true,
-                            true,
                             nettedCut,
                             () => Replayed(seed, steps, cut, settled: true),
                             () => Finalised(seed, steps, cut, throws: true)
                         ),
                         (
                             "Query that throws after a ref write",
-                            false,
-                            false,
-                            false,
+                            true,
+                            nettedCut,
                             () => replayed,
                             () => QueryThrowing(seed, steps, cut)
                         ),
                         (
                             "Parallel query that throws after ref writes",
-                            false,
-                            false,
-                            false,
+                            true,
+                            nettedCut,
                             () => replayed,
                             () => ParallelThrowing(seed, steps, cut)
                         ),
                     }
                 )
                 {
+                    compared.TryAdd(path, 0);
                     var (before, after) = (reference(), outcome());
-                    var comparable = equal;
-                    if (equal && path == "Commands" && JudgedAsBatch(steps, before, after))
+                    var mismatch = Compare(path, true, strict, nets, before, after);
+                    var judged = !before.Policed && !after.Policed;
+                    if (mismatch is not null && Excuse(path, steps, before, after) is { } tolerance)
                     {
-                        Excused(Tolerance.JudgedAsBatch);
-                        comparable = false;
+                        excused.Add(tolerance);
+                        mismatch = Compare(path, false, strict, nets, before, after);
+                        judged = false;
                     }
-                    else if (equal && path == "Commands" && ReadsAhead(steps))
-                    {
-                        Excused(Tolerance.ReadsAhead);
-                        comparable = false;
-                    }
-                    else if (
-                        equal
-                        && path == "Walk after parallel commands"
-                        && ClaimsThenReleases(steps)
-                    )
-                    {
-                        Excused(Tolerance.CreatedAndDestroyed);
-                        comparable = false;
-                    }
-                    if (Compare(path, comparable, strict, nets, before, after) is { } mismatch)
+                    if (mismatch is not null)
                     {
                         mismatches.Add(
                             $"run {run}, steps {string.Join(" ", steps.Select(s => $"{s.Op}({s.A},{s.B},{s.C},r{s.Relation},{s.Value}{(s.Untracked ? ",u" : "")})"))}: {mismatch}"
                         );
                         break;
                     }
+                    if (judged)
+                        compared[path]++;
+                    full &= judged;
                 }
+                if (full)
+                    effective.UnionWith(
+                        steps.Where((_, i) => expected.Results?[i] != '!').Select(s => s.Op)
+                    );
             }
             catch (Exception error)
             {
@@ -1822,7 +1820,10 @@ public sealed partial class DifferentialModelTests
 
         await Assert.That(mismatches).IsEmpty();
         await Assert.That(kinds).IsEquivalentTo(Enum.GetValues<CommandKind>());
-        await Assert.That(drawn).IsEquivalentTo(Enum.GetValues<Op>());
+        await Assert.That(effective).IsEquivalentTo(Enum.GetValues<Op>().Except([Op.EditRowKey]));
         await Assert.That(excused).IsEquivalentTo(Enum.GetValues<Tolerance>());
+        await Assert
+            .That(compared.Where(path => path.Value * 3 < Sequences * 2).Select(path => path.Key))
+            .IsEmpty();
     }
 }
