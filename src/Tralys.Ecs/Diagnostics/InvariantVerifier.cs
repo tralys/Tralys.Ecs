@@ -1,7 +1,7 @@
 namespace Tralys.Ecs;
 
 internal sealed class BrokenInvariantException(string detail)
-    : InvalidOperationException($"World invariant broken: {detail}");
+    : Exception($"World invariant broken: {detail}");
 
 public sealed partial class World
 {

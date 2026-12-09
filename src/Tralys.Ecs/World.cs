@@ -30,7 +30,7 @@ public readonly record struct WorldOptions
     public bool VerifyReferences { get; init; }
 
     /// <summary>After every playback and every immediate destroy, cancel, reparent, edge write, detach or reattach, checks the world's
-    /// structural invariants and throws <see cref="InvalidOperationException"/> at the first one broken: no live source holds a
+    /// structural invariants and throws at the first one broken, with an exception no rejected call throws: no live source holds a
     /// <see cref="TargetPolicy.Throw"/> edge onto a dying or released target, each entity's partition and pending-destroy bits follow its
     /// own flags and its parent's, and a finalisation releases exactly the entities it planned to. For tests and debug runs: each check
     /// walks every entity and edge.</summary>

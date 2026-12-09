@@ -220,7 +220,7 @@ public sealed partial class ResetDeterminismTests
                         break;
                 }
             }
-            catch (InvalidOperationException error) when (error is not BrokenInvariantException) { }
+            catch (InvalidOperationException) { }
         }
         world.Playback();
     }

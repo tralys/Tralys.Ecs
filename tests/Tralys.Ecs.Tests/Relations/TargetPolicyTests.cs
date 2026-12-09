@@ -66,7 +66,7 @@ public sealed class TargetPolicyTests
         world.SetParent(target, parent);
         world.Relate(world.Create(), target, new Escorts());
 
-        await Assert.That(() => world.Destroy(parent)).Throws<InvalidOperationException>();
+        await Assert.That(() => world.Destroy(parent)).Throws<TargetPolicyException>();
         await Assert.That(world.IsLive(target)).IsTrue();
     }
 
@@ -79,7 +79,7 @@ public sealed class TargetPolicyTests
         world.Relate(world.Create(), target, new Escorts());
         world.Destroy(dying);
 
-        await Assert.That(() => world.SetParent(target, dying)).Throws<InvalidOperationException>();
+        await Assert.That(() => world.SetParent(target, dying)).Throws<TargetPolicyException>();
         await Assert.That(world.Parent(target)).IsEqualTo(default(Entity));
     }
 
@@ -94,7 +94,7 @@ public sealed class TargetPolicyTests
 
         await Assert
             .That(() => world.Relate(world.Create(), child, new Escorts()))
-            .Throws<InvalidOperationException>();
+            .Throws<TargetPolicyException>();
     }
 
     [Test]
@@ -207,7 +207,7 @@ public sealed class TargetPolicyTests
         world.Relate(crew, ship, new CrewOf());
         world.Relate(crew, ship, new Escorts());
 
-        await Assert.That(() => world.Destroy(ship)).Throws<InvalidOperationException>();
+        await Assert.That(() => world.Destroy(ship)).Throws<TargetPolicyException>();
     }
 
     [Test]
@@ -242,7 +242,7 @@ public sealed class TargetPolicyTests
         world.Destroy(created);
         world.CancelDestroy(source);
 
-        await Assert.That(() => world.Playback()).Throws<InvalidOperationException>();
+        await Assert.That(() => world.Playback()).Throws<TargetPolicyException>();
         await Assert.That(world.Targets<Escorts>(source).Count).IsEqualTo(1);
     }
 
@@ -262,7 +262,7 @@ public sealed class TargetPolicyTests
         buffer.Commands.SetParent(kept, parent);
         world.Submit(buffer);
 
-        await Assert.That(() => world.Playback()).Throws<InvalidOperationException>();
+        await Assert.That(() => world.Playback()).Throws<TargetPolicyException>();
         await Assert.That((world.IsLive(parent), world.Parent(kept))).IsEqualTo((true, parent));
     }
 
