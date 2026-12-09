@@ -1513,3 +1513,13 @@ Tralys.Ecs.World.ClearParent<T>(Tralys.Ecs.Entity child, string! file = "", int 
 Tralys.Ecs.World.SetParent<T>(Tralys.Ecs.Entity child, Tralys.Ecs.Entity parent, int index = -1, string! file = "", int line = 0) -> void
 Tralys.Ecs.WorldEntity.ClearParent<T>(string! file = "", int line = 0) -> void
 Tralys.Ecs.WorldEntity.SetParent<T>(Tralys.Ecs.Entity parent, int index = -1, string! file = "", int line = 0) -> void
+static Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(Tralys.Ecs.World! world, Tralys.Ecs.SystemId system, Tralys.Ecs.SystemBase! host) -> Tralys.Ecs.SystemRunScope
+static Tralys.Ecs.Generated.Plumbing.OwnDesc(Tralys.Ecs.QueryDescBuilder! builder) -> Tralys.Ecs.QueryDesc!
+Tralys.Ecs.CachedQuery.ReduceParallelFor<TAccumulator, TKernel>(ref TKernel kernel, System.ReadOnlySpan<Tralys.Ecs.Entity> entities) -> TAccumulator
+Tralys.Ecs.CachedQuery.RunParallelFor<TKernel>(ref TKernel kernel, System.ReadOnlySpan<Tralys.Ecs.Entity> entities) -> void
+Tralys.Ecs.Generated.SystemManifestAttribute
+Tralys.Ecs.Generated.SystemManifestAttribute.Sets.get -> System.Type![]!
+Tralys.Ecs.Generated.SystemManifestAttribute.SystemManifestAttribute(System.Type![]! systems, System.Type![]! sets) -> void
+Tralys.Ecs.Generated.SystemManifestAttribute.Systems.get -> System.Type![]!
+Tralys.Ecs.Generated.BorrowAttribute.WalkOnly.get -> bool
+Tralys.Ecs.Generated.BorrowAttribute.WalkOnly.init -> void

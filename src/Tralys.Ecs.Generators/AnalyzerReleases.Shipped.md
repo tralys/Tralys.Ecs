@@ -92,3 +92,12 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|------
 TECS0049 | Tralys.Ecs.Declarations | Error | Owned protocol step reached outside its owner
 TECS0050 | Tralys.Ecs.Declarations | Error | Owner name does not name exactly one member
+
+## Release 0.6.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|------
+TECS0057 | Tralys.Ecs.Declarations | Error | Generic definition was built by an older generator
+TECS0058 | Tralys.Ecs.Usage | Error | Hand-written code uses the plumbing generated code calls
