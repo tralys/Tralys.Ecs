@@ -115,7 +115,6 @@ public readonly ref struct RunContext
 public abstract class SystemBase
 {
     SystemDescriptor? descriptor;
-    World? bound;
 
     /// <summary>The system's descriptor: id, name and set. Created once by <see cref="CreateDescriptor"/>.</summary>
     [Effect(Effects.None)]
@@ -136,7 +135,7 @@ public abstract class SystemBase
     public void Run(World world)
     {
         using var run = world.BeginSystemRun(GetDescriptor().Id);
-        EnsureBound(world);
+        BindLookups(world);
         OnRun(new RunContext(world));
     }
 
@@ -152,23 +151,16 @@ public abstract class SystemBase
         where TTick : struct
     {
         using var run = world.BeginSystemRun(GetDescriptor().Id);
-        EnsureBound(world);
+        BindLookups(world);
         OnRun(RunContext.WithTick(world, in tick));
     }
 
-    /// <summary>Supplied by the generator: binds the system's lookup fields to <paramref name="world"/> before the system's first run on
-    /// it.</summary>
+    /// <summary>Supplied by the generator: binds the system's lookup fields to <paramref name="world"/> before every run and every
+    /// generated query runner.</summary>
     [Effect(Effects.None)]
     protected virtual void BindLookups(World world) { }
 
-    // A lookup holds nothing but its world, so it is bound again only when the system runs on another.
-    internal void EnsureBound(World world)
-    {
-        if (bound == world)
-            return;
-        BindLookups(world);
-        bound = world;
-    }
+    internal void Bind(World world) => BindLookups(world);
 
     /// <summary>The system body, called once per run; call each generated <c>RunX</c> query runner from it.</summary>
     [Effect(

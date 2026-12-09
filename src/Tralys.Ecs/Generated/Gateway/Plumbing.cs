@@ -9,12 +9,12 @@ public static class Plumbing
     public static SystemRunScope EnsureSystemRun(World world, SystemId system) =>
         world.EnsureSystemRun(system);
 
-    /// <summary>Opens a run for <paramref name="system"/> as <see cref="EnsureSystemRun(World, SystemId)"/> does, binding
-    /// <paramref name="host"/>'s lookup fields to <paramref name="world"/> unless they already are.</summary>
+    /// <summary>Opens a run for <paramref name="system"/> as <see cref="EnsureSystemRun(World, SystemId)"/> does, and binds
+    /// <paramref name="host"/>'s lookup fields to <paramref name="world"/>.</summary>
     [Effect(Effects.Mutates)]
     public static SystemRunScope EnsureSystemRun(World world, SystemId system, SystemBase host)
     {
-        host.EnsureBound(world);
+        host.Bind(world);
         return world.EnsureSystemRun(system);
     }
 
