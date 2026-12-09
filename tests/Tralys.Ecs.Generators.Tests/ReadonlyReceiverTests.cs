@@ -1,4 +1,3 @@
-using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
 namespace Tralys.Ecs.Generators.Tests;
@@ -76,12 +75,10 @@ public sealed class ReadonlyReceiverTests
         await Assert.That(ids).IsEquivalentTo(["TECS0046"]);
     }
 
-    static async Task<string[]> AnalyzerIds(string name, string source)
-    {
-        var compilation = GeneratorHarness.Compile(name, source, []);
-        var diagnostics = await compilation
-            .WithAnalyzers([new ReadonlyReceiverAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
-        return [.. diagnostics.Select(d => d.Id)];
-    }
+    static async Task<string[]> AnalyzerIds(string name, string source) =>
+        [
+            .. (
+                await GeneratorHarness.Diagnose(name, source, [], new ReadonlyReceiverAnalyzer())
+            ).Ids,
+        ];
 }

@@ -82,7 +82,7 @@ public sealed class QueryBodyTests
     [Test]
     public async Task A_parallel_body_may_take_two_readers()
     {
-        var compilation = GeneratorHarness.Compile(
+        var diagnosed = await GeneratorHarness.Diagnose(
             "TwoReaders",
             """
             using Tralys.Ecs;
@@ -92,26 +92,20 @@ public sealed class QueryBodyTests
             {
                 [Query(Parallel = true)]
                 static void Compare(in Score score, WorldReader mine, WorldReader theirs) { }
+
+                static void Scan(World world) => RunCompare(world);
             }
             """,
-            [],
-            out _
+            []
         );
 
-        await Assert
-            .That(
-                compilation
-                    .GetDiagnostics()
-                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
-                    .Select(d => d.Id)
-            )
-            .IsEmpty();
+        await Assert.That(diagnosed.Ids).IsEmpty();
     }
 
     [Test]
     public async Task A_nullable_arg_takes_null_at_the_call()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (compilation, _) = await GeneratorHarness.Diagnose(
             "NullableArg",
             """
             #nullable enable
@@ -127,8 +121,7 @@ public sealed class QueryBodyTests
                 static void Skip(World world) => RunNote(world, null);
             }
             """,
-            [],
-            out _
+            []
         );
 
         await Assert.That(compilation.GetDiagnostics().Select(d => d.Id)).DoesNotContain("CS8625");

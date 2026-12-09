@@ -145,7 +145,7 @@ public sealed class AnalyzerAccuracyTests
     [Test]
     public async Task A_placeholder_escaping_through_a_copy_or_a_conversion_is_reported_once_where_it_leaves()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "Accuracy",
             Prelude
                 + """
@@ -165,11 +165,9 @@ public sealed class AnalyzerAccuracyTests
                     }
                 }
                 """,
-            []
+            [],
+            new PlaceholderEscapeAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new PlaceholderEscapeAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         await Assert
             .That(
@@ -559,7 +557,7 @@ public sealed class AnalyzerAccuracyTests
         using var image = new MemoryStream();
         await Assert.That(library.Emit(image).Success).IsTrue();
 
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "Accuracy",
             Prelude
                 + """
@@ -573,11 +571,9 @@ public sealed class AnalyzerAccuracyTests
                     }
                 }
                 """,
-            [MetadataReference.CreateFromImage(image.ToArray())]
+            [MetadataReference.CreateFromImage(image.ToArray())],
+            new RefAcrossStructuralCallAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new RefAcrossStructuralCallAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         await Assert.That(diagnostics.Select(d => d.Id)).IsEquivalentTo(["TECS0019"]);
     }
@@ -746,17 +742,19 @@ public sealed class AnalyzerAccuracyTests
             [Tag] public partial struct Marked;
             public static class Uses
             {
-                public static void Walked(World world, QueryDesc desc)
+                public static int Walked(World world, QueryDesc desc)
                 {
+                    var total = 0;
                     foreach (var chunk in world.Query(desc))
                     {
                         var scores = chunk.Write<Score>();
                         foreach (var row in chunk.Rows)
                         {
                             world.Add<Marked>(chunk.Entities[row]);
-                            scores[row].Value--;
+                            total += scores[row].Value;
                         }
                     }
+                    return total;
                 }
 
                 public static int Closed(World world, Entity entity, QueryDesc desc)
@@ -1164,7 +1162,7 @@ public sealed class AnalyzerAccuracyTests
     [Test]
     public async Task A_playback_point_ordered_against_an_outsider_is_a_point_error()
     {
-        var ids = Generated(
+        var ids = await Generated(
             """
             [SystemSet] public sealed class Play;
             public sealed class Outsider;
@@ -1214,7 +1212,7 @@ public sealed class AnalyzerAccuracyTests
     [Test]
     public async Task A_repeated_point_name_or_a_second_finalising_point_is_an_error()
     {
-        var ids = Generated(
+        var ids = await Generated(
             """
             [SystemSet] public sealed class Play;
             [Schedule, Set<Play>, PlaybackPoint("Settle", FinalizesDestroys = true), PlaybackPoint("Settle"), PlaybackPoint("Late", FinalizesDestroys = true)]
@@ -1309,6 +1307,7 @@ public sealed class AnalyzerAccuracyTests
             }
             """
         );
+        GeneratorHarness.Compiles(compilation);
         var diagnostics = await compilation
             .WithAnalyzers([new EffectClosureAnalyzer()])
             .GetAnalyzerDiagnosticsAsync();
@@ -1329,17 +1328,17 @@ public sealed class AnalyzerAccuracyTests
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
         );
 
-    static async Task<ImmutableArray<string>> Analyze(DiagnosticAnalyzer analyzer, string source)
-    {
-        var compilation = GeneratorHarness.Compile("Accuracy", Prelude + source, []);
-        var diagnostics = await compilation.WithAnalyzers([analyzer]).GetAnalyzerDiagnosticsAsync();
-        return [.. diagnostics.Select(d => d.Id)];
-    }
+    static async Task<ImmutableArray<string>> Analyze(DiagnosticAnalyzer analyzer, string source) =>
+        (await GeneratorHarness.Diagnose("Accuracy", Prelude + source, [], analyzer)).Ids;
 
     static async Task<ImmutableArray<string>> Lines(DiagnosticAnalyzer analyzer, string source)
     {
-        var compilation = GeneratorHarness.Compile("Accuracy", Prelude + source, []);
-        var diagnostics = await compilation.WithAnalyzers([analyzer]).GetAnalyzerDiagnosticsAsync();
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
+            "Accuracy",
+            Prelude + source,
+            [],
+            analyzer
+        );
         return
         [
             .. diagnostics.Select(d =>
@@ -1355,16 +1354,15 @@ public sealed class AnalyzerAccuracyTests
 
     static async Task<ImmutableArray<string>> Stale(string source)
     {
-        var compilation = GeneratorHarness.Compile("Accuracy", Prelude + source, []);
-        var diagnostics = await compilation
-            .WithAnalyzers([new RefAcrossStructuralCallAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
+            "Accuracy",
+            Prelude + source,
+            [],
+            new RefAcrossStructuralCallAnalyzer()
+        );
         return [.. diagnostics.Select(d => d.GetMessage().Split('\'')[1])];
     }
 
-    static ImmutableArray<string> Generated(string source)
-    {
-        GeneratorHarness.Compile("Accuracy", Prelude + source, [], out var diagnostics);
-        return [.. diagnostics.Select(d => d.Id)];
-    }
+    static async Task<ImmutableArray<string>> Generated(string source) =>
+        (await GeneratorHarness.Diagnose("Accuracy", Prelude + source, [])).Ids;
 }

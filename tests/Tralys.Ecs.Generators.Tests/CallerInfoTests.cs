@@ -1,4 +1,3 @@
-using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
 namespace Tralys.Ecs.Generators.Tests;
@@ -8,7 +7,7 @@ public sealed class CallerInfoTests
     [Test]
     public async Task An_explicit_call_site_is_flagged_and_a_forwarded_one_is_not()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "CallerInfo",
             """
             using System.Runtime.CompilerServices;
@@ -24,11 +23,9 @@ public sealed class CallerInfoTests
                     world.Set(entity, new Vitals(), file: file, line: line);
             }
             """,
-            []
+            [],
+            new CallerInfoAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new CallerInfoAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         var flagged = diagnostics
             .Where(d => d.Id == "TECS0036")
@@ -40,7 +37,7 @@ public sealed class CallerInfoTests
     [Test]
     public async Task A_line_forwarded_without_the_file_is_flagged_only_where_the_helper_has_a_file()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "CallerInfoPair",
             """
             using System.Runtime.CompilerServices;
@@ -56,11 +53,9 @@ public sealed class CallerInfoTests
                     world.Set(entity, new Vitals(), line: line);
             }
             """,
-            []
+            [],
+            new CallerInfoAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new CallerInfoAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         var flagged = diagnostics
             .Where(d => d.Id == "TECS0036")
@@ -72,7 +67,7 @@ public sealed class CallerInfoTests
     [Test]
     public async Task A_local_function_that_declares_caller_info_and_forwards_none_is_flagged()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "CallerInfoLocal",
             """
             using System.Runtime.CompilerServices;
@@ -89,11 +84,9 @@ public sealed class CallerInfoTests
                 }
             }
             """,
-            []
+            [],
+            new CallerInfoAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new CallerInfoAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         var flagged = diagnostics
             .Where(d => d.Id == "TECS0036")
@@ -105,7 +98,7 @@ public sealed class CallerInfoTests
     [Test]
     public async Task A_static_local_function_is_not_told_to_forward_what_it_cannot_capture()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "CallerInfoStatic",
             """
             using System.Runtime.CompilerServices;
@@ -121,11 +114,9 @@ public sealed class CallerInfoTests
                 }
             }
             """,
-            []
+            [],
+            new CallerInfoAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new CallerInfoAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         await Assert.That(diagnostics.Where(d => d.Id == "TECS0036")).IsEmpty();
     }

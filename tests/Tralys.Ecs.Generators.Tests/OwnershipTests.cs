@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
 namespace Tralys.Ecs.Generators.Tests;
@@ -673,16 +672,12 @@ public sealed class OwnershipTests
         MetadataReference[] references
     )
     {
-        var compilation = GeneratorHarness.Compile(name, source, references);
-        var errors = compilation
-            .GetDiagnostics()
-            .Where(d => d.Severity == DiagnosticSeverity.Error)
-            .ToList();
-        if (errors.Count > 0)
-            throw new InvalidOperationException(string.Join("\n", errors));
-        var diagnostics = await compilation
-            .WithAnalyzers([new ComponentOwnershipAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
+        var (compilation, diagnostics) = await GeneratorHarness.Diagnose(
+            name,
+            source,
+            references,
+            new ComponentOwnershipAnalyzer()
+        );
         return [.. diagnostics.Select(d => $"{d.Id} {Site(compilation, d)}")];
     }
 

@@ -1,5 +1,4 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
 namespace Tralys.Ecs.Generators.Tests;
@@ -111,14 +110,15 @@ public sealed class DeclarationTests
         await Assert.That(diagnostics).Contains("TECS0005");
     }
 
-    static async Task<IEnumerable<string>> Analyze(string source)
-    {
-        var compilation = GeneratorHarness.Compile("Declarations", source, [], out var generated);
-        var diagnostics = await compilation
-            .WithAnalyzers([new ComponentShapeAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
-        return generated.Concat(diagnostics).Select(d => d.Id);
-    }
+    static async Task<IEnumerable<string>> Analyze(string source) =>
+        (
+            await GeneratorHarness.Diagnose(
+                "Declarations",
+                source,
+                [],
+                new ComponentShapeAnalyzer()
+            )
+        ).Ids;
 
     [Test]
     public async Task PropagateChanges_on_a_rows_or_relation_type_is_an_error()
@@ -281,7 +281,7 @@ public sealed class DeclarationTests
     [Test]
     public async Task Only_a_marker_interface_written_on_a_declared_type_is_an_error()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "Declarations",
             """
             namespace App;
@@ -289,11 +289,9 @@ public sealed class DeclarationTests
             [Tralys.Ecs.Component, Tralys.Ecs.Tracked] public partial struct Health { public int Value; }
             [Tralys.Ecs.Component] public partial struct Mana : Tralys.Ecs.ITracked { public int Value; }
             """,
-            []
+            [],
+            new ComponentShapeAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new ComponentShapeAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         await Assert
             .That(

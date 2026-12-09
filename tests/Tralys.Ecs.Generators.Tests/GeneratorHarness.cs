@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Tralys.Ecs.Generators.Tests;
 
@@ -33,4 +34,38 @@ static class GeneratorHarness
             .RunGeneratorsAndUpdateCompilation(compilation, out var generated, out diagnostics);
         return generated;
     }
+
+    public static async Task<Diagnosed> Diagnose(
+        string name,
+        string source,
+        MetadataReference[] extra,
+        params DiagnosticAnalyzer[] analyzers
+    )
+    {
+        var compilation = Compile(name, source, extra, out var generated);
+        Compiles(compilation);
+        if (analyzers.Length == 0)
+            return new(compilation, generated);
+        var analyzed = await compilation
+            .WithAnalyzers([.. analyzers])
+            .GetAnalyzerDiagnosticsAsync();
+        return new(compilation, [.. generated, .. analyzed]);
+    }
+
+    public static void Compiles(Compilation compilation)
+    {
+        var errors = compilation
+            .GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToList();
+        if (errors.Count > 0)
+            throw new InvalidOperationException(
+                $"The snippet does not compile:\n{string.Join("\n", errors)}"
+            );
+    }
+}
+
+sealed record Diagnosed(Compilation Compilation, ImmutableArray<Diagnostic> Diagnostics)
+{
+    public ImmutableArray<string> Ids => [.. Diagnostics.Select(d => d.Id)];
 }

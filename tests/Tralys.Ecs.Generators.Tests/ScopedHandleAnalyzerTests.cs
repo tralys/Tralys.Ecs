@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
@@ -8,12 +7,6 @@ namespace Tralys.Ecs.Generators.Tests;
 
 public sealed class ScopedHandleAnalyzerTests
 {
-    static readonly ImmutableArray<MetadataReference> References =
-    [
-        .. File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "harness.references"))
-            .Select(path => MetadataReference.CreateFromFile(path)),
-    ];
-
     const string Prelude = """
         using Tralys.Ecs;
 
@@ -130,17 +123,8 @@ public sealed class ScopedHandleAnalyzerTests
                 .ToString()
             : $"(no source: {diagnostic.Id})";
 
-    static async Task<ImmutableArray<Diagnostic>> Analyze(DiagnosticAnalyzer analyzer, string body)
-    {
-        var compilation = CSharpCompilation.Create(
-            "App",
-            [CSharpSyntaxTree.ParseText(Prelude + body)],
-            References,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true)
-        );
-        CSharpGeneratorDriver
-            .Create(new EcsGenerator())
-            .RunGeneratorsAndUpdateCompilation(compilation, out var generated, out _);
-        return await generated.WithAnalyzers([analyzer]).GetAnalyzerDiagnosticsAsync();
-    }
+    static async Task<ImmutableArray<Diagnostic>> Analyze(
+        DiagnosticAnalyzer analyzer,
+        string body
+    ) => (await GeneratorHarness.Diagnose("App", Prelude + body, [], analyzer)).Diagnostics;
 }

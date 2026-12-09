@@ -1,5 +1,4 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
 namespace Tralys.Ecs.Generators.Tests;
@@ -18,14 +17,12 @@ public sealed class DuplicateDeclarationTests
         var emitted = library.Emit(image);
         var reference = MetadataReference.CreateFromImage(image.ToArray());
 
-        var consumer = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "Consumer",
             "namespace Shared; [Tralys.Ecs.Component] public partial struct Owned { public int V; }",
-            [reference]
+            [reference],
+            new DuplicateDeclarationAnalyzer()
         );
-        var diagnostics = await consumer
-            .WithAnalyzers([new DuplicateDeclarationAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         await Assert.That(emitted.Success).IsTrue();
         await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0002");

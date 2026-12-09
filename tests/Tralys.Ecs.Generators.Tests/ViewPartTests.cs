@@ -1,4 +1,3 @@
-using Microsoft.CodeAnalysis.Diagnostics;
 using Tralys.Ecs.Generators.Analyzers;
 
 namespace Tralys.Ecs.Generators.Tests;
@@ -8,18 +7,16 @@ public sealed class ViewPartTests
     [Test]
     public async Task A_part_on_a_struct_that_is_not_a_view_is_an_error()
     {
-        var compilation = GeneratorHarness.Compile(
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "Parts",
             """
             namespace App;
             [Tralys.Ecs.Component] public partial struct Vitals { public int Hp; }
             [Tralys.Ecs.Component, Tralys.Ecs.Part<Vitals>] public partial struct Guild { public int Id; }
             """,
-            []
+            [],
+            new ComponentShapeAnalyzer()
         );
-        var diagnostics = await compilation
-            .WithAnalyzers([new ComponentShapeAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync();
 
         await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0035");
     }
