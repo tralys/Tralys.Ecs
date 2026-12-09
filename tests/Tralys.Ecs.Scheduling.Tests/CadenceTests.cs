@@ -11,7 +11,7 @@ public sealed partial class CadenceTests
     }
 
     [Test]
-    public async Task A_late_tick_runs_a_cadenced_system_once_without_catching_up()
+    public async Task A_late_tick_runs_a_cadenced_system_once_without_catching_up_and_keeps_its_phase()
     {
         using var world = Worlds.Create();
         var pulse = new Pulse();
@@ -21,9 +21,9 @@ public sealed partial class CadenceTests
         builder.Add(pulse, c => c.InSet<Early>().Cadence(TimeSpan.FromSeconds(1)));
         var schedule = builder.Build(world);
 
-        foreach (var seconds in new[] { 0.0, 3.5, 3.6, 3.7 })
+        foreach (var seconds in new[] { 0.0, 3.5, 3.6, 3.7, 4.0 })
             schedule.Run(new Tick(seconds));
 
-        await Assert.That(pulse.Runs).IsEqualTo(2);
+        await Assert.That(pulse.Runs).IsEqualTo(3);
     }
 }

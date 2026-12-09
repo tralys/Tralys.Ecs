@@ -34,14 +34,14 @@ public sealed class LivenessTests
 
     sealed class Moves : IHierarchyObserver
     {
-        public (Entity Child, Entity Parent) Seen;
+        public readonly List<(Entity Child, Entity Parent, HierarchyEvent Kind)> Seen = [];
 
         public void OnHierarchy(
             in ObserverContext context,
             Entity child,
             Entity parent,
             HierarchyEvent kind
-        ) => Seen = (child, parent);
+        ) => Seen.Add((child, parent, kind));
     }
 
     [Test]
@@ -56,7 +56,7 @@ public sealed class LivenessTests
         world.SetParent(child, parent);
         world.Playback();
 
-        await Assert.That(moves.Seen).IsEqualTo((child, parent));
+        await Assert.That(moves.Seen).IsEquivalentTo([(child, parent, HierarchyEvent.ChildAdded)]);
     }
 
     sealed class Reasons : IDestroyObserver

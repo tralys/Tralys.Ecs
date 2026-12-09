@@ -27,6 +27,24 @@ public sealed class DeferredStampTests
     }
 
     [Test]
+    public async Task A_recorded_overwrite_stamps_the_row_changed_but_not_added()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Position { X = 1 });
+        var added = world.Changes.AddedVersionOf<Position>(entity);
+        world.AdvanceVersion();
+
+        var buffer = world.RentBuffer(world.runSequence, 0);
+        buffer.Commands.Set(entity, new Position { X = 2 });
+        world.Submit(buffer);
+        world.Playback();
+
+        await Assert.That(world.Changes.VersionOf<Position>(entity)).IsGreaterThan(added);
+        await Assert.That(world.Changes.AddedVersionOf<Position>(entity)).IsEqualTo(added);
+    }
+
+    [Test]
     public async Task A_deferred_add_issued_untracked_stays_unstamped()
     {
         using var world = TestWorlds.Create();

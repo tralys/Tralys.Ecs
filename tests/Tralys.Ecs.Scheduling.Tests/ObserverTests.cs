@@ -85,7 +85,11 @@ public sealed partial class ObserverTests
         using var world = Worlds.Create();
         var recorder = new Recorder();
         var builder = new ScheduleBuilder<Tick>(
-            new ScheduleDeclaration("Gated", [typeof(Early)], [])
+            new ScheduleDeclaration(
+                "Gated",
+                [typeof(Early)],
+                [new PlaybackPointDeclaration("Mid", [typeof(Spawner)], [])]
+            )
         )
             .ConfigureSet<Early>(s => s.RunIf(static (in RunContext _) => false))
             .Observe(recorder);
@@ -97,7 +101,7 @@ public sealed partial class ObserverTests
         await Assert
             .That(string.Join(" ", recorder.Log))
             .IsEqualTo(
-                "set Early { skip Spawner Condition skip Counter Condition } playback EndOfTick { }"
+                "set Early { skip Spawner Condition playback Mid { } skip Counter Condition } playback EndOfTick { }"
             );
     }
 }

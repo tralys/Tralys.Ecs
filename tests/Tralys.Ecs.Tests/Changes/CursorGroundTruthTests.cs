@@ -16,21 +16,31 @@ public sealed class CursorGroundTruthTests
         var random = new Random(seed);
         var fast = world.Changes.Register("fast");
         var slow = world.Changes.Register("slow");
-        var expectedFast = new HashSet<Entity>();
-        var expectedSlow = new HashSet<Entity>();
+        var expectedFast = new Expected();
+        var expectedSlow = new Expected();
         var live = new List<Entity>();
         var failures = new List<string>();
 
         void Changed(Entity entity)
         {
-            expectedFast.Add(entity);
-            expectedSlow.Add(entity);
+            expectedFast.Changed.Add(entity);
+            expectedSlow.Changed.Add(entity);
+        }
+
+        void Added(Entity entity)
+        {
+            Changed(entity);
+            expectedFast.Added.Add(entity);
+            expectedSlow.Added.Add(entity);
         }
 
         void Gone(Entity entity)
         {
-            expectedFast.Remove(entity);
-            expectedSlow.Remove(entity);
+            foreach (var expected in (ReadOnlySpan<Expected>)[expectedFast, expectedSlow])
+            {
+                expected.Changed.Remove(entity);
+                expected.Added.Remove(entity);
+            }
         }
 
         float Pick() => random.Next(4);
@@ -48,7 +58,7 @@ public sealed class CursorGroundTruthTests
                     var created = world.Create();
                     world.Set(created, new Position { X = Pick() });
                     live.Add(created);
-                    Changed(created);
+                    Added(created);
                     break;
                 }
                 case 1 when live.Count > 0 && world.Has<Position>(entity):
@@ -74,7 +84,7 @@ public sealed class CursorGroundTruthTests
                     break;
                 case 4 when live.Count > 0 && !world.Has<Position>(entity):
                     world.Set(entity, new Position { X = Pick() });
-                    Changed(entity);
+                    Added(entity);
                     break;
                 case 5 when live.Count > 0:
                     world.Destroy(entity);
@@ -105,21 +115,34 @@ public sealed class CursorGroundTruthTests
     static void Sample(
         World world,
         CursorId cursor,
-        HashSet<Entity> expected,
+        Expected expected,
         int op,
         List<string> failures
     )
     {
         var read = world.Changes.Sample(cursor);
         var seen = new HashSet<Entity>();
+        var added = new HashSet<Entity>();
         foreach (var row in read.Changed<Position>())
+        {
             seen.Add(row.Entity);
-        if (!seen.SetEquals(expected))
+            if (row.Added)
+                added.Add(row.Entity);
+        }
+        if (!seen.SetEquals(expected.Changed) || !added.SetEquals(expected.Added))
             failures.Add(
-                $"op {op}, cursor {world.Changes.NameOf(cursor)}: saw {seen.Count}, expected {expected.Count}; "
-                    + $"missing {string.Join(",", expected.Except(seen))}, extra {string.Join(",", seen.Except(expected))}"
+                $"op {op}, cursor {world.Changes.NameOf(cursor)}: "
+                    + $"saw {string.Join(",", seen)} vs {string.Join(",", expected.Changed)}; "
+                    + $"added {string.Join(",", added)} vs {string.Join(",", expected.Added)}"
             );
         world.Changes.Commit(cursor, read.Window);
-        expected.Clear();
+        expected.Changed.Clear();
+        expected.Added.Clear();
+    }
+
+    sealed class Expected
+    {
+        public readonly HashSet<Entity> Changed = [];
+        public readonly HashSet<Entity> Added = [];
     }
 }

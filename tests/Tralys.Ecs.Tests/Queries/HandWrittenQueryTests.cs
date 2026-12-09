@@ -167,35 +167,6 @@ public sealed class HandWrittenQueryTests
             .Throws<InvalidOperationException>();
     }
 
-    struct Reroute(BufferHandle<int> stops) : IChunkKernel
-    {
-        public void Execute(ref ChunkView chunk)
-        {
-            var itineraries = chunk.Write<Itinerary>();
-            foreach (var row in chunk.Rows)
-            {
-                using var edit = itineraries.Edit(row);
-                edit.Value.Stops = stops;
-            }
-        }
-    }
-
-    [Test]
-    public async Task A_query_write_that_replaces_a_buffer_handle_frees_the_old_buffer()
-    {
-        using var world = TestWorlds.Create();
-        var arena = world.Buffers<int>();
-        var entity = world.Create();
-        world.Set(entity, new Position());
-        var old = arena.Allocate(2);
-        world.Set(entity, new Itinerary { Stops = old });
-        var kernel = new Reroute(arena.Allocate(3));
-
-        world.Query(QueryDesc.Builder().Write<Itinerary>().Build()).Run(ref kernel);
-
-        await Assert.That((arena.TryGet(old, out _), arena.LiveCount)).IsEqualTo((false, 1));
-    }
-
     [Test]
     public async Task An_edit_that_replaces_a_buffer_handle_frees_the_old_buffer()
     {

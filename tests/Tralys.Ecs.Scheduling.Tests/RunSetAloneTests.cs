@@ -12,11 +12,19 @@ public sealed partial class RunSetAloneTests
         protected override void OnRun(in RunContext context) => RunSpawn(context.World);
     }
 
+    [System]
+    sealed partial class Reaper : SystemBase
+    {
+        public Entity Target;
+
+        protected override void OnRun(in RunContext context) => context.World.Destroy(Target);
+    }
+
     [Query]
     static void Count(in Spawned spawned, [Arg] int[] count) => count[0]++;
 
     [Test]
-    public async Task A_set_run_alone_plays_back_its_commands()
+    public async Task A_set_run_alone_plays_back_its_commands_and_finalises_its_destroys()
     {
         using var world = Worlds.Create();
         world.Set(world.Create(), new Score { Value = 1 });
@@ -24,11 +32,15 @@ public sealed partial class RunSetAloneTests
             new ScheduleDeclaration("Alone", [typeof(Early), typeof(Late)], [])
         );
         builder.Add(new Spawner(), c => c.InSet<Late>());
+        var reaper = new Reaper { Target = world.Create() };
+        builder.Add(reaper, c => c.InSet<Late>());
 
         builder.Build(world).RunSet<Late>(new Tick(0));
         var count = new int[1];
         RunCount(world, count);
 
-        await Assert.That(count[0]).IsEqualTo(1);
+        await Assert
+            .That((count[0], world.StateOf(reaper.Target)))
+            .IsEqualTo((1, LifecycleState.Dead));
     }
 }

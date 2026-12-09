@@ -29,7 +29,7 @@ public sealed class SingletonTests
         }
         world.Playback();
 
-        await Assert.That(world.HasSingleton<Clock>()).IsFalse();
+        await Assert.That(world.SingletonEntity<Clock>().IsDefault).IsTrue();
     }
 
     [Test]
@@ -71,7 +71,7 @@ public sealed class SingletonTests
         world.Add<Leader>(entity);
         world.Remove<Leader>(entity);
 
-        await Assert.That(world.HasSingleton<Leader>()).IsFalse();
+        await Assert.That(world.SingletonEntity<Leader>().IsDefault).IsTrue();
     }
 
     [Test]

@@ -198,6 +198,7 @@ public sealed partial class IndexModelTests
         readonly Dictionary<Entity, (int Key, int Step)> codes = [];
         readonly Dictionary<Entity, ((Entity, int) Key, int Step)> parented = [];
         readonly Dictionary<Entity, (int Key, int Step)> sparseCodes = [];
+        readonly Dictionary<Entity, (int Key, int Step)> dues = [];
 
         public string? Check(List<Entity> known, int step)
         {
@@ -205,6 +206,7 @@ public sealed partial class IndexModelTests
             var nowCodes = new Dictionary<Entity, (int, int)>();
             var nowParented = new Dictionary<Entity, ((Entity, int), int)>();
             var nowSparse = new Dictionary<Entity, (int, int)>();
+            var nowDues = new Dictionary<Entity, int>();
             foreach (var entity in known)
             {
                 if (world.StateOf(entity) == LifecycleState.Dead)
@@ -216,9 +218,17 @@ public sealed partial class IndexModelTests
                         lots.Add((entity, lot, lane));
                     nowCodes[entity] = (lot.Code, lane);
                     nowParented[entity] = ((world.Parent(entity), lot.Code), lane);
+                    nowDues[entity] = lot.Due;
                 }
                 if (world.TryGet<SparseLot>(entity, out var sparse))
                     nowSparse[entity] = (sparse.Code, lane);
+            }
+            foreach (var entity in dues.Keys.Where(e => !nowDues.ContainsKey(e)).ToList())
+                dues.Remove(entity);
+            foreach (var (entity, due) in nowDues)
+            {
+                if (!dues.TryGetValue(entity, out var claim) || claim.Key != due)
+                    dues[entity] = (due, step);
             }
             return Unique(
                     "Lot.ByCode",
@@ -395,6 +405,11 @@ public sealed partial class IndexModelTests
                         return $"Lot.Due({bound}) yields the wrong entities";
                     if (!keys.SequenceEqual(keys.Order()))
                         return $"Lot.Due({bound}) is out of key order";
+                    for (var i = 1; i < due.Count; i++)
+                    {
+                        if (keys[i] == keys[i - 1] && dues[due[i]].Step < dues[due[i - 1]].Step)
+                            return $"Lot.Due({bound}) yields {due[i - 1]}, keyed at step {dues[due[i - 1]].Step}, before {due[i]}, keyed at step {dues[due[i]].Step}";
+                    }
                 }
             }
             return null;

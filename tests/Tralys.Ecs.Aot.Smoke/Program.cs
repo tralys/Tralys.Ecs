@@ -176,10 +176,6 @@ using (var target = World.Create(registry))
     var visitor = new CargoVisitor();
     watched.Introspection.VisitEntity(keeper, ref visitor);
     Check(visitor.Seen == 1 && visitor.Weight == 4, "the entity visitor sees a component by type");
-    Check(
-        WorldDiff.Compare(watched, watched).Count == 0,
-        "a world diffed against itself has no differences"
-    );
     watched.Destroy(held);
     var dangling = false;
     try

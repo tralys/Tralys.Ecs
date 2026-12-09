@@ -53,20 +53,27 @@ public sealed partial class PartitionDeterminismTests
             .IsEqualTo(Run(InlineExecutor.Instance));
     }
 
+    const int Chunk = 32;
+
     // Chunk partials of 1e8, 1, -1e8 and 1 sum to 1 only when combined in chunk order.
     static string Run(IChunkExecutor executor)
     {
         using var world = TestWorlds.Create(
-            new WorldOptions { Executor = executor, AttributedLogCapacity = 1 << 12 }
+            new WorldOptions
+            {
+                Executor = executor,
+                AttributedLogCapacity = 1 << 12,
+                ChunkCapacity = Chunk,
+            }
         );
         var tail = new LogTail(world);
-        for (var i = 0; i < 128; i++)
+        for (var i = 0; i < 4 * Chunk; i++)
         {
             var entity = world.Create();
             var x =
-                (i % 32) != 0
+                (i % Chunk) != 0
                     ? 0f
-                    : (i / 32) switch
+                    : (i / Chunk) switch
                     {
                         0 => 1e8f,
                         2 => -1e8f,

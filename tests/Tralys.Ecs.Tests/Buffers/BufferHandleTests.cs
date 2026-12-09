@@ -1,7 +1,26 @@
 namespace Tralys.Ecs.Tests;
 
-public sealed class BufferHandleTests
+public sealed partial class BufferHandleTests
 {
+    [Query]
+    static void Reroute(ref Itinerary itinerary, [Arg] BufferHandle<int> stops) =>
+        itinerary.Stops = stops;
+
+    [Test]
+    public async Task A_query_ref_write_that_replaces_a_buffer_handle_frees_the_old_buffer()
+    {
+        using var world = TestWorlds.Create();
+        var arena = world.Buffers<int>();
+        var entity = world.Create();
+        world.Set(entity, new Position());
+        var old = arena.Allocate(2);
+        world.Set(entity, new Itinerary { Stops = old });
+
+        RunReroute(world, arena.Allocate(3));
+
+        await Assert.That((arena.TryGet(old, out _), arena.LiveCount)).IsEqualTo((false, 1));
+    }
+
     [Test]
     public async Task A_freed_handle_does_not_reach_the_buffer_that_reuses_its_slot()
     {

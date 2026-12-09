@@ -161,7 +161,7 @@ public sealed class TargetPolicyTests
     {
         using var world = TestWorlds.Create();
         world.Observers.OnRelation<CrewOf>(new HearsCrew());
-        var chain = new Entity[80];
+        var chain = new Entity[World.MaxPlaybackRounds + 16];
         chain[0] = world.Create();
         for (var i = 1; i < chain.Length; i++)
         {
@@ -315,18 +315,24 @@ public sealed class TargetPolicyTests
     public async Task A_recorded_destroy_is_guarded_again_once_a_later_one_is_spared()
     {
         using var world = TestWorlds.Create();
-        var first = world.Create();
-        world.Set(first, new Health { Value = 1 });
-        var second = world.Create();
-        world.Set(second, new Position());
-        world.Relate(second, first, new Escorts());
-        world.Relate(world.Create(), second, new Escorts());
+        var chain = new Entity[4];
+        chain[0] = world.Create();
+        for (var i = 1; i < chain.Length; i++)
+        {
+            chain[i] = world.Create();
+            world.Relate(chain[i], chain[i - 1], new Escorts());
+        }
         var buffer = world.RentBuffer(world.runSequence, 0);
-        buffer.Commands.Destroy(first);
-        buffer.Commands.Destroy(second);
+        for (var i = 0; i < chain.Length - 1; i++)
+            buffer.Commands.Destroy(chain[i]);
         world.Submit(buffer);
 
-        await Assert.That(() => world.Playback()).Throws<Exception>();
-        await Assert.That((world.IsLive(first), world.IsLive(second))).IsEqualTo((true, true));
+        var thrown = await Assert
+            .That(() => world.Playback(finalizeDestroys: false))
+            .Throws<AggregateException>();
+        await Assert
+            .That(thrown?.InnerExceptions.Select(e => e.GetType()))
+            .IsEquivalentTo(Enumerable.Repeat(typeof(TargetPolicyException), 3));
+        await Assert.That(chain.All(world.IsLive)).IsTrue();
     }
 }

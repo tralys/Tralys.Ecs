@@ -1214,19 +1214,15 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
-    public async Task A_set_condition_that_can_capture_state_is_flagged()
+    public async Task A_system_condition_that_can_capture_state_is_flagged()
     {
         var ids = await Analyze(
             new RunConditionAnalyzer(),
             """
-            [SystemSet] public sealed class Play;
-            public readonly record struct Tick(double Seconds) : ITickContext;
             public static class Gates
             {
-                public static void Configure(ScheduleBuilder<Tick> builder, bool open) =>
-                    builder
-                        .ConfigureSet<Play>(s => s.RunIf((in RunContext _) => open))
-                        .ConfigureSet<Play>(s => s.RunIf(static (in RunContext _) => true));
+                public static SystemConfig Gate(SystemConfig config, bool open) =>
+                    config.RunIf((in RunContext _) => open).RunIf(static (in RunContext _) => true);
             }
             """
         );

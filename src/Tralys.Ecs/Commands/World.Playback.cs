@@ -29,7 +29,7 @@ public sealed class CommandRejectedException : InvalidOperationException
 
 public sealed partial class World
 {
-    const int MaxPlaybackRounds = 64;
+    internal const int MaxPlaybackRounds = 64;
 
     readonly List<CommandBuffer> buffersById = [];
     readonly List<CommandBuffer> submitted = [];

@@ -5,7 +5,10 @@ public sealed class PlaybackOrderTests
     [Test]
     public async Task Buffers_play_back_by_chunk_order_whatever_order_they_arrive_in()
     {
-        await Assert.That(Run(shuffled: true)).IsEqualTo(Run(shuffled: false));
+        var shuffled = Run(shuffled: true);
+
+        await Assert.That((shuffled.X, shuffled.HasVelocity)).IsEqualTo((3f, false));
+        await Assert.That(shuffled.Log).IsEqualTo(Run(shuffled: false).Log);
     }
 
     [Test]
@@ -50,7 +53,7 @@ public sealed class PlaybackOrderTests
         await Assert.That(string.Join(" ", kinds)).IsEqualTo("Added Replaced");
     }
 
-    static string Run(bool shuffled)
+    static (float X, bool HasVelocity, string Log) Run(bool shuffled)
     {
         using var world = TestWorlds.Logged();
         var tail = new LogTail(world);
@@ -73,6 +76,6 @@ public sealed class PlaybackOrderTests
         var log = new List<string>();
         foreach (var entry in tail.Read())
             log.Add($"{entry.Kind}:{entry.Entity}:{entry.TypeIndex}");
-        return $"{world.Get<Position>(moved).X} {world.Has<Velocity>(toggled)} [{string.Join(" ", log)}]";
+        return (world.Get<Position>(moved).X, world.Has<Velocity>(toggled), string.Join(" ", log));
     }
 }
