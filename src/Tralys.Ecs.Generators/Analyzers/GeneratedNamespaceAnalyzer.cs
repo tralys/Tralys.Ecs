@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -13,6 +14,7 @@ namespace Tralys.Ecs.Generators.Analyzers;
 public sealed class GeneratedNamespaceAnalyzer : DiagnosticAnalyzer
 {
     const string Plumbing = "Tralys.Ecs.Generated";
+    const string AttributeSuffix = "Attribute";
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
         [Diagnostics.HandWrittenPlumbing];
@@ -31,17 +33,20 @@ public sealed class GeneratedNamespaceAnalyzer : DiagnosticAnalyzer
                 || runtime.GivesAccessTo(assembly)
             )
                 return;
+            var names = Names.Of(start.Compilation);
             start.RegisterSyntaxNodeAction(
-                Analyze,
+                node => Analyze(node, names),
                 SyntaxKind.IdentifierName,
                 SyntaxKind.GenericName
             );
         });
     }
 
-    static void Analyze(SyntaxNodeAnalysisContext context)
+    static void Analyze(SyntaxNodeAnalysisContext context, Names names)
     {
         var name = (SimpleNameSyntax)context.Node;
+        if (!names.MayName(name, context.SemanticModel, context.CancellationToken))
+            return;
         if (name.IsVar || name.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null)
             return;
         var model = context.SemanticModel;
@@ -73,5 +78,100 @@ public sealed class GeneratedNamespaceAnalyzer : DiagnosticAnalyzer
         return type is not null
             && Symbols.InRuntime(type)
             && type.ContainingNamespace.ToDisplayString() == Plumbing;
+    }
+
+    // A name binds only to its own spelling, save through an alias, an attribute's short form or a named argument.
+    sealed class Names
+    {
+        readonly HashSet<string> members = new(StringComparer.Ordinal);
+        readonly HashSet<string> parameters = new(StringComparer.Ordinal);
+        readonly ConcurrentDictionary<SyntaxTree, HashSet<string>> aliases = new();
+
+        public static Names Of(Compilation compilation)
+        {
+            var names = new Names();
+            foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+            {
+                if (Symbols.IsRuntime(assembly) && Namespace(assembly) is { } plumbing)
+                {
+                    foreach (var type in plumbing.GetTypeMembers())
+                        names.Add(type);
+                }
+            }
+            return names;
+        }
+
+        static INamespaceSymbol? Namespace(IAssemblySymbol assembly)
+        {
+            INamespaceSymbol? space = assembly.GlobalNamespace;
+            foreach (var part in Plumbing.Split('.'))
+                space = space?.GetNamespaceMembers().FirstOrDefault(n => n.Name == part);
+            return space;
+        }
+
+        void Add(INamedTypeSymbol type)
+        {
+            AddSpelling(members, type.Name);
+            foreach (var member in type.GetMembers())
+            {
+                members.Add(member.Name);
+                var signature = member switch
+                {
+                    IMethodSymbol method => method.Parameters,
+                    IPropertySymbol property => property.Parameters,
+                    _ => [],
+                };
+                foreach (var parameter in signature)
+                    parameters.Add(parameter.Name);
+            }
+            foreach (var nested in type.GetTypeMembers())
+                Add(nested);
+        }
+
+        static void AddSpelling(HashSet<string> set, string name)
+        {
+            set.Add(name);
+            if (
+                name.Length > AttributeSuffix.Length
+                && name.EndsWith(AttributeSuffix, StringComparison.Ordinal)
+            )
+                set.Add(name.Substring(0, name.Length - AttributeSuffix.Length));
+        }
+
+        public bool MayName(SimpleNameSyntax name, SemanticModel model, CancellationToken token)
+        {
+            var text = name.Identifier.ValueText;
+            if (
+                members.Contains(text)
+                || name.Parent is NameColonSyntax && parameters.Contains(text)
+            )
+                return true;
+            if (!aliases.TryGetValue(name.SyntaxTree, out var visible))
+                visible = aliases.GetOrAdd(name.SyntaxTree, Aliases(model, token));
+            return visible.Contains(text);
+        }
+
+        // File-level import scopes carry other files' global aliases; namespace-level ones are read here.
+        static HashSet<string> Aliases(SemanticModel model, CancellationToken token)
+        {
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            var root = (CompilationUnitSyntax)model.SyntaxTree.GetRoot(token);
+            foreach (
+                var directive in root.DescendantNodes(node =>
+                        node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax
+                    )
+                    .OfType<UsingDirectiveSyntax>()
+            )
+            {
+                if (directive.Alias is { } alias)
+                    AddSpelling(found, alias.Name.Identifier.ValueText);
+            }
+            foreach (var scope in model.GetImportScopes(root.EndOfFileToken.SpanStart, token))
+            {
+                foreach (var alias in scope.Aliases)
+                    AddSpelling(found, alias.Name);
+            }
+            return found;
+        }
     }
 }

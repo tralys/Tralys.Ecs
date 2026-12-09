@@ -1,4 +1,6 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Emit;
 using Tralys.Ecs.Generators.Analyzers;
 
@@ -157,6 +159,25 @@ public sealed class WorldReachTests
     }
 
     [Test]
+    public async Task A_borrow_named_only_by_its_using_declaration_is_stale_at_its_dispose()
+    {
+        var stale = await Stale(
+            """
+            public static class Uses
+            {
+                public static void Touch(World world, Entity entity)
+                {
+                    using var edit = world.Edit<Score>(entity);
+                    world.Add<Marked>(entity);
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["edit"]);
+    }
+
+    [Test]
     public async Task Hand_written_code_naming_the_generated_plumbing_is_an_error_once_per_use_and_generated_code_is_not()
     {
         var (_, diagnostics) = await GeneratorHarness.Diagnose(
@@ -177,6 +198,62 @@ public sealed class WorldReachTests
         );
 
         await Assert.That(diagnostics.Select(d => d.Id)).IsEquivalentTo(["TECS0058"]);
+    }
+
+    [Test]
+    public async Task Hand_written_code_naming_the_plumbing_by_another_spelling_is_an_error()
+    {
+        var compilation = GeneratorHarness
+            .Compile(
+                "Spelled",
+                """
+                using Tralys.Ecs;
+                using static Tralys.Ecs.Generated.Plumbing;
+                using SealAttribute = Tralys.Ecs.Generated.MustDisposeAttribute;
+                namespace App;
+                using Gate = Tralys.Ecs.Generated.Plumbing;
+                [Component] public partial struct Score { public int Value; }
+
+                [Seal("it leaks")]
+                public sealed class Sealed { }
+
+                [Tralys.Ecs.Generated.MustDispose(consequence: "it leaks")]
+                public sealed class Named { }
+
+                public static class Uses
+                {
+                    public static OptionalRef<Score> Imported(ref Score score) => OptionalRef(ref score);
+
+                    public static OptionalRef<Score> Aliased(ref Score score) => Gate.OptionalRef(ref score);
+
+                    public static OptionalRef<Score> Global(ref Score score) => Pipe.OptionalRef(ref score);
+                }
+                """,
+                []
+            )
+            .AddSyntaxTrees(
+                CSharpSyntaxTree.ParseText("global using Pipe = Tralys.Ecs.Generated.Plumbing;")
+            );
+        GeneratorHarness.Compiles(compilation);
+
+        var diagnostics = await compilation
+            .WithAnalyzers([new GeneratedNamespaceAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        await Assert
+            .That(
+                diagnostics.Select(d =>
+                    d.Id + " " + d.Location.SourceTree?.GetText().ToString(d.Location.SourceSpan)
+                )
+            )
+            .IsEquivalentTo([
+                "TECS0058 Seal",
+                "TECS0058 MustDispose",
+                "TECS0058 consequence",
+                "TECS0058 OptionalRef",
+                "TECS0058 Gate",
+                "TECS0058 Pipe",
+            ]);
     }
 
     static async Task<MetadataReference> Reference(string name, string source, EmitOptions options)

@@ -322,6 +322,8 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
 
     static void CheckConstructedThrough(OperationAnalysisContext context)
     {
+        if (!Binds(context.Operation))
+            return;
         IEnumerable<(ITypeParameterSymbol, ITypeSymbol)> bindings = context.Operation switch
         {
             IInvocationOperation invocation => Bindings(invocation.TargetMethod),
@@ -374,6 +376,28 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
                 );
         }
     }
+
+    // Most operations name no generic member, so their empty bindings are never listed.
+    static bool Binds(IOperation operation) =>
+        operation switch
+        {
+            IInvocationOperation invocation => Binds(invocation.TargetMethod),
+            IMethodReferenceOperation reference => Binds(reference.Method),
+            IMemberReferenceOperation reference => Binds(reference.Member.ContainingType),
+            IObjectCreationOperation { Type: { } created } => Binds(created),
+            _ => false,
+        };
+
+    static bool Binds(IMethodSymbol method) =>
+        !(method.ReducedFrom ?? method).TypeParameters.IsEmpty || Binds(method.ContainingType);
+
+    static bool Binds(ITypeSymbol? type) =>
+        type switch
+        {
+            IArrayTypeSymbol array => Binds(array.ElementType),
+            INamedTypeSymbol named => !named.TypeParameters.IsEmpty || Binds(named.ContainingType),
+            _ => false,
+        };
 
     static IEnumerable<(ITypeParameterSymbol, ITypeSymbol)> Bindings(IMethodSymbol method)
     {
@@ -693,26 +717,26 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
 sealed class Ownership
 {
     readonly Compilation compilation;
-    readonly Dictionary<ITypeSymbol, List<INamedTypeSymbol>> owners;
+    readonly Lazy<Dictionary<ITypeSymbol, List<INamedTypeSymbol>>> owners;
     readonly Dictionary<string, string> elsewhere;
     readonly Dictionary<IAssemblySymbol, string[]> authorities;
 
     Ownership(
         Compilation compilation,
-        Dictionary<ITypeSymbol, List<INamedTypeSymbol>> owners,
         Dictionary<string, string> elsewhere,
         Dictionary<IAssemblySymbol, string[]> authorities
     )
     {
         this.compilation = compilation;
-        this.owners = owners;
+        owners = new(() => Owners(compilation));
         this.elsewhere = elsewhere;
         this.authorities = authorities;
     }
 
-    public bool Applies => owners.Count > 0 || elsewhere.Count > 0 || authorities.Count > 0;
+    // What references declare is read first, so walking every source type for owners waits until a check needs them.
+    public bool Applies => elsewhere.Count > 0 || authorities.Count > 0 || owners.Value.Count > 0;
 
-    public static Ownership Of(Compilation compilation)
+    static Dictionary<ITypeSymbol, List<INamedTypeSymbol>> Owners(Compilation compilation)
     {
         var owners = new Dictionary<ITypeSymbol, List<INamedTypeSymbol>>(
             SymbolEqualityComparer.Default
@@ -732,7 +756,11 @@ sealed class Ownership
                 }
             }
         }
+        return owners;
+    }
 
+    public static Ownership Of(Compilation compilation)
+    {
         var elsewhere = new Dictionary<string, string>(StringComparer.Ordinal);
         var authorities = new Dictionary<IAssemblySymbol, string[]>(SymbolEqualityComparer.Default);
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
@@ -763,7 +791,7 @@ sealed class Ownership
                 }
             }
         }
-        return new Ownership(compilation, owners, elsewhere, authorities);
+        return new Ownership(compilation, elsewhere, authorities);
     }
 
     public ITypeSymbol? Entity => compilation.GetTypeByMetadataName(Symbols.Entity);
@@ -806,7 +834,7 @@ sealed class Ownership
             governed = true;
         }
         var instances = owners
-            .Where(pair =>
+            .Value.Where(pair =>
                 pair.Key is INamedTypeSymbol closed
                 && SymbolEqualityComparer.Default.Equals(closed.OriginalDefinition, definition)
             )
@@ -836,14 +864,14 @@ sealed class Ownership
     public bool EndsHere(ITypeSymbol type) =>
         type is ITypeParameterSymbol
         || SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly)
-        || owners.ContainsKey(type)
+        || owners.Value.ContainsKey(type)
         || elsewhere.ContainsKey(Symbols.Name(type))
         || type.ContainingAssembly is { } assembly
             && !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
             && authorities.ContainsKey(assembly);
 
     public IEnumerable<INamedTypeSymbol> OwnersOf(ITypeSymbol owned) =>
-        owners.TryGetValue(owned, out var list) ? list : [];
+        owners.Value.TryGetValue(owned, out var list) ? list : [];
 
     public string? Refusal(ITypeSymbol owned)
     {
@@ -864,7 +892,7 @@ sealed class Ownership
 
     public string? Denial(ITypeSymbol written, INamedTypeSymbol? writer)
     {
-        if (owners.TryGetValue(written, out var list))
+        if (owners.Value.TryGetValue(written, out var list))
         {
             for (var type = writer; type is not null; type = type.ContainingType)
             {

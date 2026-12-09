@@ -245,8 +245,9 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             )
         )
             return;
-        var findings = new Findings();
+        var parameters = context.OwningSymbol is IMethodSymbol method ? method.Parameters : [];
         var roots = new HashSet<IOperation>();
+        var blocks = new List<IOperation>();
         foreach (var block in context.OperationBlocks)
         {
             var root = block;
@@ -261,13 +262,13 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                         or OperationKind.PropertyInitializer
                 && roots.Add(root)
             )
-                Walk(
-                    context.GetControlFlowGraph(block),
-                    context.OwningSymbol is IMethodSymbol method ? method.Parameters : [],
-                    findings,
-                    reach
-                );
+                blocks.Add(block);
         }
+        if (!parameters.Any(Handed) && !roots.Any(MayHold))
+            return;
+        var findings = new Findings();
+        foreach (var block in blocks)
+            Walk(context.GetControlFlowGraph(block), parameters, findings, reach);
         foreach (var finding in findings.First)
             context.ReportDiagnostic(
                 Diagnostic.Create(
@@ -638,4 +639,26 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
 
     static bool HoldsBorrow(ILocalSymbol local) =>
         local.RefKind != RefKind.None || Effects.IsBorrow(local.Type);
+
+    // Only a local or parameter that can hold a borrow is ever reported, so a body declaring or naming none needs no graph.
+    static bool MayHold(IOperation root) =>
+        root.DescendantsAndSelf()
+            .Any(operation =>
+                operation switch
+                {
+                    ILocalReferenceOperation reference => HoldsBorrow(reference.Local),
+                    IVariableDeclaratorOperation declarator => HoldsBorrow(declarator.Symbol),
+                    IDeclarationPatternOperation pattern => Holds(pattern.DeclaredSymbol),
+                    IRecursivePatternOperation pattern => Holds(pattern.DeclaredSymbol),
+                    IListPatternOperation pattern => Holds(pattern.DeclaredSymbol),
+                    IParameterReferenceOperation reference => Handed(reference.Parameter),
+                    IAnonymousFunctionOperation lambda => lambda.Symbol.Parameters.Any(Handed),
+                    ILocalFunctionOperation local => local.Symbol.Parameters.Any(Handed),
+                    _ => false,
+                }
+            );
+
+    static bool Holds(ISymbol? declared) => declared is ILocalSymbol local && HoldsBorrow(local);
+
+    static bool Handed(IParameterSymbol parameter) => Effects.IsBorrow(parameter.Type);
 }

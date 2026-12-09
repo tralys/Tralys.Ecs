@@ -294,12 +294,14 @@ public sealed class OwnershipTests
 
                 public class Box<T> where T : new() { public static T Made = new T(); }
                 public sealed class Holder<T>;
+                public static class Shelf<T> where T : new() { public static class Slot { public static T Made = new T(); } }
 
                 public static class Factory
                 {
                     public static T Make<T>() where T : new() => new T();
                     public static object Nested() => Make<Holder<Box<Constructed>>>();
                     public static object Member() => Box<Constructed>.Made;
+                    public static object Enclosed() => Shelf<Constructed>.Slot.Made;
                 }
 
                 public sealed class Inherits : Box<Constructed>;
@@ -314,6 +316,7 @@ public sealed class OwnershipTests
             .IsEquivalentTo([
                 "TECS0056 Factory.Nested",
                 "TECS0056 Factory.Member",
+                "TECS0056 Factory.Enclosed",
                 "TECS0056 Inherits",
             ]);
     }

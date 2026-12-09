@@ -12,8 +12,10 @@ sealed class WorldReach(Compilation compilation)
 {
     const string Anything = "a delegate may call anything";
 
-    readonly Dictionary<ITypeSymbol, string?> holds = new(SymbolEqualityComparer.Default);
-    readonly Dictionary<ITypeSymbol, string?> statics = new(SymbolEqualityComparer.Default);
+    readonly ConcurrentDictionary<ITypeSymbol, string?> holds = new(SymbolEqualityComparer.Default);
+    readonly ConcurrentDictionary<ITypeSymbol, string?> statics = new(
+        SymbolEqualityComparer.Default
+    );
     readonly ConcurrentDictionary<IAssemblySymbol, bool> sees = new(SymbolEqualityComparer.Default);
     readonly ConcurrentDictionary<IMethodSymbol, string?> captures = new(
         SymbolEqualityComparer.Default
@@ -298,30 +300,27 @@ sealed class WorldReach(Compilation compilation)
     {
         if (type is null)
             return null;
-        lock (holds)
-        {
-            if (!holds.TryGetValue(type, out var found))
-                holds[type] = found = Search(type, new(SymbolEqualityComparer.Default));
-            return found;
-        }
+        return holds.TryGetValue(type, out var found)
+            ? found
+            : holds.GetOrAdd(type, Search(type, new(SymbolEqualityComparer.Default)));
     }
 
     string? StaticRoute(INamedTypeSymbol? type)
     {
         if (type is null || !Sees(type.ContainingAssembly))
             return null;
-        lock (holds)
-        {
-            if (!statics.TryGetValue(type, out var found))
-                statics[type] = found = Members(type, false)
-                    .Select(held =>
-                        Search(held.Type, new(SymbolEqualityComparer.Default)) is { } route
-                            ? Hop(type, held.Name, route)
-                            : null
-                    )
-                    .FirstOrDefault(route => route is not null);
+        if (statics.TryGetValue(type, out var found))
             return found;
-        }
+        return statics.GetOrAdd(
+            type,
+            Members(type, false)
+                .Select(held =>
+                    Search(held.Type, new(SymbolEqualityComparer.Default)) is { } route
+                        ? Hop(type, held.Name, route)
+                        : null
+                )
+                .FirstOrDefault(route => route is not null)
+        );
     }
 
     // A type seen again is already being followed; only whole searches are remembered, since one cut off by a cycle reads null.
