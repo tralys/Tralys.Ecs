@@ -73,4 +73,4 @@ A handle is usable while `IsLive`: it exists and neither it nor an ancestor is p
 
 ## Generated code
 
-The generator emits into the consumer assembly; `Tralys.Ecs.Generated` holds the runtime plumbing it calls (`Plumbing`, factories, `[Effect]`). Hand-written code does not use that namespace. `tests/Tralys.Ecs.Aot.Smoke/Generated/` is checked in: its diff shows what each emitter change does to real output.
+The generator emits into the consumer assembly; `Tralys.Ecs.Generated` holds the runtime plumbing it calls (`Plumbing`, factories, `[Effect]`). Hand-written code does not use that namespace (TECS0058), unless the runtime grants its assembly internals. `tests/Tralys.Ecs.Aot.Smoke/Generated/` is checked in: its diff shows what each emitter change does to real output.

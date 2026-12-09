@@ -363,6 +363,14 @@ static class Diagnostics
         WellKnownDiagnosticTags.NotConfigurable
     );
 
+    public static readonly DiagnosticDescriptor HandWrittenPlumbing = Make(
+        "TECS0058",
+        Usage,
+        DiagnosticSeverity.Error,
+        "Hand-written code uses the plumbing generated code calls",
+        "'{0}' is in Tralys.Ecs.Generated, which only generated code may use, since what it makes is sound only where the generator puts it; use the World API or the generated accessors"
+    );
+
     public static readonly DiagnosticDescriptor MutationThroughReadonlyReference = Make(
         "TECS0046",
         Usage,
