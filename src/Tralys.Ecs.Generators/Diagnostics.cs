@@ -144,7 +144,7 @@ static class Diagnostics
         Usage,
         DiagnosticSeverity.Warning,
         "Ref from the world used after a call that can move its storage",
-        "'{0}' was taken from the world before '{1}', which can move the storage it points into, so it may read another entity's row; take it again after that call, or copy the value out with TryGet"
+        "'{0}' was taken from the world before '{1}', which can move the storage it points into{2}, so it may read another entity's row; {3}"
     );
 
     public static readonly DiagnosticDescriptor InvalidQuery = Make(

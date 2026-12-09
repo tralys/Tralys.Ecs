@@ -6,14 +6,16 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Tralys.Ecs.Generators.Analyzers;
 
-readonly record struct Move(int Storage, string Label);
+readonly record struct Move(int Storage, string Label, string? Why = null);
 
 sealed class WorldReach(Compilation compilation)
 {
-    readonly Dictionary<ITypeSymbol, bool> holds = new(SymbolEqualityComparer.Default);
-    readonly Dictionary<ITypeSymbol, bool> statics = new(SymbolEqualityComparer.Default);
+    const string Anything = "a delegate may call anything";
+
+    readonly Dictionary<ITypeSymbol, string?> holds = new(SymbolEqualityComparer.Default);
+    readonly Dictionary<ITypeSymbol, string?> statics = new(SymbolEqualityComparer.Default);
     readonly ConcurrentDictionary<IAssemblySymbol, bool> sees = new(SymbolEqualityComparer.Default);
-    readonly ConcurrentDictionary<IMethodSymbol, bool> captures = new(
+    readonly ConcurrentDictionary<IMethodSymbol, string?> captures = new(
         SymbolEqualityComparer.Default
     );
     readonly Lazy<Compilation> everything = new(() =>
@@ -30,9 +32,9 @@ sealed class WorldReach(Compilation compilation)
                 TargetMethod: { MethodKind: MethodKind.DelegateInvoke } invoke
             }
         )
-            return new Move(Effects.Moves, EffectGraph.Name(invoke));
+            return new Move(Effects.Moves, EffectGraph.Name(invoke), Anything);
         if (operation is IFunctionPointerInvocationOperation pointer)
-            return new Move(Effects.Moves, pointer.Target.Syntax.ToString());
+            return new Move(Effects.Moves, pointer.Target.Syntax.ToString(), Anything);
         var move = default(Move);
         foreach (var callee in EffectGraph.Callees(operation))
         {
@@ -58,19 +60,27 @@ sealed class WorldReach(Compilation compilation)
         var label = EffectGraph.Name(method);
         arguments = [.. arguments.Where(a => !Empty(a))];
         if (arguments.Any(a => a.Type is { TypeKind: TypeKind.Delegate }))
-            return new Move(Effects.Moves, label);
+            return new Move(
+                Effects.Moves,
+                label,
+                "it is handed a delegate, which may call anything"
+            );
         if (Effects.Declared(method) is { } declared)
             return new Move(declared & Effects.Moves, label);
-        var reaches = Symbols.InRuntime(method)
+        var why = Symbols.InRuntime(method)
             ? method.MethodKind is MethodKind.Ordinary or MethodKind.Constructor
-                && (Foreign(instance?.Type) || arguments.Any(a => Foreign(a.Type)))
-                && Reaches(method, instance, arguments)
-            : !Trivial(method, arguments)
-                && (
-                    Dispatched(method, instance)
-                    || (Sees(method.ContainingAssembly) && Reaches(method, instance, arguments))
-                );
-        return reaches ? new Move(Effects.Moves, label) : default;
+            && (Foreign(instance?.Type) || arguments.Any(a => Foreign(a.Type)))
+                ? Reaches(method, instance, arguments)
+                : null
+            : Trivial(method, arguments)
+                ? null
+                : Dispatched(method, instance)
+                    ?? (
+                        Sees(method.ContainingAssembly)
+                            ? Reaches(method, instance, arguments)
+                            : null
+                    );
+        return why is null ? default : new Move(Effects.Moves, label, why);
     }
 
     static (IMethodSymbol? Method, IOperation Receiver)? Implementation(
@@ -125,48 +135,85 @@ sealed class WorldReach(Compilation compilation)
         return argument is ILiteralOperation or IDefaultValueOperation;
     }
 
-    bool Dispatched(IMethodSymbol method, IOperation? instance)
+    string? Dispatched(IMethodSymbol method, IOperation? instance)
     {
         if (!(method.IsAbstract || method.IsVirtual || method.IsOverride) || method.IsSealed)
-            return false;
+            return null;
+        var implemented = method.ContainingType.TypeKind == TypeKind.Interface;
         // An interface is implemented anywhere; a class virtual rooted outside code built on the runtime is taken to stay outside it.
-        if (
-            method.ContainingType.TypeKind != TypeKind.Interface
-            && !Sees(Root(method).ContainingAssembly)
-        )
-            return false;
-        if (method.IsStatic)
-            return true;
-        return instance?.Type
+        if (!implemented && !Sees(Root(method).ContainingAssembly))
+            return null;
+        var dispatched =
+            method.IsStatic
+            || instance?.Type
                 is not (
                     INamedTypeSymbol { IsValueType: true }
                     or INamedTypeSymbol { IsSealed: true }
                 )
-            && instance is not IInstanceReferenceOperation { Syntax: BaseExpressionSyntax };
+                && instance is not IInstanceReferenceOperation { Syntax: BaseExpressionSyntax };
+        return !dispatched ? null
+            : implemented ? "any implementation of it may reach a world"
+            : "an override of it may reach a world";
     }
 
-    static IMethodSymbol Root(IMethodSymbol method)
+    static ISymbol Root(ISymbol member)
     {
-        var root = method.OriginalDefinition;
-        while (root.OverriddenMethod is { } overridden)
+        var root = member.OriginalDefinition;
+        while (Overridden(root) is { } overridden)
             root = overridden.OriginalDefinition;
         return root;
     }
 
-    bool Reaches(IMethodSymbol method, IOperation? instance, IOperation[] arguments)
+    static ISymbol? Overridden(ISymbol member) =>
+        member switch
+        {
+            IMethodSymbol method => method.OverriddenMethod,
+            IPropertySymbol property => property.OverriddenProperty,
+            IEventSymbol @event => @event.OverriddenEvent,
+            _ => null,
+        };
+
+    string? Reaches(IMethodSymbol method, IOperation? instance, IOperation[] arguments)
     {
-        if (
-            !method.IsStatic
-            && method.MethodKind != MethodKind.Constructor
-            && (
-                Holds(instance?.Type)
-                || Holds(method.ContainingType)
-                || (method.MethodKind == MethodKind.LocalFunction && Captures(method))
-            )
-        )
-            return true;
-        return HoldsStatic(method.ContainingType) || arguments.Any(a => Holds(a.Type));
+        if (!method.IsStatic && method.MethodKind != MethodKind.Constructor)
+        {
+            if (Route(instance?.Type) is { } held)
+                return Through(Operand(instance), held);
+            if (Route(method.ContainingType) is { } own)
+                return Through("this", own);
+            if (method.MethodKind == MethodKind.LocalFunction && Captures(method) is { } captured)
+                return Through(null, captured);
+        }
+        if (StaticRoute(method.ContainingType) is { } shared)
+            return Through(null, shared);
+        foreach (var argument in arguments)
+        {
+            if (Route(argument.Type) is { } passed)
+                return Through(Operand(argument), passed);
+        }
+        return null;
     }
+
+    static string Through(string? operand, string route) =>
+        "it reaches a world through " + (operand is null ? route : operand + " → " + route);
+
+    static string? Operand(IOperation? operation)
+    {
+        while (operation is IConversionOperation conversion)
+            operation = conversion.Operand;
+        return operation switch
+        {
+            ILocalReferenceOperation local => local.Local.Name,
+            IParameterReferenceOperation parameter => parameter.Parameter.Name,
+            IFieldReferenceOperation field => field.Field.Name,
+            IPropertyReferenceOperation property => property.Property.Name,
+            IInstanceReferenceOperation => "this",
+            _ => null,
+        };
+    }
+
+    static string Display(ITypeSymbol type) =>
+        type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
 
     // Consumer code the runtime is handed may call back into anything it holds.
     bool Foreign(ITypeSymbol? type) =>
@@ -190,7 +237,7 @@ sealed class WorldReach(Compilation compilation)
             method.MethodKind == MethodKind.PropertyGet
             && !(
                 method.AssociatedSymbol is IPropertySymbol { IsIndexer: true }
-                && arguments.Any(a => Holds(a.Type))
+                && arguments.Any(a => Route(a.Type) is not null)
             )
         )
         || (
@@ -212,34 +259,45 @@ sealed class WorldReach(Compilation compilation)
                     && method.DeclaringSyntaxReferences[0].GetSyntax()
                         is AccessorDeclarationSyntax { Body: null, ExpressionBody: null }
                 )
+                || (
+                    method.DeclaringSyntaxReferences.IsEmpty
+                    && Symbols.Has(method, Symbols.CompilerGenerated)
+                )
             )
         );
 
-    bool Captures(IMethodSymbol local) =>
+    string? Captures(IMethodSymbol local) =>
         captures.GetOrAdd(
             local,
             l =>
-                l.DeclaringSyntaxReferences.Any(reference =>
-                    reference.GetSyntax() is LocalFunctionStatementSyntax syntax
-                    && compilation.GetSemanticModel(syntax.SyntaxTree).AnalyzeDataFlow(syntax)
-                        is { Succeeded: true } flow
-                    && flow.CapturedInside.Any(captured =>
-                        Holds(
-                            captured switch
-                            {
-                                ILocalSymbol variable => variable.Type,
-                                IParameterSymbol parameter => parameter.Type,
-                                _ => null,
-                            }
-                        )
+                (
+                    from reference in l.DeclaringSyntaxReferences
+                    let syntax = reference.GetSyntax() as LocalFunctionStatementSyntax
+                    where syntax is not null
+                    let flow = compilation
+                        .GetSemanticModel(syntax.SyntaxTree)
+                        .AnalyzeDataFlow(syntax)
+                    where flow is { Succeeded: true }
+                    from captured in flow.CapturedInside
+                    let route = Route(
+                        captured switch
+                        {
+                            ILocalSymbol variable => variable.Type,
+                            IParameterSymbol parameter => parameter.Type,
+                            _ => null,
+                        }
                     )
-                )
+                    where route is not null
+                    select captured.Name + " → " + route
+                ).FirstOrDefault()
         );
 
-    public bool Holds(ITypeSymbol? type)
+    /// <summary>How a value of <paramref name="type"/> may reach a world, as a chain of the members it is held through; null when it
+    /// cannot.</summary>
+    public string? Route(ITypeSymbol? type)
     {
         if (type is null)
-            return false;
+            return null;
         lock (holds)
         {
             if (!holds.TryGetValue(type, out var found))
@@ -248,46 +306,114 @@ sealed class WorldReach(Compilation compilation)
         }
     }
 
-    bool HoldsStatic(INamedTypeSymbol? type)
+    string? StaticRoute(INamedTypeSymbol? type)
     {
         if (type is null || !Sees(type.ContainingAssembly))
-            return false;
+            return null;
         lock (holds)
         {
             if (!statics.TryGetValue(type, out var found))
                 statics[type] = found = Members(type, false)
-                    .Any(held => Search(held, new(SymbolEqualityComparer.Default)));
+                    .Select(held =>
+                        Search(held.Type, new(SymbolEqualityComparer.Default)) is { } route
+                            ? Hop(type, held.Name, route)
+                            : null
+                    )
+                    .FirstOrDefault(route => route is not null);
             return found;
         }
     }
 
-    // A type seen again is already being followed; only whole searches are remembered, since one cut off by a cycle reads false.
-    bool Search(ITypeSymbol type, HashSet<ITypeSymbol> seen)
+    // A type seen again is already being followed; only whole searches are remembered, since one cut off by a cycle reads null.
+    string? Search(ITypeSymbol type, HashSet<ITypeSymbol> seen)
     {
         if (holds.TryGetValue(type, out var known))
             return known;
         if (!seen.Add(type))
-            return false;
-        return type switch
+            return null;
+        switch (type)
         {
-            IArrayTypeSymbol array => Search(array.ElementType, seen),
-            ITypeParameterSymbol parameter => parameter.ConstraintTypes.Any(c => Search(c, seen)),
-            INamedTypeSymbol { TypeKind: TypeKind.Delegate } => true,
-            INamedTypeSymbol named => Symbols.Implements(named, Symbols.EntityView)
-                || named.TypeArguments.Any(argument => Search(argument, seen))
-                || (
-                    Symbols.InRuntime(named)
-                        ? Exposes(named, seen)
-                        : Sees(named.ContainingAssembly)
-                            && (Open(named) || Members(named, true).Any(held => Search(held, seen)))
-                ),
-            _ => false,
-        };
+            case IArrayTypeSymbol array:
+                return Search(array.ElementType, seen);
+            case ITypeParameterSymbol parameter:
+                return parameter
+                    .ConstraintTypes.Select(c => Search(c, seen))
+                    .FirstOrDefault(route => route is not null);
+            case INamedTypeSymbol { TypeKind: TypeKind.Delegate } handler:
+                return Display(handler) + ", a delegate that may call anything";
+            case INamedTypeSymbol named:
+                if (Symbols.Implements(named, Symbols.EntityView))
+                    return Display(named);
+                foreach (var argument in named.TypeArguments)
+                {
+                    if (Search(argument, seen) is { } inner)
+                        return inner;
+                }
+                if (Symbols.InRuntime(named))
+                    return Exposes(named, seen) ? Display(named) : null;
+                if (!Sees(named.ContainingAssembly))
+                    return null;
+                if (Open(named) is { } open)
+                    return open;
+                foreach (var held in Members(named, true))
+                {
+                    if (Search(held.Type, seen) is { } route)
+                        return Hop(named, held.Name, route);
+                }
+                return null;
+            default:
+                return null;
+        }
     }
 
-    static bool Open(INamedTypeSymbol type) =>
-        type.TypeKind == TypeKind.Interface
-        || (type.TypeKind == TypeKind.Class && !type.IsSealed && !type.IsStatic);
+    static string Hop(INamedTypeSymbol type, string member, string route) =>
+        Display(type) + "." + member + " → " + route;
+
+    // A subclass runs in place of the type's own code only where it overrides, and a virtual rooted outside runtime-built code stays there.
+    string? Open(INamedTypeSymbol type)
+    {
+        if (type.TypeKind == TypeKind.Interface)
+            return Display(type) + ", an interface whose implementations may hold one";
+        if (type.TypeKind != TypeKind.Class || type.IsSealed || type.IsStatic)
+            return null;
+        var closed = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        for (
+            INamedTypeSymbol? current = Complete(type);
+            current is not null;
+            current = current.BaseType
+        )
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (
+                    member.IsStatic
+                    || member
+                        is not (
+                            IMethodSymbol { MethodKind: MethodKind.Ordinary }
+                            or IPropertySymbol
+                            or IEventSymbol
+                        )
+                    || closed.Contains(member.OriginalDefinition)
+                )
+                    continue;
+                if (member.IsSealed)
+                {
+                    for (var over = Overridden(member); over is not null; over = Overridden(over))
+                        closed.Add(over.OriginalDefinition);
+                    continue;
+                }
+                if (
+                    (member.IsVirtual || member.IsAbstract || member.IsOverride)
+                    && Sees(Root(member).ContainingAssembly)
+                )
+                    return Display(type)
+                        + ", whose '"
+                        + member.Name
+                        + "' a subclass may override to reach one";
+            }
+        }
+        return null;
+    }
 
     // A runtime type is reached only through its public members, whose declared effects the build verifies.
     bool Exposes(INamedTypeSymbol type, HashSet<ITypeSymbol> seen)
@@ -304,14 +430,15 @@ sealed class WorldReach(Compilation compilation)
                         || (
                             method.MethodKind == MethodKind.Ordinary
                             && (
-                                Search(method.ReturnType, seen)
+                                Search(method.ReturnType, seen) is not null
                                 || method.Parameters.Any(p =>
-                                    p.RefKind is RefKind.Out or RefKind.Ref && Search(p.Type, seen)
+                                    p.RefKind is RefKind.Out or RefKind.Ref
+                                    && Search(p.Type, seen) is not null
                                 )
                             )
                         ),
-                    IFieldSymbol field => Search(field.Type, seen),
-                    IPropertySymbol property => Search(property.Type, seen),
+                    IFieldSymbol field => Search(field.Type, seen) is not null,
+                    IPropertySymbol property => Search(property.Type, seen) is not null,
                     _ => false,
                 };
                 if (reaches)
@@ -330,20 +457,27 @@ sealed class WorldReach(Compilation compilation)
             || compilation.GetMetadataReference(assembly) is not { } reference
         )
             return type;
+        if (
+            everything.Value.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol full
+            || full.GetTypeByMetadataName(Symbols.MetadataName(type.OriginalDefinition))
+                is not { } found
+        )
+            return type;
         return
-            everything.Value.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol full
-            && full.GetTypeByMetadataName(Symbols.MetadataName(type.OriginalDefinition))
-                is { } found
+            !type.IsGenericType
+            || type.IsUnboundGenericType
+            || type.ContainingType is { IsGenericType: true }
             ? found
-            : type;
+            : found.Construct([.. type.TypeArguments]);
     }
 
-    IEnumerable<ITypeSymbol> Members(INamedTypeSymbol type, bool instance)
+    // Each base is completed on its own, since a source type's metadata bases are imported without their private fields.
+    IEnumerable<(string Name, ITypeSymbol Type)> Members(INamedTypeSymbol type, bool instance)
     {
         for (
             INamedTypeSymbol? current = Complete(type);
             current is not null;
-            current = current.BaseType
+            current = current.BaseType is { } next ? Complete(next) : null
         )
         {
             foreach (var member in current.GetMembers())
@@ -353,20 +487,28 @@ sealed class WorldReach(Compilation compilation)
                 switch (member)
                 {
                     case IFieldSymbol field:
-                        yield return field.Type;
+                        yield return (Source(field), field.Type);
                         break;
                     case IPropertySymbol property:
-                        yield return property.Type;
+                        yield return (property.Name, property.Type);
                         break;
                     case IMethodSymbol { MethodKind: MethodKind.Constructor } constructor
                         when instance && Primary(constructor):
                         foreach (var parameter in constructor.Parameters)
-                            yield return parameter.Type;
+                            yield return (parameter.Name, parameter.Type);
                         break;
                 }
             }
         }
     }
+
+    static string Source(IFieldSymbol field) =>
+        field.AssociatedSymbol?.Name
+        ?? (
+            field.Name.StartsWith("<") && field.Name.IndexOf('>') is > 1 and var end
+                ? field.Name.Substring(1, end - 1)
+                : field.Name
+        );
 
     // A primary constructor's parameters may be captured without a field in source; any other constructor stores only into members.
     static bool Primary(IMethodSymbol constructor) =>

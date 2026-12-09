@@ -81,6 +81,8 @@ static class Symbols
     public const string EffectAttribute = "Tralys.Ecs.Generated.EffectAttribute";
     public const string EffectFlags = "Tralys.Ecs.Generated.Effects";
     public const string BorrowAttribute = "Tralys.Ecs.Generated.BorrowAttribute";
+    public const string CompilerGenerated =
+        "System.Runtime.CompilerServices.CompilerGeneratedAttribute";
     public const string MustDisposeAttribute = "Tralys.Ecs.Generated.MustDisposeAttribute";
     public const string ModuleManifest = "Tralys.Ecs.Generated.ComponentModuleManifestAttribute";
     public const string Owns = "Tralys.Ecs.OwnsAttribute`1";

@@ -13,4 +13,8 @@ public sealed class EffectAttribute(Effects effects) : Attribute
 /// <summary>Marks a type whose instances point into world storage, so the analyzer treats a local holding one as a borrow that a later
 /// move of that storage invalidates.</summary>
 [AttributeUsage(AttributeTargets.Struct, Inherited = false)]
-public sealed class BorrowAttribute : Attribute;
+public sealed class BorrowAttribute : Attribute
+{
+    /// <summary>Whether instances are made only inside a walk, where nothing moves, so one is never stale.</summary>
+    public bool WalkOnly { get; init; }
+}

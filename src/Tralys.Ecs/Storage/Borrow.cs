@@ -80,7 +80,7 @@ internal readonly struct BorrowCheck
 }
 
 /// <summary>A writable optional query term. Generated queries stamp the row on release only if the value changed.</summary>
-[Borrow]
+[Borrow(WalkOnly = true)]
 public readonly ref struct OptionalRef<T>
     where T : struct, IMutableComponent
 {

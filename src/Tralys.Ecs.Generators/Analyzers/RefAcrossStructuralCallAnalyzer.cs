@@ -11,7 +11,8 @@ namespace Tralys.Ecs.Generators.Analyzers;
 /// declares a move of the borrow's storage, a call into code outside the runtime that can reach a world handle through its receiver, its
 /// arguments, its captures or its type's fields, and a delegate all count. Any two world handles may name the same world. Uses are
 /// checked along every control-flow path, loop back-edges, exception handlers and finally blocks included. Query and collect bodies,
-/// chunk kernels and the body of a hand-written walk over a query are exempt: nothing moves while a walk is open.</summary>
+/// chunk kernels and the body of a hand-written walk over a query are exempt, as is a borrow of a type only a walk hands out: nothing
+/// moves while a walk is open.</summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
 {
@@ -31,7 +32,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    readonly record struct Borrow(int MovedBy, string? StaleBy);
+    readonly record struct Borrow(int MovedBy, string? StaleBy, string? Why);
 
     // A borrow is held by a local, a parameter, or a flow capture the graph makes for a conditional ref.
     sealed class Holders : IEqualityComparer<object>
@@ -51,17 +52,17 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
 
     sealed class Findings
     {
-        public readonly Dictionary<ISymbol, (IOperation Use, string By)> First = new(
+        public readonly Dictionary<ISymbol, (IOperation Use, string By, string? Why)> First = new(
             SymbolEqualityComparer.Default
         );
 
-        public void Report(ISymbol holder, IOperation use, string by)
+        public void Report(ISymbol holder, IOperation use, string by, string? why)
         {
             if (
                 !First.TryGetValue(holder, out var known)
                 || use.Syntax.SpanStart < known.Use.Syntax.SpanStart
             )
-                First[holder] = (use, by);
+                First[holder] = (use, by, why);
         }
     }
 
@@ -273,7 +274,11 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                     Diagnostics.RefAcrossStructuralCall,
                     finding.Value.Use.Syntax.GetLocation(),
                     finding.Key.Name,
-                    finding.Value.By
+                    finding.Value.By,
+                    finding.Value.Why is { } why ? " (" + why + ")" : "",
+                    finding.Key is IParameterSymbol
+                        ? "it was handed in, so pass the entity instead and take it after that call, or keep that call from reaching a world"
+                        : "take it again after that call, or copy the value out with TryGet"
                 )
             );
     }
@@ -362,7 +367,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         foreach (var parameter in parameters)
         {
             if (parameter.RefKind != RefKind.Out && Effects.IsBorrow(parameter.Type))
-                state[parameter] = new Borrow(MovedBy(parameter.Type, RefKind.None), null);
+                state[parameter] = new Borrow(MovedBy(parameter.Type, RefKind.None), null, null);
         }
         return state;
     }
@@ -440,10 +445,10 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 continue;
             }
             var movedBy = known.MovedBy | pair.Value.MovedBy;
-            var staleBy = known.StaleBy ?? pair.Value.StaleBy;
-            if (movedBy != known.MovedBy || staleBy != known.StaleBy)
+            var stale = known.StaleBy is null ? pair.Value : known;
+            if (movedBy != known.MovedBy || stale.StaleBy != known.StaleBy)
             {
-                into[pair.Key] = new Borrow(movedBy, staleBy);
+                into[pair.Key] = new Borrow(movedBy, stale.StaleBy, stale.Why);
                 changed = true;
             }
         }
@@ -505,7 +510,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                     && state.TryGetValue(holder, out var held)
                     && held.StaleBy is { } by
                 )
-                    findings?.Report(holder, operation, by);
+                    findings?.Report(holder, operation, by, held.Why);
                 return;
         }
         foreach (var child in Children(operation))
@@ -514,7 +519,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             return;
         var move = moves(operation);
         if (move.Storage != 0)
-            Invalidate(state, move.Storage, move.Label);
+            Invalidate(state, move);
     }
 
     // An assignment stores into its target after its value has run.
@@ -548,13 +553,13 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             _ => null,
         };
 
-    static void Invalidate(Dictionary<object, Borrow> state, int moves, string name)
+    static void Invalidate(Dictionary<object, Borrow> state, Move move)
     {
         foreach (var holder in state.Keys.ToArray())
         {
             var borrow = state[holder];
-            if (borrow.StaleBy is null && (borrow.MovedBy & moves) != 0)
-                state[holder] = borrow with { StaleBy = name };
+            if (borrow.StaleBy is null && (borrow.MovedBy & move.Storage) != 0)
+                state[holder] = borrow with { StaleBy = move.Label, Why = move.Why };
         }
     }
 
@@ -578,23 +583,25 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 case IFlowCaptureReferenceOperation capture:
                     return state.TryGetValue(capture.Id, out var captured) ? captured : null;
                 case IInvocationOperation invocation
-                    when MovedBy(
-                        invocation.TargetMethod.ReturnType,
-                        invocation.TargetMethod.RefKind
-                    )
-                        is var kinds
-                            and not 0:
-                    return new Borrow(kinds, null);
+                    when !Effects.WalkOnly(invocation.Instance?.Type)
+                        && MovedBy(
+                            invocation.TargetMethod.ReturnType,
+                            invocation.TargetMethod.RefKind
+                        )
+                            is var kinds
+                                and not 0:
+                    return new Borrow(kinds, null, null);
                 case IPropertyReferenceOperation property
-                    when MovedBy(property.Property.Type, property.Property.RefKind)
-                        is var kinds
-                            and not 0:
+                    when !Effects.WalkOnly(property.Instance?.Type)
+                        && MovedBy(property.Property.Type, property.Property.RefKind)
+                            is var kinds
+                                and not 0:
                     if (
                         Holder(EffectGraph.Unwrap(property.Instance)) is { } owner
                         && state.TryGetValue(owner, out var inner)
                     )
                         return inner;
-                    return new Borrow(kinds, null);
+                    return new Borrow(kinds, null, null);
                 default:
                     return null;
             }
@@ -605,7 +612,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
     {
         if (byRef != RefKind.None)
             return Stored(type);
-        if (!Effects.IsBorrow(type))
+        if (!Effects.IsBorrow(type) || Effects.WalkOnly(type))
             return 0;
         var kinds = 0;
         foreach (var argument in ((INamedTypeSymbol)type).TypeArguments)

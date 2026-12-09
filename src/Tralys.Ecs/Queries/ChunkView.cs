@@ -283,7 +283,7 @@ public readonly ref struct ChunkContext
 
 /// <summary>A chunk's column of <typeparamref name="T"/>. The indexer reads; <see cref="Edit"/> writes one row and, on dispose, stamps it
 /// and moves its index entries only if its value changed.</summary>
-[Borrow]
+[Borrow(WalkOnly = true)]
 public readonly ref struct TrackedSpan<T>
     where T : struct, IMutableComponent
 {
@@ -409,7 +409,7 @@ public readonly ref struct TrackedSpan<T>
 
 /// <summary>A write to one row of a <see cref="TrackedSpan{T}"/>.</summary>
 [MustDispose("its change stamp and index update are lost")]
-[Borrow]
+[Borrow(WalkOnly = true)]
 public ref struct ColumnEdit<T>
     where T : struct, IMutableComponent
 {
@@ -439,6 +439,7 @@ public ref struct ColumnEdit<T>
 
 /// <summary>Sparse storage of <typeparamref name="T"/> seen from a query body. <see cref="Find"/> reads; <see cref="Edit"/> writes and, on
 /// dispose, stamps and moves index entries only if the value changed.</summary>
+[Borrow(WalkOnly = true)]
 public readonly ref struct SparseTerm<T>
     where T : struct, IComponent
 {
@@ -577,7 +578,7 @@ public readonly ref struct SparseTerm<T>
 
 /// <summary>A write to one entity's value of a <see cref="SparseTerm{T}"/>.</summary>
 [MustDispose("its change stamp and index update are lost")]
-[Borrow]
+[Borrow(WalkOnly = true)]
 public ref struct SparseEdit<T>
     where T : struct, IComponent
 {

@@ -59,4 +59,9 @@ static class Effects
     public static bool IsBorrow(ITypeSymbol? type) =>
         type is INamedTypeSymbol named
         && Symbols.Has(named.OriginalDefinition, Symbols.BorrowAttribute);
+
+    public static bool WalkOnly(ITypeSymbol? type) =>
+        type is INamedTypeSymbol named
+        && Symbols.Attribute(named.OriginalDefinition, Symbols.BorrowAttribute) is { } borrow
+        && borrow.NamedArguments.Any(a => a is { Key: "WalkOnly", Value.Value: true });
 }

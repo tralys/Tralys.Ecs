@@ -7,3 +7,5 @@ Tralys.Ecs.Generated.SystemManifestAttribute
 Tralys.Ecs.Generated.SystemManifestAttribute.Sets.get -> System.Type![]!
 Tralys.Ecs.Generated.SystemManifestAttribute.SystemManifestAttribute(System.Type![]! systems, System.Type![]! sets) -> void
 Tralys.Ecs.Generated.SystemManifestAttribute.Systems.get -> System.Type![]!
+Tralys.Ecs.Generated.BorrowAttribute.WalkOnly.get -> bool
+Tralys.Ecs.Generated.BorrowAttribute.WalkOnly.init -> void
