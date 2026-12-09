@@ -230,6 +230,8 @@ using (var pool = new WorkerPool(workers: 2))
     );
 }
 
+Tralys.Ecs.Aot.Smoke.Examples.ExampleChecks.Run(Check);
+
 foreach (var failure in failures)
     Console.Error.WriteLine("FAILED: " + failure);
 Console.WriteLine(

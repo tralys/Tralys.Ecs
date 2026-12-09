@@ -2,7 +2,7 @@
 #nullable enable
 #pragma warning disable
 
-[assembly: global::Tralys.Ecs.Generated.ComponentModuleManifest(new string[] { "Tralys.Ecs.Downstream.Fixture.Crate<int>" })]
+[assembly: global::Tralys.Ecs.Generated.ComponentModuleManifest(new string[] { "Tralys.Ecs.Aot.Smoke.Examples.Clock", "Tralys.Ecs.Aot.Smoke.Examples.Frozen", "Tralys.Ecs.Aot.Smoke.Examples.Item", "Tralys.Ecs.Aot.Smoke.Examples.Position", "Tralys.Ecs.Aot.Smoke.Examples.Selected", "Tralys.Ecs.Aot.Smoke.Examples.Targets", "Tralys.Ecs.Aot.Smoke.Examples.Unit", "Tralys.Ecs.Aot.Smoke.Examples.Velocity", "Tralys.Ecs.Aot.Smoke.Examples.Visible", "Tralys.Ecs.Downstream.Fixture.Crate<int>" })]
 
 namespace Tralys.Ecs.Aot.Smoke;
 
@@ -14,36 +14,153 @@ public static class EcsModule
     #else
     const bool Optimized = true;
     #endif
-    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [D0()], optimized: Optimized);
+    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [D0(), D1(), D2(), D3(), D4(), D5(), D6(), D7(), D8(), D9()], optimized: Optimized);
 
     /// <summary>This assembly's module and those of every assembly it references, for <c>Registry.Build(EcsModule.All)</c>.</summary>
     public static readonly global::Tralys.Ecs.ComponentModule[] All = [Module, .. global::Tralys.Ecs.Downstream.Fixture.EcsModule.All];
 
     static global::Tralys.Ecs.ComponentDescriptor D0() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Clock>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Clock",
+                1,
+                3083522758568730801UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsBufferHandles(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsBufferOps(),
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D1() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Frozen>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Frozen.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Frozen",
+                1,
+                645223143103797797UL,
+                [],
+                [],
+                [],
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D2() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Item>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Item",
+                1,
+                11288802537309714264UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsBufferHandles(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsBufferOps(),
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D3() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Position>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Position",
+                1,
+                2787909319391120697UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsBufferHandles(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsBufferOps(),
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D4() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Selected>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Selected.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Selected",
+                1,
+                645223143103797797UL,
+                [],
+                [],
+                [],
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D5() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Targets>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Targets",
+                1,
+                13135179412758241292UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsBufferHandles(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsBufferOps(),
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D6() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Unit>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Unit",
+                1,
+                3370088778524912099UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsBufferHandles(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsBufferOps(),
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D7() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Velocity>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Velocity",
+                1,
+                2787909319391120697UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsBufferHandles(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsBufferOps(),
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D8() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Visible>(
+            global::Tralys.Ecs.Aot.Smoke.Examples.Visible.__EcsInfo(
+                "Tralys.Ecs.Aot.Smoke.Examples.Visible",
+                1,
+                645223143103797797UL,
+                [],
+                [],
+                [],
+                []
+            )
+        );
+
+    static global::Tralys.Ecs.ComponentDescriptor D9() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Downstream.Fixture.Crate<int>>(
             global::Tralys.Ecs.Downstream.Fixture.Crate<int>.__EcsInfo(
                 "Tralys.Ecs.Downstream.Fixture.Crate<int>",
                 1,
                 2407947934363656286UL,
-                I0EntityRefs(),
-                I0BufferHandles(),
-                I0BufferOps(),
+                I9EntityRefs(),
+                I9BufferHandles(),
+                I9BufferOps(),
                 ["int"]
             )
         );
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static int[] I0EntityRefs()
+    static int[] I9EntityRefs()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static int[] I0BufferHandles()
+    static int[] I9BufferHandles()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static global::Tralys.Ecs.Generated.BufferOps[] I0BufferOps() => [];
+    static global::Tralys.Ecs.Generated.BufferOps[] I9BufferOps() => [];
 }

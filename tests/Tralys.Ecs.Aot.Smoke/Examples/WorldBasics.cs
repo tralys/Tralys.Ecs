@@ -1,4 +1,4 @@
-namespace Tralys.Ecs.Examples;
+namespace Tralys.Ecs.Aot.Smoke.Examples;
 
 public static class WorldBasics
 {

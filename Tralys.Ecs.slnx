@@ -13,7 +13,6 @@
     <Project Path="tests/Tralys.Ecs.Downstream.Fixture/Tralys.Ecs.Downstream.Fixture.csproj" />
     <Project Path="tests/Tralys.Ecs.ManyTypes.Fixture/Tralys.Ecs.ManyTypes.Fixture.csproj" />
     <Project Path="tests/Tralys.Ecs.Aot.Smoke/Tralys.Ecs.Aot.Smoke.csproj" />
-    <Project Path="tests/Tralys.Ecs.Examples/Tralys.Ecs.Examples.csproj" />
   </Folder>
   <Folder Name="/bench/">
     <Project Path="bench/Tralys.Ecs.Benchmarks/Tralys.Ecs.Benchmarks.csproj" />
