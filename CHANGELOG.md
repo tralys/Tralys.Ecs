@@ -7,10 +7,46 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- TECS0057 fails a `[ComponentInstance]` whose generic definition comes from an assembly an older generator built; rebuild
+  that assembly.
+- TECS0058 fails hand-written code that names the runtime's `Tralys.Ecs.Generated` namespace, whose factories make values
+  that are sound only where the generator puts them; an assembly the runtime grants its internals is exempt.
+- `[Borrow(WalkOnly = true)]` marks a borrow only a walk hands out, `OptionalRef<T>` and a `ChunkView`'s `TrackedSpan<T>`,
+  `ColumnEdit<T>`, `SparseTerm<T>` and `SparseEdit<T>`: TECS0019 never treats one, or a `ref` taken from it, as stale, since
+  nothing moves while a walk is open.
+- Each assembly records its public systems and their sets (`SystemManifestAttribute`), so a schedule requires the public
+  systems a referenced assembly puts in its sets; an internal system stays its own assembly's.
+- `CachedQuery.RunParallelFor` and `ReduceParallelFor` run a query over a list of entities, in list order, as the one worker
+  of a partitioned run.
+
 ### Changed
 
 - A broken invariant that `WorldOptions.VerifyInvariants` finds is no longer an `InvalidOperationException`, so a
   `catch` or assertion meant for a rejected call can no longer swallow it.
+- TECS0019 checks a `[Borrow]` handed in as a parameter (an `in` component, which may be a copy, is not one), and counts
+  a call that can reach a world through a held interface, a held class with a member a subclass may override, or a
+  referenced base's private fields. A class with nothing to override is not open, and an auto-property setter is trivial
+  from a referenced assembly as from source. The message names the route to the world, and gives a borrow handed in its
+  own remedy.
+- TECS0005 looks inside struct fields: an entity in a managed collection nested in a component's struct field fails the
+  build.
+- These declarations now fail the build: a static lookup on a system, a tag with an instance field, a bundle holding one
+  type twice, a category bit outside 0 to 63, a second or a static row key, a row key of a type the module cannot see, a
+  closed presence-mask instance with a float key, and nested types whose index accessors share a name.
+- TECS0056 also refuses `[Writes]` on a query, a collect predicate or an act, on a base member a derived type implements an
+  interface with, and on a class that reaches a `new()` constraint through a nested type argument, a member or a base.
+- `ComponentDescriptor.Fields` lists auto-properties under their property names, so capture policies apply to them and a
+  restore remaps an `Entity` held in one.
+- Capture images are format version 4, which records the image's length, so `CaptureImage.Read` takes only the image's own
+  bytes and leaves the stream right after it, and a stream that cannot seek is no longer copied to its end. Images written
+  by 0.5.0 are refused.
+- `RelationTargets<R>.Payload` returns a copy rather than a `ref readonly`, so a payload read can no longer outlive the
+  edge list it points into.
+- `World.Dispose` under `CheckThread` throws on a thread other than the owner.
+- A system's generated query runner binds the system's lookup fields to its world every time it runs, so one called
+  outside `Run`, or on another world, reads the world it was given.
 
 ## [0.5.0] - 2026-12-06
 
