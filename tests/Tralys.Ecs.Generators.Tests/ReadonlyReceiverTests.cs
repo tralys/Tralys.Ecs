@@ -57,7 +57,7 @@ public sealed class ReadonlyReceiverTests
     }
 
     [Test]
-    public async Task An_interface_call_through_a_readonly_struct_type_parameter_is_an_error_and_one_through_a_class_is_not()
+    public async Task An_interface_call_through_an_in_struct_type_parameter_is_not_an_error_since_it_copies_for_a_readonly_struct_too()
     {
         var ids = await AnalyzerIds(
             "ReadonlyTypeParameter",
@@ -67,12 +67,11 @@ public sealed class ReadonlyReceiverTests
             public static class Ticks
             {
                 public static void Value<T>(in T item) where T : struct, ITickable => item.Tick();
-                public static void Reference<T>(in T item) where T : class, ITickable => item.Tick();
             }
             """
         );
 
-        await Assert.That(ids).IsEquivalentTo(["TECS0046"]);
+        await Assert.That(ids).IsEmpty();
     }
 
     static async Task<string[]> AnalyzerIds(string name, string source) =>
