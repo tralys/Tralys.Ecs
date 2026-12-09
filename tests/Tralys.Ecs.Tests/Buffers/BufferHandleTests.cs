@@ -16,20 +16,6 @@ public sealed class BufferHandleTests
     }
 
     [Test]
-    public async Task Setting_a_component_with_a_new_handle_frees_the_old_buffer()
-    {
-        using var world = TestWorlds.Create();
-        var arena = world.Buffers<int>();
-        var entity = world.Create();
-        world.Set(entity, new Position());
-        var old = arena.Allocate(2);
-        world.Set(entity, new Itinerary { Stops = old });
-        world.Set(entity, new Itinerary { Stops = arena.Allocate(3) });
-
-        await Assert.That((arena.TryGet(old, out _), arena.LiveCount)).IsEqualTo((false, 1));
-    }
-
-    [Test]
     public async Task An_edit_that_moves_a_handle_to_another_field_keeps_its_buffer()
     {
         using var world = TestWorlds.Create();

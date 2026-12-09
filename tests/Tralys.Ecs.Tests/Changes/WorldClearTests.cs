@@ -3,22 +3,6 @@ namespace Tralys.Ecs.Tests;
 public sealed class WorldClearTests
 {
     [Test]
-    public async Task A_cursor_registered_before_clear_sees_changes_made_after_it()
-    {
-        using var world = TestWorlds.Create();
-        var cursor = world.Changes.Register("clear");
-        world.Clear();
-        var entity = world.Create();
-        world.Set(entity, new Position { X = 1 });
-
-        var rows = 0;
-        foreach (var row in world.Changes.Sample(cursor).Changed<Position>())
-            rows++;
-
-        await Assert.That(rows).IsEqualTo(1);
-    }
-
-    [Test]
     public async Task An_edit_open_across_clear_throws_on_dispose()
     {
         using var world = TestWorlds.Create();

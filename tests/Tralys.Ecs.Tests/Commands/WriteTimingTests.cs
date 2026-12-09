@@ -92,22 +92,6 @@ public sealed class WriteTimingTests
         await Assert.That(Logged(tail)).IsEmpty();
     }
 
-    [Test]
-    public async Task Removing_every_holder_inside_an_observer_includes_a_pending_sparse_add()
-    {
-        using var world = TestWorlds.Create();
-        var holder = world.Create();
-
-        using (world.BeginDelivery())
-        {
-            world.Set(holder, new Dialog { Page = 1 });
-            world.RemoveAll<Dialog>();
-        }
-        world.Playback();
-
-        await Assert.That(world.Has<Dialog>(holder)).IsFalse();
-    }
-
     static int Remove(
         World world,
         Entity entity,

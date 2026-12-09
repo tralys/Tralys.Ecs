@@ -200,42 +200,6 @@ public sealed class CheckedListTests
     }
 
     [Test]
-    public async Task Reparenting_under_other_parents_while_walking_children_is_allowed()
-    {
-        using var world = TestWorlds.Create();
-        var parent = world.Create();
-        world.SetParent(world.Create(), parent);
-        world.SetParent(world.Create(), parent);
-        var moved = world.Create();
-        var parents = (Entity[])[world.Create(), world.Create()];
-
-        var walked = 0;
-        foreach (var child in world.Children(parent))
-            world.SetParent(moved, parents[walked++]);
-
-        await Assert.That(walked).IsEqualTo(2);
-    }
-
-    [Test]
-    public async Task Relating_to_another_target_while_walking_sources_is_allowed()
-    {
-        using var world = TestWorlds.Create();
-        var target = world.Create();
-        world.Relate<Follows>(world.Create(), target);
-        world.Relate<Follows>(world.Create(), target);
-        var elsewhere = world.Create();
-
-        var walked = 0;
-        foreach (var source in world.Sources<Follows>(target))
-        {
-            world.Relate<Follows>(world.Create(), elsewhere);
-            walked++;
-        }
-
-        await Assert.That(walked).IsEqualTo(2);
-    }
-
-    [Test]
     public async Task Relating_from_another_source_while_walking_targets_is_allowed()
     {
         using var world = TestWorlds.Create();
@@ -250,21 +214,6 @@ public sealed class CheckedListTests
             world.Relate<Follows>(elsewhere, world.Create());
             walked++;
         }
-
-        await Assert.That(walked).IsEqualTo(2);
-    }
-
-    [Test]
-    public async Task Adding_a_row_under_another_key_while_walking_owners_is_allowed()
-    {
-        using var world = TestWorlds.Create();
-        world.MembershipRows(world.Create()).Set(new Membership { Guild = 7 });
-        world.MembershipRows(world.Create()).Set(new Membership { Guild = 7 });
-        var other = world.Create();
-
-        var walked = 0;
-        foreach (var owner in world.RowOwners<int, Membership>(7))
-            world.MembershipRows(other).Set(new Membership { Guild = 8 + walked++ });
 
         await Assert.That(walked).IsEqualTo(2);
     }

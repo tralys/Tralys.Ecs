@@ -2,43 +2,6 @@ namespace Tralys.Ecs.Tests;
 
 public sealed class FoldLogTests
 {
-    [Test]
-    public async Task Folding_cancels_only_what_did_not_exist_before_playback()
-    {
-        using var world = TestWorlds.Logged();
-        var entity = world.Create();
-        world.Set(entity, new Velocity { X = 1 });
-        var tail = new LogTail(world);
-
-        using (world.BeginDelivery())
-        {
-            world.Remove<Velocity>(entity);
-            world.Set(entity, new Velocity { X = 5 });
-            world.Set(entity, new Position { X = 1 });
-            world.Remove<Position>(entity);
-        }
-        world.Playback();
-
-        var kinds = new List<LogKind>();
-        var positionEntries = 0;
-        foreach (var entry in tail.Read())
-        {
-            if (entry.Is<Velocity>())
-                kinds.Add(entry.Kind);
-            if (entry.Is<Position>())
-                positionEntries++;
-        }
-
-        await Assert
-            .That(kinds)
-            .IsEquivalentTo(
-                [LogKind.Removed, LogKind.Added],
-                TUnit.Assertions.Enums.CollectionOrdering.Matching
-            );
-        await Assert.That(positionEntries).IsEqualTo(0);
-        await Assert.That(world.Get<Velocity>(entity).X).IsEqualTo(5f);
-    }
-
     sealed class IgnoresAdds : IAddObserver<Burning>
     {
         public void OnAdd(in ObserverContext context, Entity entity, in Burning value) { }

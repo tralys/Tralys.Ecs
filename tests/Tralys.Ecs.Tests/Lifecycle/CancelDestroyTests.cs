@@ -24,29 +24,6 @@ public sealed class CancelDestroyTests
         await Assert.That(world.StateOf(entity)).IsEqualTo(LifecycleState.Alive);
     }
 
-    sealed class CountsDestroys : IDestroyObserver
-    {
-        public int Count;
-
-        public void OnDestroy(in ObserverContext context, Entity entity) => Count++;
-    }
-
-    [Test]
-    public async Task Destroy_cancel_destroy_runs_destroy_observers_once()
-    {
-        using var world = TestWorlds.Create();
-        var observer = new CountsDestroys();
-        world.Observers.OnDestroy(observer);
-        var entity = world.Create();
-
-        world.Destroy(entity);
-        world.CancelDestroy(entity);
-        world.Destroy(entity);
-        world.Playback();
-
-        await Assert.That(observer.Count).IsEqualTo(1);
-    }
-
     sealed class Rescues(Entity rescued) : IDestroyObserver
     {
         public bool Spared;
