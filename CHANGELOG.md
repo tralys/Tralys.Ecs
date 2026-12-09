@@ -5,6 +5,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-09
+
+### Changed
+
+- The analyzers skip work that cannot report, cutting their cost about tenfold in a large consumer with the same
+  diagnostics: TECS0058 binds only names the generated plumbing could answer to, the ownership checks look only at
+  generic members and gather a compile's owners only once a check needs them, TECS0019 builds no flow graph for a body
+  that names no borrow, and the world-reach cache no longer holds one lock across its type search.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added
