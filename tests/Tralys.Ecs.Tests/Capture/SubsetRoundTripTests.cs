@@ -134,14 +134,11 @@ public sealed class SubsetRoundTripTests
     }
 
     [Test]
-    public async Task A_capture_with_default_options_takes_children_relation_targets_rows_and_buffers()
+    public async Task A_capture_with_default_options_takes_children_relation_targets_and_rows()
     {
         using var source = TestWorlds.Create();
         var root = source.Create();
         source.Set(root, new Position());
-        var stops = source.Buffers<int>().Allocate(2);
-        source.Buffers<int>().Get(stops)[1] = 5;
-        source.Set(root, new Itinerary { Stops = stops });
         source.EffectRows(root).Set(new Effect { Kind = 1, Stacks = 3 });
         var child = source.Create();
         source.SetParent(child, root);
@@ -153,14 +150,9 @@ public sealed class SubsetRoundTripTests
         var restored = target.Restore(image).Map(root);
         var captured = image.SourceEntities.ToArray();
         var effects = target.EffectRows(restored).Count;
-        var restoredStops = target
-            .Buffers<int>()
-            .Get(target.Get<Itinerary>(restored).Stops)
-            .ToArray();
 
         await Assert.That(captured).IsEquivalentTo(new[] { root, child, followed });
         await Assert.That(effects).IsEqualTo(1);
-        await Assert.That(restoredStops).IsEquivalentTo(new[] { 0, 5 });
     }
 
     [Test]

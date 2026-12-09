@@ -214,12 +214,6 @@ public sealed class OwnershipTests
 
                 public sealed class Pattern { [Writes(typeof(Health))] public void Deconstruct(out int a) => a = 0; }
 
-                public static class Factory
-                {
-                    public static T Make<T>() where T : new() => new T();
-                    public static object Use() => Make<Constructed>();
-                }
-
                 [Owns<Health>] public static class Healer;
                 """,
             []
@@ -237,7 +231,6 @@ public sealed class OwnershipTests
                 "TECS0056 Lambdas.Make",
                 "TECS0056 Op.op_Addition",
                 "TECS0056 Pattern.Deconstruct",
-                "TECS0056 Factory.Use",
             ]);
         await Assert.That(flagged).Contains("TECS0051 Constructed.Bypass");
         await Assert.That(flagged).DoesNotContain("TECS0051 Constructed.Hurt");

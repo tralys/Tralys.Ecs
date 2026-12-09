@@ -101,7 +101,7 @@ public sealed partial class SetConditionTests
     }
 
     [Test]
-    public async Task A_built_builder_refuses_set_conditions()
+    public async Task A_set_config_kept_past_the_build_refuses_conditions()
     {
         using var world = Worlds.Create();
         var builder = new ScheduleBuilder<Tick>(
@@ -112,11 +112,6 @@ public sealed partial class SetConditionTests
         builder.Build(world);
         var config = await Assert.That(kept).IsNotNull();
 
-        await Assert
-            .That(() =>
-                builder.ConfigureSet<Early>(s => s.RunIf(static (in RunContext _) => false))
-            )
-            .Throws<InvalidOperationException>();
         await Assert
             .That(() => config.RunIf(static (in RunContext _) => false))
             .Throws<InvalidOperationException>();

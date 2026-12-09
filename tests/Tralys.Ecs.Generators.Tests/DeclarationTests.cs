@@ -68,14 +68,13 @@ public sealed class DeclarationTests
             """
             namespace App;
             [Tralys.Ecs.Relation, Tralys.Ecs.Tracked] public partial struct Follows;
-            [Tralys.Ecs.Tag, Tralys.Ecs.Storage(Tralys.Ecs.StorageKind.Sparse), Tralys.Ecs.Tracked] public partial struct Marked;
             [Tralys.Ecs.Tag, Tralys.Ecs.Tracked] public partial struct Plain;
             [Tralys.Ecs.Tag, Tralys.Ecs.Enableable, Tralys.Ecs.Tracked] public partial struct Stunned;
             [Tralys.Ecs.Component, Tralys.Ecs.Tracked] public partial struct Health { public int Value; }
             """
         );
 
-        await Assert.That(diagnostics.Count(id => id == "TECS0042")).IsEqualTo(3);
+        await Assert.That(diagnostics.Count(id => id == "TECS0042")).IsEqualTo(2);
     }
 
     [Test]

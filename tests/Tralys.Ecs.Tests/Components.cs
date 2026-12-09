@@ -235,12 +235,6 @@ public partial struct Itinerary
     public BufferHandle<int> Stops;
 }
 
-[Component, Enableable]
-public partial struct Waypoints
-{
-    public BufferHandle<int> Stops;
-}
-
 [Component]
 public partial struct Legs
 {

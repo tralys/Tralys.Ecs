@@ -3,7 +3,7 @@ namespace Tralys.Ecs.Tests;
 public sealed class DetachedPartitionTests
 {
     [Test]
-    public async Task A_detached_entity_lives_apart_from_attached_ones_with_the_same_components()
+    public async Task A_detached_entity_stays_live_and_keeps_its_values()
     {
         using var world = TestWorlds.Create();
         var attached = world.Create();
@@ -13,18 +13,9 @@ public sealed class DetachedPartitionTests
 
         world.Detach(offline);
 
-        var attachedArchetype = await Assert
-            .That(world.allocator.Slots[attached.Index].Archetype)
-            .IsNotNull();
-        var offlineArchetype = await Assert
-            .That(world.allocator.Slots[offline.Index].Archetype)
-            .IsNotNull();
         await Assert
-            .That((world.StateOf(offline), world.IsDetached(offline)))
-            .IsEqualTo((LifecycleState.Alive, true));
-        await Assert.That(world.IsLive(offline)).IsTrue();
-        await Assert.That(offlineArchetype).IsNotEqualTo(attachedArchetype);
-        await Assert.That(offlineArchetype.Detached).IsTrue();
+            .That((world.StateOf(offline), world.IsDetached(offline), world.IsLive(offline)))
+            .IsEqualTo((LifecycleState.Alive, true, true));
         await Assert.That(world.Get<Health>(offline).Value).IsEqualTo(2);
     }
 

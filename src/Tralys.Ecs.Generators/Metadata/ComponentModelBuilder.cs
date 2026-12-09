@@ -302,8 +302,7 @@ static class ComponentModelBuilder
             ? "has [PropagateChanges] with no direction; set ToAncestors, ToRelationSources or both"
         : facts.IsTag && facts.IsInherited && !facts.IsEnableable
             ? "sets Inherited, which only an enableable tag uses; add [Enableable] or drop Inherited"
-        : facts.IsTracked
-        && (facts.IsRelation || (facts.IsTag && (facts.IsSparse || !facts.IsEnableable)))
+        : facts.IsTracked && (facts.IsRelation || (facts.IsTag && !facts.IsEnableable))
             ? "is [Tracked], but a relation, a sparse tag or a tag that is not enableable has no change stamps; drop [Tracked] and watch it with Relation or Presence"
         : null;
 
