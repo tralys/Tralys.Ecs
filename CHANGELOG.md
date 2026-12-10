@@ -5,24 +5,24 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.2] - 2026-12-10
 
 ### Added
 
-- `[After<T>]` and `[Before<T>]` order a system, or every member of a set, against a system or a set: each member of the
-  target that is not also a member of what declares the edge, so a system or set ordered after a set that holds it runs
-  after the rest of it. The generator records them in `SystemOrder.After`, `Before` and `Sets`, and a schedule sorts each
-  of its sets by them, then the systems in no set, keeping add order for the systems no edge orders. A build fails,
-  naming what is wrong, on a cycle (each of its links and the attribute behind it), an edge against the schedule's set
-  order, or an edge to a system or set the schedule lacks.
+- `[After<T>]` and `[Before<T>]` order a system, or every member of a set, against a system or a set. Against a set, the
+  edge means each member of it that is not also a member of what declares the edge, so a system or set ordered after a
+  set that holds it runs after the rest of it. A schedule sorts each set it lists by these edges, then the systems in no
+  set, keeping add order for the systems no edge orders. `ScheduleBuilder.Build` fails, naming what is wrong, on a cycle
+  (each of its links and the attribute behind it), an edge against the schedule's set order, or an edge to a system or
+  set the schedule lacks. The generator records the edges in `SystemOrder.After`, `Before` and `Sets`.
 - A set can sit in another (`[SystemSet, InSet<Parent>]`), and its members are members of both. A set the schedule lists
   runs its members together; any other set only groups systems for ordering, and its members need not run together. A
   system runs in the listed set that holds its own, or the one `SystemConfig.InSet` configures, so a group can be
   declared once and placed in a different listed set by each schedule. `SystemOrder.Sets` carries a system's set and
   each set holding it with their edges, and `SetOrder` one set's edges.
 - `ScheduleBuilder.ReverseTies` breaks those ties in reverse add order, so a test run exposes an order that held only by
-  the add order; `ScheduleBuilder.AllowAbsentTargets` drops an edge to a system the schedule lacks, for a rig that runs
-  part of a head's systems on purpose. Both hold for every replan.
+  the add order; `ScheduleBuilder.AllowAbsentTargets` drops an edge to a system or set the schedule lacks, for a test rig
+  that runs only some of an application's systems on purpose. Both hold for every replan.
 - TECS0059 fails a system or set ordered against itself, both after and before one target, or against a type that is
   neither a concrete system nor a set; a set ordered against a set or system inside it, which orders nothing; a set
   nested in itself; a schedule that lists a set and a set holding it; and a nesting or ordering attribute on a type

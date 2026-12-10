@@ -101,3 +101,11 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|------
 TECS0057 | Tralys.Ecs.Declarations | Error | Generic definition was built by an older generator
 TECS0058 | Tralys.Ecs.Usage | Error | Hand-written code uses the plumbing generated code calls
+
+## Release 0.6.2
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|------
+TECS0059 | Tralys.Ecs.Scheduling | Error | System ordering or set nesting is invalid

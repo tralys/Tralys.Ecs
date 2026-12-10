@@ -40,10 +40,12 @@ Tralys.Ecs.ScheduleBuildException.Problems.get -> System.Collections.Generic.IRe
 Tralys.Ecs.ScheduleBuildException.ScheduleBuildException(string! schedule, System.Collections.Generic.IReadOnlyList<string!>! problems) -> void
 Tralys.Ecs.ScheduleBuilder<TTick>
 Tralys.Ecs.ScheduleBuilder<TTick>.Add<TSystem>(TSystem! system, System.Action<Tralys.Ecs.SystemConfig!>? configure = null) -> Tralys.Ecs.ScheduleBuilder<TTick>!
+Tralys.Ecs.ScheduleBuilder<TTick>.AllowAbsentTargets() -> Tralys.Ecs.ScheduleBuilder<TTick>!
 Tralys.Ecs.ScheduleBuilder<TTick>.Build(Tralys.Ecs.World! world) -> Tralys.Ecs.Schedule<TTick>!
 Tralys.Ecs.ScheduleBuilder<TTick>.ConfigureSet<TSet>(System.Action<Tralys.Ecs.SetConfig!>! configure) -> Tralys.Ecs.ScheduleBuilder<TTick>!
 Tralys.Ecs.ScheduleBuilder<TTick>.Observe(Tralys.Ecs.IScheduleObserver! observer) -> Tralys.Ecs.ScheduleBuilder<TTick>!
 Tralys.Ecs.ScheduleBuilder<TTick>.Quarantine(int after, System.TimeSpan probeEvery) -> Tralys.Ecs.ScheduleBuilder<TTick>!
+Tralys.Ecs.ScheduleBuilder<TTick>.ReverseTies() -> Tralys.Ecs.ScheduleBuilder<TTick>!
 Tralys.Ecs.ScheduleBuilder<TTick>.ScheduleBuilder(Tralys.Ecs.ScheduleDeclaration! declaration) -> void
 Tralys.Ecs.ScheduleDeclaration
 Tralys.Ecs.ScheduleDeclaration.DeclaredOrder.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
