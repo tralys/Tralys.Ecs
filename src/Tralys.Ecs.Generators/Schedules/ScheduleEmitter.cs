@@ -39,6 +39,7 @@ static class ScheduleEmitter
                 new Problem(Diagnostics.NotPartial, location, Symbols.Name(notPartial ?? type))
             );
         var sets = new List<string>();
+        var listed = new List<INamedTypeSymbol>();
         var points = new List<PointModel>();
         var targets = new List<(string Point, ITypeSymbol Target)>();
         foreach (var attribute in type.GetAttributes())
@@ -58,6 +59,8 @@ static class ScheduleEmitter
                             Symbols.Name(set)
                         )
                     );
+                else if (set is INamedTypeSymbol named)
+                    listed.Add(named);
                 sets.Add(Symbols.Full(set));
             }
             else if (Symbols.IsAttribute(attribute, Symbols.PlaybackPoint))
@@ -95,6 +98,21 @@ static class ScheduleEmitter
                     )
                 );
             }
+        }
+        foreach (var set in listed)
+        {
+            var holder = Ordering
+                .Chain(Ordering.Parent(set), out _)
+                .Find(outer => listed.Contains(outer, SymbolEqualityComparer.Default));
+            if (holder is not null)
+                problems.Add(
+                    new Problem(
+                        Diagnostics.InvalidOrdering,
+                        location,
+                        Symbols.Name(type),
+                        $"lists set '{Symbols.Name(set)}' and set '{Symbols.Name(holder)}', which holds it; list one of them, since the sets a schedule lists run apart"
+                    )
+                );
         }
         foreach (var (point, target) in targets)
         {
@@ -144,12 +162,16 @@ static class ScheduleEmitter
                 var sets = attribute.ConstructorArguments[1].Values;
                 for (var i = 0; i < systems.Length && i < sets.Length; i++)
                 {
-                    if (systems[i].Value is ITypeSymbol system && sets[i].Value is ITypeSymbol set)
+                    if (
+                        systems[i].Value is ITypeSymbol system
+                        && sets[i].Value is ITypeSymbol set
+                        && Ordering.Chain(set, out _) is { Count: > 0 } chain
+                    )
                         members.Add(
                             new SetMember(
                                 Symbols.Full(system),
                                 Symbols.Name(system),
-                                Symbols.Full(set)
+                                new([.. chain.Select(Symbols.Full)])
                             )
                         );
                 }
@@ -174,7 +196,7 @@ static class ScheduleEmitter
         var order = all.Select(s => s.Member)
             .OfType<SetMember>()
             .Concat(referenced)
-            .Where(m => sets.Contains(m.Set))
+            .Where(m => m.Sets.Items.Any(sets.Contains))
             .OrderBy(m => m.DisplayName, StringComparer.Ordinal)
             .Select(m => $"typeof({m.FullName})");
         var writer = new CodeWriter();

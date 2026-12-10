@@ -7,13 +7,12 @@ internal sealed class SystemSlot(SystemBase system, Type type, SystemDescriptor 
     public readonly Type Type = type;
     public readonly SystemDescriptor Descriptor = descriptor;
     public readonly string PlaybackPoint = "After" + type.Name;
-    public Type? Set = descriptor.Order.Set;
+    public Type? ConfiguredSet;
     public RunCondition[] Conditions = [];
     public CadenceState Cadence;
     public QuarantineState Quarantine;
     public int Index;
     public int SetIndex;
-    public Type? ConflictingDeclaredSet;
 
     // Set once its schedule is built or it was added to one, so a kept config cannot change it behind the plan.
     public bool Sealed;

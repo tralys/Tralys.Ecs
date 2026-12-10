@@ -1,1 +1,3 @@
 #nullable enable
+Tralys.Ecs.ScheduleBuilder<TTick>.AllowAbsentTargets() -> Tralys.Ecs.ScheduleBuilder<TTick>!
+Tralys.Ecs.ScheduleBuilder<TTick>.ReverseTies() -> Tralys.Ecs.ScheduleBuilder<TTick>!

@@ -1,7 +1,8 @@
 namespace Tralys.Ecs;
 
-/// <summary>Composes a schedule from its declaration and the systems added at run time: sets run in declaration order, each set's systems
-/// in the order they were added, then the systems in no set. Once it has built, every method throws
+/// <summary>Composes a schedule from its declaration and the systems added at run time: sets run in declaration order, then the systems in
+/// no set; within each, systems run in the order their <see cref="AfterAttribute{T}"/> and <see cref="BeforeAttribute{T}"/> edges
+/// require, and those no edge orders in the order they were added. Once it has built, every method throws
 /// <see cref="InvalidOperationException"/>.</summary>
 public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
     where TTick : struct, ITickContext
@@ -9,6 +10,7 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
     readonly List<SystemSlot> slots = [];
     readonly Dictionary<Type, List<RunCondition>> setConditions = [];
     FaultPolicy policy;
+    OrderPolicy ordering;
     IScheduleObserver? observer;
     readonly BuildState state = new();
 
@@ -53,6 +55,25 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
         return this;
     }
 
+    /// <summary>Breaks ties between systems no declared edge orders in reverse add order, for this schedule and every replan of it, so a
+    /// test run shows which order held only by the add order.</summary>
+    public ScheduleBuilder<TTick> ReverseTies()
+    {
+        state.CheckOpen();
+        ordering = ordering with { ReverseTies = true };
+        return this;
+    }
+
+    /// <summary>Drops a declared edge to a system or set the schedule does not hold instead of failing the build, for this schedule and
+    /// every replan of it: for a rig that runs part of a head's systems on purpose. A head that runs them all leaves it off, so a system it
+    /// forgot to add fails the build.</summary>
+    public ScheduleBuilder<TTick> AllowAbsentTargets()
+    {
+        state.CheckOpen();
+        ordering = ordering with { AllowAbsentTargets = true };
+        return this;
+    }
+
     /// <summary>Hands every set, system run, skip and playback of the schedule to <paramref name="observer"/>, replacing an observer
     /// given before.</summary>
     public ScheduleBuilder<TTick> Observe(IScheduleObserver observer)
@@ -65,8 +86,9 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
 
     /// <summary>Builds the schedule for <paramref name="world"/>. A builder builds one schedule: its world, systems and their cadence,
     /// quarantine and timing state belong to it.</summary>
-    /// <exception cref="ScheduleBuildException">An unknown or repeated set, a misplaced playback point, or a system of the declaration's
-    /// sets that was never added.</exception>
+    /// <exception cref="ScheduleBuildException">An unknown or repeated set, a misplaced playback point, a system of the declaration's
+    /// sets that was never added, or a declared edge to a system or set the schedule lacks, against its set order, or in a
+    /// cycle.</exception>
     /// <exception cref="InvalidOperationException">This builder already built a schedule.</exception>
     public Schedule<TTick> Build(World world)
     {
@@ -83,7 +105,7 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
         if (missing.Count > 0)
             throw new ScheduleBuildException(declaration.Name, missing);
         var scheduled = new List<SystemSlot>(slots);
-        var plan = SchedulePlan.Build(declaration, scheduled);
+        var plan = SchedulePlan.Build(declaration, scheduled, ordering);
         foreach (var slot in scheduled)
             slot.Sealed = true;
         var gates = new RunCondition[declaration.Sets.Count][];
@@ -98,6 +120,7 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
             plan,
             gates,
             policy,
+            ordering,
             observer
         );
         state.Built = true;
@@ -148,15 +171,13 @@ public sealed class SystemConfig
         return this;
     }
 
-    /// <summary>Places the system in <typeparamref name="TSet"/>; the build fails if its attributes name another set or the schedule does
-    /// not list this one.</summary>
+    /// <summary>Runs the system in <typeparamref name="TSet"/>, with the sets its attributes name as groups inside it; the build fails if
+    /// the schedule does not list <typeparamref name="TSet"/>, or lists another of the system's sets.</summary>
     public SystemConfig InSet<TSet>()
         where TSet : class
     {
         CheckOpen();
-        if (slot.Descriptor.Order.Set is { } declared && declared != typeof(TSet))
-            slot.ConflictingDeclaredSet = declared;
-        slot.Set = typeof(TSet);
+        slot.ConfiguredSet = typeof(TSet);
         return this;
     }
 }

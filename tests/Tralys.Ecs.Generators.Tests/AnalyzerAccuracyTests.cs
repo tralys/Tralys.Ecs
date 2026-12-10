@@ -1200,6 +1200,57 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task A_system_ordered_after_itself_is_an_ordering_error()
+    {
+        var ids = await Analyze(
+            new SystemOrderingAnalyzer(),
+            """
+            [System, After<Loop>]
+            public sealed partial class Loop : SystemBase
+            {
+                protected override void OnRun(in RunContext context) { }
+            }
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0059"]);
+    }
+
+    [Test]
+    public async Task A_set_ordered_against_a_set_inside_it_is_an_error_and_against_the_set_holding_it_is_not()
+    {
+        var ids = await Analyze(
+            new SystemOrderingAnalyzer(),
+            """
+            [SystemSet, After<Motion>] public sealed class Stage;
+            [SystemSet, InSet<Stage>] public sealed class Motion;
+            [SystemSet, InSet<Stage>, After<Stage>] public sealed class Closing;
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0059"]);
+    }
+
+    [Test]
+    public async Task A_set_nested_in_itself_is_an_error_and_its_members_still_generate()
+    {
+        var ids = await Analyze(
+            new SystemOrderingAnalyzer(),
+            """
+            [SystemSet, InSet<Inner>] public sealed class Outer;
+            [SystemSet, InSet<Outer>] public sealed class Inner;
+            [System, InSet<Inner>]
+            public sealed partial class Walk : SystemBase
+            {
+                protected override void OnRun(in RunContext context) { }
+            }
+            """
+        );
+
+        await Assert.That(ids).IsEquivalentTo(["TECS0059", "TECS0059"]);
+    }
+
+    [Test]
     public async Task A_repeated_point_name_or_a_second_finalising_point_is_an_error()
     {
         var ids = await Generated(

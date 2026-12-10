@@ -144,6 +144,10 @@ A handle is usable while `IsLive`: it exists, and neither it nor an ancestor is 
   `World.Create(registry, new WorldOptions { Executor = new WorkerPool() })`.
 - A schedule never runs two systems at once, so its order is total. After a system leaves recorded work, the
   schedule plays it back, so the next system sees it.
+- `[After<T>]` and `[Before<T>]` order a system, or every member of a set, against another system or a set. A set can
+  sit in another (`[SystemSet, InSet<Parent>]`). A schedule runs the sets it lists in the order its `[Set<...>]`
+  attributes give, and within each sorts systems by their edges and their sets' edges, keeping add order for the rest;
+  a set it does not list only groups systems for ordering. It refuses a cycle, or an edge to a system it lacks.
 
 ## Building
 

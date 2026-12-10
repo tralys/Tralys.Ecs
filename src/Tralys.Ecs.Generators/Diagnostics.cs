@@ -251,6 +251,14 @@ static class Diagnostics
         "Playback point '{0}' of '{1}' {2}"
     );
 
+    public static readonly DiagnosticDescriptor InvalidOrdering = Make(
+        "TECS0059",
+        Scheduling,
+        DiagnosticSeverity.Error,
+        "System ordering or set nesting is invalid",
+        "'{0}' {1}"
+    );
+
     public static readonly DiagnosticDescriptor RowsWithoutKey = Make(
         "TECS0039",
         Declarations,

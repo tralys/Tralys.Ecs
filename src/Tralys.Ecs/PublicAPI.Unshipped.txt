@@ -1,1 +1,14 @@
 #nullable enable
+Tralys.Ecs.AfterAttribute<T>
+Tralys.Ecs.AfterAttribute<T>.AfterAttribute() -> void
+Tralys.Ecs.BeforeAttribute<T>
+Tralys.Ecs.BeforeAttribute<T>.BeforeAttribute() -> void
+Tralys.Ecs.SetOrder
+Tralys.Ecs.SetOrder.After.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
+Tralys.Ecs.SetOrder.Before.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
+Tralys.Ecs.SetOrder.Set.get -> System.Type!
+Tralys.Ecs.SetOrder.SetOrder(System.Type! set, System.Type![]! after, System.Type![]! before) -> void
+Tralys.Ecs.SystemOrder.After.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
+Tralys.Ecs.SystemOrder.Before.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
+Tralys.Ecs.SystemOrder.Sets.get -> System.Collections.Generic.IReadOnlyList<Tralys.Ecs.SetOrder!>!
+Tralys.Ecs.SystemOrder.SystemOrder(Tralys.Ecs.SetOrder![]! sets, System.Type![]! after, System.Type![]! before) -> void

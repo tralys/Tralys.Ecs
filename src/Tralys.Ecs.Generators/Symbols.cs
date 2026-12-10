@@ -57,6 +57,8 @@ static class Symbols
     public const string Reduction = "Tralys.Ecs.IReduction`1";
     public const string SystemSet = "Tralys.Ecs.SystemSetAttribute";
     public const string InSet = "Tralys.Ecs.InSetAttribute`1";
+    public const string RunsAfter = "Tralys.Ecs.AfterAttribute`1";
+    public const string RunsBefore = "Tralys.Ecs.BeforeAttribute`1";
     public const string Schedule = "Tralys.Ecs.ScheduleAttribute";
     public const string ScheduleSet = "Tralys.Ecs.SetAttribute`1";
     public const string PlaybackPoint = "Tralys.Ecs.PlaybackPointAttribute";

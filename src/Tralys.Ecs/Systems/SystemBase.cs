@@ -173,7 +173,7 @@ public abstract class SystemBase
     protected abstract void OnRun(in RunContext context);
 }
 
-/// <summary>A system's identity and declared set, generated from its queries and attributes.</summary>
+/// <summary>A system's identity, declared set and ordering, generated from its queries and attributes.</summary>
 public sealed class SystemDescriptor(
     string name,
     Type? type = null,
@@ -190,7 +190,7 @@ public sealed class SystemDescriptor(
     /// <summary>The system class, or null for a descriptor built by hand.</summary>
     public Type? Type { get; } = type;
 
-    /// <summary>The set the system's attributes put it in; <see cref="SystemOrder.None"/> for none.</summary>
+    /// <summary>The set the system's attributes put it in and the edges they declare; <see cref="SystemOrder.None"/> for neither.</summary>
     public SystemOrder Order { get; } = order ?? SystemOrder.None;
 
     /// <summary>At least one of the system's queries runs its chunks through the world's executor, so a run's duration spans work on other

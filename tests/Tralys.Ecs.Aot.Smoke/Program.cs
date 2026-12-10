@@ -226,6 +226,18 @@ using (var pool = new WorkerPool(workers: 2))
     );
 }
 
+{
+    var ran = new List<string>();
+    var builder = new ScheduleBuilder<SmokeTick>(OrderedSchedule.Declaration);
+    builder.Add(new SettleSystem(ran));
+    builder.Add(new GatherSystem(ran));
+    builder.Build(world).Run(new SmokeTick(0));
+    Check(
+        ran.SequenceEqual(["Gather", "Settle"]),
+        "a schedule runs a nested set's members after the set its edge names"
+    );
+}
+
 Tralys.Ecs.Aot.Smoke.Examples.ExampleChecks.Run(Check);
 
 foreach (var failure in failures)
@@ -331,4 +343,28 @@ sealed partial class SmokeSchedule;
 sealed partial class LightenSystem : SystemBase
 {
     protected override void OnRun(in RunContext context) => CargoQueries.RunLighten(context.World);
+}
+
+[SystemSet]
+sealed class Ordered;
+
+[Schedule, Set<Ordered>]
+sealed partial class OrderedSchedule;
+
+[SystemSet, InSet<Ordered>]
+sealed class Gathering;
+
+[SystemSet, InSet<Ordered>, After<Gathering>]
+sealed class Settling;
+
+[System, InSet<Settling>]
+sealed partial class SettleSystem(List<string> ran) : SystemBase
+{
+    protected override void OnRun(in RunContext context) => ran.Add("Settle");
+}
+
+[System, InSet<Gathering>]
+sealed partial class GatherSystem(List<string> ran) : SystemBase
+{
+    protected override void OnRun(in RunContext context) => ran.Add("Gather");
 }

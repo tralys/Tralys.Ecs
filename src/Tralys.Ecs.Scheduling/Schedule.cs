@@ -16,6 +16,7 @@ public sealed partial class Schedule<TTick> : IScheduleSteps
     readonly List<SystemSlot> slots;
     readonly RunCondition[][] setConditions;
     readonly FaultPolicy policy;
+    readonly OrderPolicy ordering;
     readonly IScheduleObserver? observer;
     SchedulePlan plan;
     bool running;
@@ -27,6 +28,7 @@ public sealed partial class Schedule<TTick> : IScheduleSteps
         SchedulePlan plan,
         RunCondition[][] setConditions,
         FaultPolicy policy,
+        OrderPolicy ordering,
         IScheduleObserver? observer
     )
     {
@@ -36,6 +38,7 @@ public sealed partial class Schedule<TTick> : IScheduleSteps
         this.plan = plan;
         this.setConditions = setConditions;
         this.policy = policy;
+        this.ordering = ordering;
         this.observer = observer;
         Timing.Track(slots, plan);
     }

@@ -11,8 +11,12 @@ internal readonly record struct ScheduleStep(int Slot, bool FinalizesDestroys, s
     public static ScheduleStep System(int slot) => new(slot, false, null);
 }
 
+/// <summary>How a build orders what no declared edge does, and whether an edge may name what the schedule lacks.</summary>
+internal readonly record struct OrderPolicy(bool ReverseTies, bool AllowAbsentTargets);
+
 /// <summary>A schedule's systems in run order with its named playback points, and where each set's steps begin and end. Sets run in
-/// declaration order, each set's systems in the order they were added, then the systems in no set, in the order they were added.</summary>
+/// declaration order, then the systems in no set; within each, systems run in the order their declared edges require, and those no edge
+/// orders in the order they were added.</summary>
 internal sealed class SchedulePlan(ScheduleStep[] steps, (int Start, int End)[] setRanges)
 {
     public readonly ScheduleStep[] Steps = steps;
@@ -25,7 +29,11 @@ internal sealed class SchedulePlan(ScheduleStep[] steps, (int Start, int End)[] 
     public readonly int[] SetStartingAt = StartsOf(steps.Length, setRanges);
     public readonly bool FinalizesAtPoint = steps.Any(s => s.FinalizesDestroys);
 
-    public static SchedulePlan Build(ScheduleDeclaration declaration, List<SystemSlot> slots)
+    public static SchedulePlan Build(
+        ScheduleDeclaration declaration,
+        List<SystemSlot> slots,
+        OrderPolicy policy
+    )
     {
         var problems = new List<string>();
         var sets = declaration.Sets.Count;
@@ -36,21 +44,51 @@ internal sealed class SchedulePlan(ScheduleStep[] steps, (int Start, int End)[] 
                 problems.Add($"{declaration.Name} lists set {declaration.Sets[set].Name} twice.");
         }
         var setOf = new int[slots.Count];
+        var nested = new HashSet<(Type Inner, Type Outer)>();
         for (var i = 0; i < slots.Count; i++)
         {
             var slot = slots[i];
+            var name = slot.Descriptor.Name;
             setOf[i] = sets;
-            if (slot.ConflictingDeclaredSet is { } declared)
+            var chain = slot.Descriptor.Order.Sets;
+            Type? listed = null;
+            var seen = new HashSet<Type>();
+            foreach (var member in chain)
+            {
+                if (!seen.Add(member.Set))
+                {
+                    problems.Add(
+                        $"Set {member.Set.Name} sits in itself among the sets of {name}: {string.Join(" in ", chain.Select(c => c.Set.Name))}."
+                    );
+                    break;
+                }
+                if (!setIndex.ContainsKey(member.Set))
+                    continue;
+                if (listed is null)
+                    listed = member.Set;
+                else if (nested.Add((listed, member.Set)))
+                    problems.Add(
+                        $"{declaration.Name} lists set {listed.Name} and set {member.Set.Name}, which holds it; list one of them, since the sets a schedule lists run apart."
+                    );
+            }
+            if (slot.ConfiguredSet is { } configured)
+            {
+                if (!setIndex.TryGetValue(configured, out var index))
+                    problems.Add(
+                        $"{name} is in set {configured.Name}, which {declaration.Name} does not list."
+                    );
+                else if (listed is not null && listed != configured)
+                    problems.Add(
+                        $"{name} is declared in set {listed.Name} and configured into {configured.Name}."
+                    );
+                else
+                    setOf[i] = index;
+            }
+            else if (listed is not null)
+                setOf[i] = setIndex[listed];
+            else if (chain.Count > 0)
                 problems.Add(
-                    $"{slot.Descriptor.Name} is declared in set {declared.Name} and configured into another."
-                );
-            if (slot.Set is not { } set)
-                continue;
-            if (setIndex.TryGetValue(set, out var index))
-                setOf[i] = index;
-            else
-                problems.Add(
-                    $"{slot.Descriptor.Name} is in set {set.Name}, which {declaration.Name} does not list."
+                    $"{name} is in set {chain[0].Set.Name}, which {declaration.Name} does not list, nor any set it sits in."
                 );
         }
 
@@ -59,14 +97,13 @@ internal sealed class SchedulePlan(ScheduleStep[] steps, (int Start, int End)[] 
             bounds[set + 1]++;
         for (var set = 1; set < bounds.Length; set++)
             bounds[set] += bounds[set - 1];
-        var order = new int[slots.Count];
+        var order =
+            problems.Count == 0
+                ? SystemSort.Order(declaration, slots, setOf, setIndex, policy, problems)
+                : AddOrder(setOf, bounds);
         var position = new int[slots.Count];
-        var next = bounds[..^1];
-        for (var i = 0; i < slots.Count; i++)
-        {
-            position[i] = next[setOf[i]]++;
-            order[position[i]] = i;
-        }
+        for (var at = 0; at < order.Length; at++)
+            position[order[at]] = at;
 
         var points = new List<(int Gap, PlaybackPointDeclaration Point)>();
         var names = new HashSet<string>();
@@ -141,6 +178,15 @@ internal sealed class SchedulePlan(ScheduleStep[] steps, (int Start, int End)[] 
         return new SchedulePlan([.. steps], ranges);
     }
 
+    static int[] AddOrder(int[] setOf, int[] bounds)
+    {
+        var order = new int[setOf.Length];
+        var next = bounds[..^1];
+        for (var i = 0; i < setOf.Length; i++)
+            order[next[setOf[i]]++] = i;
+        return order;
+    }
+
     static int[] StartsOf(int steps, (int Start, int End)[] ranges)
     {
         var starts = new int[steps];
@@ -155,8 +201,8 @@ internal sealed class SchedulePlan(ScheduleStep[] steps, (int Start, int End)[] 
 }
 
 /// <summary>Thrown by <see cref="ScheduleBuilder{TTick}.Build"/> and by schedule changes for an unknown or repeated set, a playback point
-/// naming something outside the schedule or placed both after and before what runs in the other order, and a declared system left
-/// out.</summary>
+/// naming something outside the schedule or placed both after and before what runs in the other order, a declared system left out, and a
+/// declared edge that names something outside the schedule, runs against the set order or closes a cycle.</summary>
 public sealed class ScheduleBuildException(string schedule, IReadOnlyList<string> problems)
     : InvalidOperationException($"{schedule} cannot be built:\n  " + string.Join("\n  ", problems))
 {

@@ -39,9 +39,7 @@ static class SystemEmitter
                 {
                     writer.Line($"\"{model.DisplayName}\",");
                     writer.Line($"typeof({model.FullName}),");
-                    writer.Line(
-                        $"new {Ecs}SystemOrder({(model.Set is null ? "null" : $"typeof({model.Set})")}),"
-                    );
+                    writer.Line($"new {Ecs}SystemOrder({Order(model)}),");
                     writer.Line(model.Parallel ? "true" : "false");
                 }
                 writer.Line(");");
@@ -52,4 +50,26 @@ static class SystemEmitter
             scopes[i].Dispose();
         return writer.ToString();
     }
+
+    static string Order(SystemModel model)
+    {
+        var sets = model.Sets.Items;
+        if (
+            model.After.Items.IsEmpty
+            && model.Before.Items.IsEmpty
+            && sets.Length <= 1
+            && sets.All(s => s.After.Items.IsEmpty && s.Before.Items.IsEmpty)
+        )
+            return sets.IsEmpty ? "null" : $"typeof({sets[0].Set})";
+        var chain = string.Join(
+            ", ",
+            sets.Select(s =>
+                $"new {Ecs}SetOrder(typeof({s.Set}), [{Types(s.After)}], [{Types(s.Before)}])"
+            )
+        );
+        return $"[{chain}], [{Types(model.After)}], [{Types(model.Before)}]";
+    }
+
+    static string Types(EquatableArray<string> types) =>
+        string.Join(", ", types.Items.Select(type => $"typeof({type})"));
 }

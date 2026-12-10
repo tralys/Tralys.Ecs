@@ -47,7 +47,8 @@ public sealed class ScheduleDeclaration(
     /// <summary>The named playback points; the build rejects a repeated name or a second point that finalises destroys.</summary>
     public IReadOnlyList<PlaybackPointDeclaration> Points { get; } = points;
 
-    /// <summary>The systems the generator saw in the schedule's sets; a builder fails when one of them was not added.</summary>
+    /// <summary>The systems the generator saw in the schedule's sets, or in sets nested in them; a builder fails when one of them was not
+    /// added.</summary>
     public IReadOnlyList<Type> DeclaredOrder { get; } = declaredOrder ?? [];
 
     internal int IndexOf(Type set)

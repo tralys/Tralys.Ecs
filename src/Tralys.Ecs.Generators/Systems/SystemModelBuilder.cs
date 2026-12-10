@@ -15,16 +15,27 @@ sealed record SystemModel(
     EquatableArray<string> Lookups,
     EquatableArray<Problem> Problems,
     string FullName,
-    string? Set,
+    EquatableArray<SetModel> Sets,
+    EquatableArray<string> After,
+    EquatableArray<string> Before,
     bool Reachable,
     bool Public
 )
 {
     public SetMember? Member =>
-        Set is { } set && Reachable ? new SetMember(FullName, DisplayName, set) : null;
+        !Sets.Items.IsEmpty && Reachable
+            ? new SetMember(FullName, DisplayName, new([.. Sets.Items.Select(s => s.Set)]))
+            : null;
 }
 
-sealed record SetMember(string FullName, string DisplayName, string Set);
+/// <summary>A set a system sits in, directly or through the sets that hold its own, with the edges it declares that can hold.</summary>
+sealed record SetModel(string Set, EquatableArray<string> After, EquatableArray<string> Before);
+
+/// <summary>A system and its set, then each set that holds the one before.</summary>
+sealed record SetMember(string FullName, string DisplayName, EquatableArray<string> Sets)
+{
+    public string Set => Sets.Items[0];
+}
 
 static class SystemModelBuilder
 {
@@ -104,28 +115,22 @@ static class SystemModelBuilder
             }
         }
 
-        string? set = null;
-        foreach (var attribute in type.GetAttributes())
+        if (Ordering.Parent(type) is { } declared && !Ordering.IsSet(declared))
+            problems.Add(
+                new Problem(
+                    Diagnostics.InvalidSet,
+                    location,
+                    Symbols.Name(type),
+                    Symbols.Name(declared)
+                )
+            );
+        var sets = new List<SetModel>();
+        foreach (var set in Ordering.Chain(Ordering.Parent(type), out _))
         {
-            if (
-                !Symbols.IsAttribute(attribute, Symbols.InSet)
-                || attribute.AttributeClass is not { TypeArguments.Length: 1 } inSet
-            )
-                continue;
-            var target = inSet.TypeArguments[0];
-            if (Symbols.Has(target, Symbols.SystemSet))
-                set = Symbols.Full(target);
-            else
-                problems.Add(
-                    new Problem(
-                        Diagnostics.InvalidSet,
-                        location,
-                        Symbols.Name(type),
-                        Symbols.Name(target)
-                    )
-                );
+            var (setAfter, setBefore) = EdgesThatHold(set);
+            sets.Add(new SetModel(Symbols.Full(set), setAfter, setBefore));
         }
-
+        var (after, before) = EdgesThatHold(type);
         return new SystemModel(
             Symbols.Namespace(type),
             containers,
@@ -137,10 +142,29 @@ static class SystemModelBuilder
             new([.. lookups]),
             new([.. problems]),
             Symbols.Full(type),
-            set,
+            new([.. sets]),
+            after,
+            before,
             Reachable(type),
             Reachable(type) && Symbols.Visibility(type, "public") == "public"
         );
+    }
+
+    static (EquatableArray<string> After, EquatableArray<string> Before) EdgesThatHold(
+        INamedTypeSymbol declarer
+    )
+    {
+        var edges = Ordering.Edges(declarer);
+        var after = new List<string>();
+        var before = new List<string>();
+        foreach (var edge in edges)
+        {
+            var target = Symbols.Full(edge.Target);
+            var kept = edge.After ? after : before;
+            if (Ordering.Problem(declarer, edge, edges) is null && !kept.Contains(target))
+                kept.Add(target);
+        }
+        return (new([.. after]), new([.. before]));
     }
 
     static readonly string[] RunScopes = ["ForSubtree", "ChildrenOf", "TargetsOf", "For", ""];

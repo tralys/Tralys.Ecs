@@ -5,6 +5,36 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `[After<T>]` and `[Before<T>]` order a system, or every member of a set, against a system or a set: each member of the
+  target that is not also a member of what declares the edge, so a system or set ordered after a set that holds it runs
+  after the rest of it. The generator records them in `SystemOrder.After`, `Before` and `Sets`, and a schedule sorts each
+  of its sets by them, then the systems in no set, keeping add order for the systems no edge orders. A build fails,
+  naming what is wrong, on a cycle (each of its links and the attribute behind it), an edge against the schedule's set
+  order, or an edge to a system or set the schedule lacks.
+- A set can sit in another (`[SystemSet, InSet<Parent>]`), and its members are members of both. A set the schedule lists
+  runs its members together; any other set only groups systems for ordering, and its members need not run together. A
+  system runs in the listed set that holds its own, or the one `SystemConfig.InSet` configures, so a group can be
+  declared once and placed in a different listed set by each schedule. `SystemOrder.Sets` carries a system's set and
+  each set holding it with their edges, and `SetOrder` one set's edges.
+- `ScheduleBuilder.ReverseTies` breaks those ties in reverse add order, so a test run exposes an order that held only by
+  the add order; `ScheduleBuilder.AllowAbsentTargets` drops an edge to a system the schedule lacks, for a rig that runs
+  part of a head's systems on purpose. Both hold for every replan.
+- TECS0059 fails a system or set ordered against itself, both after and before one target, or against a type that is
+  neither a concrete system nor a set; a set ordered against a set or system inside it, which orders nothing; a set
+  nested in itself; a schedule that lists a set and a set holding it; and a nesting or ordering attribute on a type
+  that is neither a `[System]` nor a `[SystemSet]`. TECS0029 fails a set nested in a type that is not a set.
+
+### Changed
+
+- A system whose set the schedule does not list now fails the build only when no set holding it is listed either, and
+  `SystemConfig.InSet` may place a system whose own sets the schedule does not list; it still fails when they name a
+  listed set other than the configured one. A schedule's declared systems include those in a set nested in one of its
+  sets.
+
 ## [0.6.1] - 2026-12-09
 
 ### Changed
