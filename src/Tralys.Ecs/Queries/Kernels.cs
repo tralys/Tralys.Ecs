@@ -5,7 +5,9 @@ namespace Tralys.Ecs;
 /// a kernel keeps no per-run state there.</summary>
 public interface IChunkKernel
 {
-    /// <summary>Called once per matched chunk with a view of it.</summary>
+    /// <summary>Called once per matched chunk with a view of it. It is a frame path (Tralys.Analyzers), and every implementation with
+    /// it, generated or written by hand.</summary>
+    [FramePath]
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -21,7 +23,9 @@ public interface IChunkKernel
 public interface IReducingKernel<TAccumulator>
     where TAccumulator : struct, IReduction<TAccumulator>
 {
-    /// <summary>Called once per matched chunk; folds its visited rows into <paramref name="partial"/>, which starts as <see cref="IReduction{TSelf}.Identity"/>.</summary>
+    /// <summary>Called once per matched chunk; folds its visited rows into <paramref name="partial"/>, which starts as <see cref="IReduction{TSelf}.Identity"/>.
+    /// It is a frame path (Tralys.Analyzers), and every implementation with it.</summary>
+    [FramePath]
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -36,14 +40,18 @@ public interface IReducingKernel<TAccumulator>
 public interface IReduction<TSelf>
     where TSelf : struct, IReduction<TSelf>
 {
-    /// <summary>The value that combining leaves unchanged; every partial starts from it.</summary>
+    /// <summary>The value that combining leaves unchanged; every partial starts from it. It is a frame path (Tralys.Analyzers), and every
+    /// implementation with it.</summary>
+    [FramePath]
     static abstract TSelf Identity
     {
         [Effect(Effects.None)]
         get;
     }
 
-    /// <summary>Combines two partials, <paramref name="left"/> earlier in chunk order; it must be associative.</summary>
+    /// <summary>Combines two partials, <paramref name="left"/> earlier in chunk order; it must be associative. It is a frame path
+    /// (Tralys.Analyzers), and every implementation with it.</summary>
+    [FramePath]
     [Effect(Effects.None)]
     static abstract TSelf Combine(in TSelf left, in TSelf right);
 }
@@ -52,7 +60,9 @@ public interface IReduction<TSelf>
 public interface IEntityAction
 {
     /// <summary>Called for one collected entity that is still eligible, once the collect's walk has closed; structural changes apply at
-    /// once, or record when the collect runs inside another walk.</summary>
+    /// once, or record when the collect runs inside another walk. It is a frame path (Tralys.Analyzers), and every implementation with
+    /// it, so a <see cref="CollectAttribute.Act"/> method is held through the act the generator emits for it.</summary>
+    [FramePath]
     [Effect(
         Effects.Structural
             | Effects.MovesEntities

@@ -23,7 +23,9 @@ public sealed class QueryAttribute : Attribute
 
 /// <summary>Collect-then-act: the body is a predicate that, like a serial query body, records its structural changes; the run snapshots the
 /// entities it returns true for, closes the walk, applying what it recorded, then calls <see cref="Act"/> for each one still eligible,
-/// where structural changes apply at once, or record when the run sits inside another walk, and faults are contained per entity.</summary>
+/// where structural changes apply at once, or record when the run sits inside another walk, and faults are contained per entity. The
+/// predicate runs through an <see cref="IChunkKernel"/> and the act through an <see cref="IEntityAction"/>, so both are frame paths
+/// (Tralys.Analyzers).</summary>
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class CollectAttribute : Attribute
 {

@@ -12,6 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `SystemBase.OnRun` and every override of it, and every `[Query]` body, are frame paths of Tralys.Analyzers 0.3: what
   they and the members of their assembly they call allocate fails the build (TRA0008–TRA0013). A system that runs only
   once, such as a startup or bench driver, marks its `OnRun` `[ColdPath]`.
+- `IChunkKernel.Execute`, `IReducingKernel<T>.Execute`, `IReduction<T>.Identity` and `Combine`, and `IEntityAction.Act` are
+  frame paths too, and every implementation of them: a hand-written kernel, a `[Collect]` predicate, which its generated
+  kernel calls, and a `[Collect]` act, which its generated action calls, are held to the same rules.
 
 ## [0.6.3] - 2026-12-18
 
