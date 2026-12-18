@@ -162,7 +162,9 @@ public abstract class SystemBase
 
     internal void Bind(World world) => BindLookups(world);
 
-    /// <summary>The system body, called once per run; call each generated <c>RunX</c> query runner from it.</summary>
+    /// <summary>The system body, called once per run; call each generated <c>RunX</c> query runner from it. It is a frame path
+    /// (Tralys.Analyzers), and every override with it; a system that runs only once marks its override <c>[ColdPath]</c>.</summary>
+    [FramePath]
     [Effect(
         Effects.Structural
             | Effects.MovesEntities

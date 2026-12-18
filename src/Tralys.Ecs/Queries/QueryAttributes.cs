@@ -7,7 +7,8 @@ namespace Tralys.Ecs;
 /// <see cref="ArgAttribute"/> values passed through the run. A <c>bool</c> body stops the run by returning false. A serial body reads anything
 /// and writes values at once. Its structural changes, row adds and removes and edge changes record: reads see the recorded component
 /// changes, the walk skips a later row they take out of the query, and they apply when the outermost walk closes, before the run
-/// returns.</summary>
+/// returns. A query body is a frame path (Tralys.Analyzers).</summary>
+[FramePath]
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class QueryAttribute : Attribute
 {

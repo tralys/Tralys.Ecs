@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Tralys.Analyzers;
 
 namespace Tralys.Ecs.Tests;
 
@@ -593,10 +594,12 @@ public sealed partial class DifferentialModelTests
         error is BrokenInvariantException
         || (error is AggregateException aggregate && aggregate.InnerExceptions.Any(Broken));
 
+    [ColdPath]
     static bool Rejected(Exception error) =>
         error is InvalidOperationException or ArgumentException or AggregateException
         && !Broken(error);
 
+    [ColdPath]
     static bool Policed(Exception error) =>
         error is TargetPolicyException
         || (error is AggregateException aggregate && aggregate.InnerExceptions.Any(Policed));

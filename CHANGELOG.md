@@ -5,6 +5,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `SystemBase.OnRun` and every override of it, and every `[Query]` body, are frame paths of Tralys.Analyzers 0.3: what
+  they and the members of their assembly they call allocate fails the build (TRA0008–TRA0013). A system that runs only
+  once, such as a startup or bench driver, marks its `OnRun` `[ColdPath]`.
+
 ## [0.6.3] - 2026-12-18
 
 ### Added
