@@ -286,7 +286,6 @@ Tralys.Ecs.ComponentInstanceAttribute<T>.SchemaVersion.get -> int
 Tralys.Ecs.ComponentInstanceAttribute<T>.SchemaVersion.set -> void
 Tralys.Ecs.ComponentModule
 Tralys.Ecs.ComponentModule.Assembly.get -> string!
-Tralys.Ecs.ComponentModule.ComponentModule(string! assembly, Tralys.Ecs.ComponentDescriptor![]! descriptors, bool optimized) -> void
 Tralys.Ecs.ComponentModule.Descriptors.get -> System.Collections.Generic.IReadOnlyList<Tralys.Ecs.ComponentDescriptor!>!
 Tralys.Ecs.ComponentModule.Optimized.get -> bool
 Tralys.Ecs.ComponentTraits
@@ -1013,8 +1012,6 @@ Tralys.Ecs.SystemDescriptor
 Tralys.Ecs.SystemDescriptor.Id.get -> Tralys.Ecs.SystemId
 Tralys.Ecs.SystemDescriptor.Name.get -> string!
 Tralys.Ecs.SystemDescriptor.Order.get -> Tralys.Ecs.SystemOrder!
-Tralys.Ecs.SystemDescriptor.Parallel.get -> bool
-Tralys.Ecs.SystemDescriptor.SystemDescriptor(string! name, System.Type? type = null, Tralys.Ecs.SystemOrder? order = null, bool parallel = false) -> void
 Tralys.Ecs.SystemDescriptor.Type.get -> System.Type?
 Tralys.Ecs.SystemId
 Tralys.Ecs.SystemId.Equals(Tralys.Ecs.SystemId other) -> bool
@@ -1531,8 +1528,23 @@ Tralys.Ecs.SetOrder
 Tralys.Ecs.SetOrder.After.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
 Tralys.Ecs.SetOrder.Before.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
 Tralys.Ecs.SetOrder.Set.get -> System.Type!
-Tralys.Ecs.SetOrder.SetOrder(System.Type! set, System.Type![]! after, System.Type![]! before) -> void
 Tralys.Ecs.SystemOrder.After.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
 Tralys.Ecs.SystemOrder.Before.get -> System.Collections.Generic.IReadOnlyList<System.Type!>!
-Tralys.Ecs.SystemOrder.Sets.get -> System.Collections.Generic.IReadOnlyList<Tralys.Ecs.SetOrder!>!
-Tralys.Ecs.SystemOrder.SystemOrder(Tralys.Ecs.SetOrder![]! sets, System.Type![]! after, System.Type![]! before) -> void
+Tralys.Ecs.ComponentDescriptor.EntityRefHasValueOffsets.get -> System.ReadOnlySpan<int>
+Tralys.Ecs.ComponentModule.ComponentModule(string! assembly, Tralys.Ecs.ComponentDescriptor![]! descriptors, Tralys.Ecs.SetOrder![]! sets, bool optimized) -> void
+Tralys.Ecs.ComponentModule.Sets.get -> System.Collections.Generic.IReadOnlyList<Tralys.Ecs.SetOrder!>!
+Tralys.Ecs.ExtractResult.KeyFailures.get -> System.AggregateException?
+Tralys.Ecs.Generated.ComponentInfo.EntityRefHasValueOffsets.get -> int[]!
+Tralys.Ecs.Generated.ComponentInfo.EntityRefHasValueOffsets.init -> void
+Tralys.Ecs.Generated.ComponentInfo.ReferencedFieldOffsets.get -> int[]!
+Tralys.Ecs.Generated.ComponentInfo.ReferencedFieldOffsets.init -> void
+Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute.Shared.get -> string![]!
+Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute.Shared.set -> void
+Tralys.Ecs.Generated.IIndexOrder<TKey>
+Tralys.Ecs.Generated.IIndexOrder<TKey>.Compare(in TKey left, in TKey right) -> int
+Tralys.Ecs.Registry.FindSet(System.Type! set) -> Tralys.Ecs.SetOrder?
+Tralys.Ecs.RestoreResult.KeyFailures.get -> System.AggregateException?
+Tralys.Ecs.SetOrder.Parent.get -> System.Type?
+Tralys.Ecs.SetOrder.SetOrder(System.Type! set, System.Type? parent, System.Type![]! after, System.Type![]! before) -> void
+Tralys.Ecs.SystemDescriptor.SystemDescriptor(string! name, System.Type? type = null, Tralys.Ecs.SystemOrder? order = null) -> void
+Tralys.Ecs.SystemOrder.SystemOrder(System.Type? set, System.Type![]! after, System.Type![]! before) -> void
