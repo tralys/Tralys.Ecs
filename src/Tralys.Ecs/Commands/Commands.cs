@@ -194,6 +194,7 @@ public readonly ref struct Commands
     /// <summary>Adds the edge or replaces its payload as <see cref="World.Relate{R}"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">Either entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Relate<R>(
         Entity source,
         Entity target,
@@ -212,6 +213,7 @@ public readonly ref struct Commands
     /// <summary>Removes the edge as <see cref="World.Unrelate{R}"/> does, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">Either entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Unrelate<R>(
         Entity source,
         Entity target,
@@ -235,6 +237,7 @@ public readonly ref struct Commands
     /// playback.</summary>
     /// <exception cref="InvalidOperationException">An entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Retarget<R>(
         Entity source,
         Entity oldTarget,
@@ -263,6 +266,7 @@ public readonly ref struct Commands
     /// <summary>Removes every <typeparamref name="R"/> edge from <paramref name="source"/>, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void ClearTargets<R>(
         Entity source,
         [CallerFilePath] string file = "",
@@ -278,6 +282,7 @@ public readonly ref struct Commands
     /// <summary>Removes every <typeparamref name="R"/> edge to <paramref name="target"/>, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void ClearSources<R>(
         Entity target,
         [CallerFilePath] string file = "",
@@ -350,6 +355,7 @@ public readonly ref struct CommandRows<TKey, TRow>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     /// <exception cref="ArgumentException"><paramref name="row"/>'s key is null.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Set(in TRow row, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
         buffer.At(file, line);
@@ -361,6 +367,7 @@ public readonly ref struct CommandRows<TKey, TRow>
     /// <summary>Removes the row keyed <paramref name="key"/>, if any, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
+    [Writes]
     public void Remove(
         in TKey key,
         [CallerFilePath] string file = "",

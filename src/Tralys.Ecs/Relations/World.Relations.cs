@@ -33,6 +33,7 @@ public sealed partial class World
     /// target; a symmetric one adds the mirror edge too. Inside a query walk a new edge waits until the walk closes; a payload change
     /// applies at once.</summary>
     [Effect(Effects.Mutates)]
+    [Writes]
     public void Relate<R>(
         Entity source,
         Entity target,
@@ -135,6 +136,7 @@ public sealed partial class World
     /// when there is none, counting the edge writes that wait. Applies at once unless a query walk is open, either end was created by an
     /// observer, or either end has an edge waiting; then it waits too, until the walk closes or the next playback.</summary>
     [Effect(Effects.Mutates)]
+    [Writes]
     public bool Unrelate<R>(
         Entity source,
         Entity target,
@@ -163,6 +165,7 @@ public sealed partial class World
     /// <exception cref="InvalidOperationException"><paramref name="source"/> has no edge to <paramref name="oldTarget"/>, counting the
     /// edge writes that wait.</exception>
     [Effect(Effects.Mutates)]
+    [Writes]
     public void Retarget<R>(
         Entity source,
         Entity oldTarget,
@@ -249,6 +252,7 @@ public sealed partial class World
 
     /// <summary>Removes every <typeparamref name="R"/> edge from <paramref name="source"/>; inside a query walk, once the walk closes.</summary>
     [Effect(Effects.Mutates)]
+    [Writes]
     public void ClearTargets<R>(
         Entity source,
         [CallerFilePath] string file = "",
@@ -272,6 +276,7 @@ public sealed partial class World
 
     /// <summary>Removes every <typeparamref name="R"/> edge to <paramref name="target"/>; inside a query walk, once the walk closes.</summary>
     [Effect(Effects.Mutates)]
+    [Writes]
     public void ClearSources<R>(
         Entity target,
         [CallerFilePath] string file = "",

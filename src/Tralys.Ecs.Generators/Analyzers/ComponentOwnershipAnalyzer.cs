@@ -8,10 +8,10 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Tralys.Ecs.Generators.Analyzers;
 
-/// <summary>A component or tag with an owner is written only by that owner: no other type in its compilation calls a write, holds a
-/// writable handle in a field or walks it by <c>ref</c> in a query, and no referencing compilation writes it at all. A component whose
-/// assembly names its authorities is written only in those assemblies. <c>[Owns&lt;Entity&gt;]</c> owns the writes that name no type.
-/// A plain <c>ref</c> parameter is not a write: whoever passes one obtained it through a write this checks.</summary>
+/// <summary>A component, tag, rows or relation type with an owner is written only by that owner: no other type in its compilation calls
+/// a write, holds a writable handle in a field or walks it by <c>ref</c> in a query, and no referencing compilation writes it at all. A
+/// type that names its authorities, or whose assembly does, is written only in those assemblies. <c>[Owns&lt;Entity&gt;]</c> owns the
+/// writes that name no type. A plain <c>ref</c> parameter is not a write: whoever passes one obtained it through a write this checks.</summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
 {
@@ -739,7 +739,7 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
             for (var i = 0; i < definition.TypeParameters.Length; i++)
             {
                 var parameter = definition.TypeParameters[i];
-                if (IsComponentParameter(parameter))
+                if (IsDeclaredParameter(parameter))
                 {
                     found = true;
                     yield return arguments[i];
@@ -754,13 +754,16 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
         }
         if (found)
             yield break;
-        var type = container.OriginalDefinition;
-        for (var i = 0; i < type.TypeParameters.Length; i++)
+        for (INamedTypeSymbol? type = container; type is not null; type = type.ContainingType)
         {
-            if (IsComponentParameter(type.TypeParameters[i]))
+            var definition = type.OriginalDefinition;
+            for (var i = 0; i < definition.TypeParameters.Length; i++)
             {
-                found = true;
-                yield return container.TypeArguments[i];
+                if (IsDeclaredParameter(definition.TypeParameters[i]))
+                {
+                    found = true;
+                    yield return type.TypeArguments[i];
+                }
             }
         }
         if (!found && entity is not null)
@@ -781,51 +784,55 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    static bool IsComponentParameter(ITypeParameterSymbol parameter) =>
+    static bool IsDeclaredParameter(ITypeParameterSymbol parameter) =>
         parameter.ConstraintTypes.Any(constraint =>
-            Symbols.Is(constraint, Symbols.IComponent)
-            || constraint.AllInterfaces.Any(i => Symbols.Is(i, Symbols.IComponent))
+            Symbols.Is(constraint, Symbols.IDeclared)
+            || constraint.AllInterfaces.Any(i => Symbols.Is(i, Symbols.IDeclared))
         );
 
     static bool IsBundleParameter(ITypeParameterSymbol parameter) =>
         parameter.ConstraintTypes.Any(constraint => Symbols.Is(constraint, Symbols.IBundle));
 
     static ITypeSymbol? Handle(ITypeSymbol type) =>
-        type is INamedTypeSymbol { TypeArguments.Length: 1 } named
-        && (
-            Symbols.Is(named, Symbols.ComponentEdit)
-            || Symbols.Is(named, Symbols.OptionalRef)
-            || Symbols.Is(named, Symbols.RefLookup)
-            || Symbols.Is(named, Symbols.TrackedSpan)
-            || Symbols.Is(named, Symbols.ColumnEdit)
-            || Symbols.Is(named, Symbols.SparseEdit)
-        )
+        type is not INamedTypeSymbol named ? null
+        : Symbols.Is(named, Symbols.ComponentEdit)
+        || Symbols.Is(named, Symbols.OptionalRef)
+        || Symbols.Is(named, Symbols.RefLookup)
+        || Symbols.Is(named, Symbols.TrackedSpan)
+        || Symbols.Is(named, Symbols.ColumnEdit)
+        || Symbols.Is(named, Symbols.SparseEdit)
             ? named.TypeArguments[0]
-            : null;
+        : Symbols.Is(named, Symbols.RowEdit) ? named.TypeArguments[1]
+        : null;
 }
 
-/// <summary>Who may write what in one compilation: its owners, the types referenced assemblies own, and the authorities they name.</summary>
+/// <summary>Who may write what in one compilation: its owners, the types referenced assemblies own, and the authorities they and their
+/// shared types name.</summary>
 sealed class Ownership
 {
     readonly Compilation compilation;
     readonly Lazy<Dictionary<ITypeSymbol, List<INamedTypeSymbol>>> owners;
     readonly Dictionary<string, string> elsewhere;
     readonly Dictionary<IAssemblySymbol, string[]> authorities;
+    readonly HashSet<string> shared;
 
     Ownership(
         Compilation compilation,
         Dictionary<string, string> elsewhere,
-        Dictionary<IAssemblySymbol, string[]> authorities
+        Dictionary<IAssemblySymbol, string[]> authorities,
+        HashSet<string> shared
     )
     {
         this.compilation = compilation;
         owners = new(() => Owners(compilation));
         this.elsewhere = elsewhere;
         this.authorities = authorities;
+        this.shared = shared;
     }
 
     // What references declare is read first, so walking every source type for owners waits until a check needs them.
-    public bool Applies => elsewhere.Count > 0 || authorities.Count > 0 || owners.Value.Count > 0;
+    public bool Applies =>
+        elsewhere.Count > 0 || authorities.Count > 0 || shared.Count > 0 || owners.Value.Count > 0;
 
     static Dictionary<ITypeSymbol, List<INamedTypeSymbol>> Owners(Compilation compilation)
     {
@@ -854,6 +861,7 @@ sealed class Ownership
     {
         var elsewhere = new Dictionary<string, string>(StringComparer.Ordinal);
         var authorities = new Dictionary<IAssemblySymbol, string[]>(SymbolEqualityComparer.Default);
+        var shared = new HashSet<string>(StringComparer.Ordinal);
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             foreach (var attribute in assembly.GetAttributes())
@@ -861,15 +869,9 @@ sealed class Ownership
                 var manifest = Symbols.IsAttribute(attribute, Symbols.OwnershipManifest);
                 if (
                     !(manifest || Symbols.IsAttribute(attribute, Symbols.ComponentAuthority))
-                    || attribute.ConstructorArguments.Length != 1
-                    || attribute.ConstructorArguments[0].Kind != TypedConstantKind.Array
+                    || Names(attribute) is not { } names
                 )
                     continue;
-                var names = attribute
-                    .ConstructorArguments[0]
-                    .Values.Select(v => v.Value)
-                    .OfType<string>()
-                    .ToArray();
                 if (!manifest)
                 {
                     authorities[assembly] = names;
@@ -880,9 +882,40 @@ sealed class Ownership
                     if (!elsewhere.ContainsKey(name))
                         elsewhere[name] = assembly.Name;
                 }
+                foreach (var pair in attribute.NamedArguments)
+                {
+                    if (pair is { Key: "Shared", Value.Kind: TypedConstantKind.Array })
+                        shared.UnionWith(pair.Value.Values.Select(v => v.Value).OfType<string>());
+                }
             }
         }
-        return new Ownership(compilation, elsewhere, authorities);
+        return new Ownership(compilation, elsewhere, authorities, shared);
+    }
+
+    static string[]? Names(AttributeData attribute) =>
+        attribute.ConstructorArguments.Length == 1
+        && attribute.ConstructorArguments[0].Kind == TypedConstantKind.Array
+            ? [.. attribute.ConstructorArguments[0].Values.Select(v => v.Value).OfType<string>()]
+            : null;
+
+    // Only a type the manifest lists counts as carrying its own list, so what turns the checks on and what they enforce agree.
+    (string[] Names, string Namer)? AuthoritiesOf(ITypeSymbol type)
+    {
+        if (
+            type.ContainingAssembly is not { } assembly
+            || SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
+        )
+            return null;
+        if (
+            type is INamedTypeSymbol { OriginalDefinition: var definition }
+            && shared.Contains(Symbols.Name(definition))
+            && Symbols.Attribute(definition, Symbols.ComponentAuthority) is { } own
+            && Names(own) is { } names
+        )
+            return (names, "it");
+        return authorities.TryGetValue(assembly, out var assigned)
+            ? (assigned, $"'{assembly.Name}'")
+            : null;
     }
 
     public ITypeSymbol? Entity => compilation.GetTypeByMetadataName(Symbols.Entity);
@@ -913,14 +946,9 @@ sealed class Ownership
         if (elsewhere.Keys.Any(name => Unbound(name) == shape))
             return false;
         var governed = false;
-        if (
-            !SymbolEqualityComparer.Default.Equals(
-                definition.ContainingAssembly,
-                compilation.Assembly
-            ) && authorities.TryGetValue(definition.ContainingAssembly, out var names)
-        )
+        if (AuthoritiesOf(definition) is { } authority)
         {
-            if (!names.Contains(compilation.AssemblyName, StringComparer.Ordinal))
+            if (!authority.Names.Contains(compilation.AssemblyName, StringComparer.Ordinal))
                 return false;
             governed = true;
         }
@@ -957,9 +985,7 @@ sealed class Ownership
         || SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly)
         || owners.Value.ContainsKey(type)
         || elsewhere.ContainsKey(Symbols.Name(type))
-        || type.ContainingAssembly is { } assembly
-            && !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)
-            && authorities.ContainsKey(assembly);
+        || AuthoritiesOf(type) is not null;
 
     public IEnumerable<INamedTypeSymbol> OwnersOf(ITypeSymbol owned) =>
         owners.Value.TryGetValue(owned, out var list) ? list : [];
@@ -970,15 +996,15 @@ sealed class Ownership
             return elsewhere.TryGetValue(Symbols.Name(owned), out var holder)
                 ? $"'{holder}' owns it, and every assembly that references it ends bodies through its owners"
                 : null;
-        if (Symbols.Facts(owned) is null)
-            return "it is not a declared component or tag";
+        if (!Symbols.IsDeclared(owned))
+            return "it is not a declared component, tag, rows or relation type";
         if (SymbolEqualityComparer.Default.Equals(owned.ContainingAssembly, compilation.Assembly))
             return null;
-        if (!authorities.TryGetValue(owned.ContainingAssembly, out var names))
+        if (AuthoritiesOf(owned) is not { } authority)
             return $"'{owned.ContainingAssembly.Name}' declares it and names no authorities, so only it may own it";
-        return names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
+        return authority.Names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
             ? null
-            : $"'{owned.ContainingAssembly.Name}' names only {Describe(names)} as its authorities";
+            : $"{authority.Namer} names only {Describe(authority.Names)} as its authorities";
     }
 
     public string? Denial(ITypeSymbol written, INamedTypeSymbol? writer)
@@ -994,17 +1020,10 @@ sealed class Ownership
         }
         if (elsewhere.TryGetValue(Symbols.Name(written), out var owner))
             return $"'{owner}' owns it; write through its owner";
-        if (
-            !Symbols.Is(written, Symbols.Entity)
-            && !SymbolEqualityComparer.Default.Equals(
-                written.ContainingAssembly,
-                compilation.Assembly
-            )
-            && authorities.TryGetValue(written.ContainingAssembly, out var names)
-        )
-            return names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
+        if (!Symbols.Is(written, Symbols.Entity) && AuthoritiesOf(written) is { } authority)
+            return authority.Names.Contains(compilation.AssemblyName, StringComparer.Ordinal)
                 ? $"this assembly may own it but names no owner; give the type that writes it [Owns<{Symbols.Name(written)}>]"
-                : $"only {Describe(names)} may write it; write through their owner";
+                : $"only {Describe(authority.Names)} may write it; write through their owner";
         return null;
     }
 

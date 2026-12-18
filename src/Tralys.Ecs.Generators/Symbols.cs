@@ -98,6 +98,7 @@ static class Symbols
     public const string TrackedSpan = "Tralys.Ecs.TrackedSpan`1";
     public const string ColumnEdit = "Tralys.Ecs.ColumnEdit`1";
     public const string SparseEdit = "Tralys.Ecs.SparseEdit`1";
+    public const string RowEdit = "Tralys.Ecs.RowEdit`2";
     public const string RuntimeNamespace = "Tralys.Ecs";
 
     public static class Member

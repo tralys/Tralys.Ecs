@@ -7,6 +7,8 @@ Tralys.Ecs.Generated.ComponentInfo.EntityRefHasValueOffsets.get -> int[]!
 Tralys.Ecs.Generated.ComponentInfo.EntityRefHasValueOffsets.init -> void
 Tralys.Ecs.Generated.ComponentInfo.ReferencedFieldOffsets.get -> int[]!
 Tralys.Ecs.Generated.ComponentInfo.ReferencedFieldOffsets.init -> void
+Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute.Shared.get -> string![]!
+Tralys.Ecs.Generated.ComponentOwnershipManifestAttribute.Shared.set -> void
 Tralys.Ecs.Generated.IIndexOrder<TKey>
 Tralys.Ecs.Generated.IIndexOrder<TKey>.Compare(in TKey left, in TKey right) -> int
 Tralys.Ecs.Registry.FindSet(System.Type! set) -> Tralys.Ecs.SetOrder?

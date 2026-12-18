@@ -17,6 +17,12 @@ public sealed class OwnershipTests
 
         """;
 
+    const string Stored = """
+        [Rows] public partial struct Item { [RowKey] public int Slot; public int Count; }
+        [Relation] public partial struct Follows;
+
+        """;
+
     [Test]
     public async Task Every_route_to_an_owned_component_outside_its_owner_is_refused()
     {
@@ -121,13 +127,173 @@ public sealed class OwnershipTests
     }
 
     [Test]
+    public async Task A_type_naming_its_own_authorities_is_owned_and_written_only_in_the_assemblies_it_names()
+    {
+        var shared = Reference(
+            "Shared",
+            Components.Replace(
+                "[Component] public partial struct Health",
+                "[Component, ComponentAuthority(\"Client\")] public partial struct Health"
+            )
+        );
+
+        var client = await Flagged(
+            "Client",
+            """
+            using Tralys.Ecs;
+            using App;
+            [Owns<Health>] public static class Healer { public static void Hurt(WorldEntity e) => e.Set(new Health()); }
+            [Owns<Gold>] public static class Banker;
+            public static class Outsider { public static void Hurt(WorldEntity e) => e.Set(new Health()); }
+            """,
+            [shared]
+        );
+        var server = await Flagged(
+            "Server",
+            """
+            using Tralys.Ecs;
+            using App;
+            public static class Outsider
+            {
+                public static void Hurt(WorldEntity e) => e.Set(new Health());
+                public static void Pay(WorldEntity e) => e.Set(new Gold());
+            }
+            """,
+            [shared]
+        );
+
+        await Assert.That(client).IsEquivalentTo(["TECS0053 Banker", "TECS0051 Outsider.Hurt"]);
+        await Assert.That(server).IsEquivalentTo(["TECS0051 Outsider.Hurt"]);
+    }
+
+    [Test]
+    public async Task A_type_naming_its_own_authorities_overrides_its_assemblys_list()
+    {
+        var shared = Reference(
+            "Shared",
+            Components
+                .Replace(
+                    "namespace App;",
+                    "[assembly: ComponentAuthority(\"Server\")]\nnamespace App;"
+                )
+                .Replace(
+                    "[Component] public partial struct Health",
+                    "[Component, ComponentAuthority(\"Client\")] public partial struct Health"
+                )
+        );
+
+        var server = await Flagged(
+            "Server",
+            """
+            using Tralys.Ecs;
+            using App;
+            [Owns<Health>] public static class Healer;
+            [Owns<Gold>] public static class Banker { public static void Pay(WorldEntity e) => e.Set(new Gold()); }
+            """,
+            [shared]
+        );
+
+        await Assert.That(server).IsEquivalentTo(["TECS0053 Healer"]);
+    }
+
+    [Test]
+    public async Task Every_route_to_owned_rows_or_an_owned_relation_outside_its_owner_is_refused()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + Stored
+                + """
+                [Owns<Item>, Owns<Follows>]
+                public static class Keeper
+                {
+                    public static void Stock(World w, Entity e) => w.ItemRows(e).Set(new Item { Slot = 1 });
+                    public static void Lead(World w, Entity a, Entity b) => w.Relate<Follows>(a, b);
+                }
+
+                public ref struct Holder
+                {
+                    RowEdit<int, Item> edit;
+                }
+
+                public static class Outsider
+                {
+                    public static void Stock(World w, Entity e) => w.ItemRows(e).Set(new Item { Slot = 1 });
+                    public static void Sweep(World w, Entity e)
+                    {
+                        using var rows = w.ItemRows(e).GetEnumerator();
+                        while (rows.MoveNext())
+                            rows.RemoveCurrent();
+                    }
+                    public static void Follow(World w, Entity a, Entity b) => w.Relate<Follows>(a, b);
+                    public static int Read(World w, Entity a) => w.ItemRows(a).Count + (w.HasRelation<Follows>(a, a) ? 1 : 0);
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0051 Holder.edit",
+                "TECS0051 Outsider.Stock",
+                "TECS0051 Outsider.Sweep",
+                "TECS0051 Outsider.Follow",
+            ]);
+    }
+
+    [Test]
+    public async Task A_rows_write_is_checked_where_its_Writes_wrapper_is_closed()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + Stored
+                + """
+                [Owns<Item>]
+                public static class Keeper
+                {
+                    public static void Stock(World w, Entity e) => Facade.Put<int, Item>(w, e, new Item());
+                }
+
+                public static class Facade
+                {
+                    [Writes]
+                    public static void Put<TKey, TRow>(World w, Entity e, in TRow row)
+                        where TKey : notnull
+                        where TRow : struct, IRow<TKey> => w.Rows<TKey, TRow>(e).Set(row);
+                }
+
+                public static class Generic
+                {
+                    public static void Put<TKey, TRow>(World w, Entity e, in TRow row)
+                        where TKey : notnull
+                        where TRow : struct, IRow<TKey> => w.Rows<TKey, TRow>(e).Set(row);
+                }
+
+                public static class Outsider
+                {
+                    public static void Stock(World w, Entity e) => Facade.Put<int, Item>(w, e, new Item());
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo(["TECS0054 Generic.Put", "TECS0051 Outsider.Stock"]);
+    }
+
+    [Test]
     public async Task A_referencing_assembly_writes_neither_what_its_reference_owns_nor_its_entities()
     {
         var owner = Reference(
             "Owner",
             Components
+                + Stored
                 + """
                 [Owns<Health>] public static class Healer;
+                [Owns<Item>, Owns<Follows>] public static class Keeper;
                 [Owns<Entity>] public static class Lifetimes;
                 """
         );
@@ -151,6 +317,8 @@ public sealed class OwnershipTests
                 [Writes(Lifetime = true)]
                 public static void EndLife<T>(WorldEntity e) where T : struct, IComponent => e.Destroy<T>();
                 public static void EndThrough(WorldEntity e) => EndLife<Gold>(e);
+                public static void Stock(World w, Entity e) => w.Rows<int, Item>(e).Set(new Item());
+                public static void Follow(World w, Entity a, Entity b) => w.Relate<Follows>(a, b);
             }
             """,
             [owner]
@@ -165,6 +333,8 @@ public sealed class OwnershipTests
                 "TECS0051 Fixture.EndUnowned",
                 "TECS0054 Fixture.End",
                 "TECS0051 Fixture.EndThrough",
+                "TECS0051 Fixture.Stock",
+                "TECS0051 Fixture.Follow",
                 "TECS0053 Rival",
             ]);
     }
@@ -641,6 +811,8 @@ public sealed class OwnershipTests
             return true;
         if (NotOwnershipWrites.Contains(method.Name))
             return false;
+        if (KeyedOrEdge(method) && (Structural(method) || Mutating(method)))
+            return true;
         var components = method.TypeParameters.Where(Component).ToList();
         if (components.Count == 0)
             return (Structural(method) || method.ContainingType.Name == "World" && Mutating(method))
@@ -664,6 +836,7 @@ public sealed class OwnershipTests
                     or "RefLookup"
                     or "ColumnEdit"
                     or "SparseEdit"
+                    or "RowEdit"
             }
         || type is INamedTypeSymbol { Name: "Span", TypeArguments: [var element] }
             && Component(element);
@@ -675,6 +848,19 @@ public sealed class OwnershipTests
                 || c.AllInterfaces.Any(i => i.Name == "IComponent")
             )
             : type.AllInterfaces.Any(i => i.Name == "IComponent");
+
+    static bool KeyedOrEdge(IMethodSymbol method)
+    {
+        IEnumerable<ITypeParameterSymbol> parameters = method.TypeParameters;
+        for (var type = method.ContainingType; type is not null; type = type.ContainingType)
+            parameters = parameters.Concat(type.TypeParameters);
+        return parameters.Any(p =>
+            p.ConstraintTypes.Any(c =>
+                c.Name is "IRow" or "IRelation"
+                || c.AllInterfaces.Any(i => i.Name is "IRow" or "IRelation")
+            )
+        );
+    }
 
     static ITypeSymbol Unwrap(ITypeSymbol type) =>
         type
@@ -715,11 +901,9 @@ public sealed class OwnershipTests
         "Snapshot",
         "TrimExcess",
         "Untracked",
-        "Relate",
-        "Unrelate",
-        "Retarget",
-        "ClearTargets",
-        "ClearSources",
+        "OnRowAdd",
+        "OnRowRemove",
+        "OnRelation",
         "Batch",
         "Dispose",
         "VisitEntity",

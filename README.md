@@ -45,13 +45,14 @@ Each declaration can take options:
 `[Relation]` declares an edge type, and `[Rows]` with a `[RowKey]` field declares keyed rows owned by an entity. A
 type's identity is its fully qualified name, which must be unique across every loaded module.
 
-`[Owns<T>]` on a class or struct makes it the one writer of the component or tag `T` in its assembly: any other type
-that edits, sets, removes, creates it in a bundle, walks it by `ref` in a query or holds a writable handle fails the build, and
-an assembly that references the owner only reads it. `Destroy<T>` and `CancelDestroy<T>` end or revive an entity that
+`[Owns<T>]` on a class or struct makes it the one writer of the component, tag, rows or relation type `T` in its assembly: any
+other type that edits, sets, removes, creates it in a bundle, walks it by `ref` in a query, holds a writable handle, or adds, edits
+or removes its rows or edges fails the build, and an assembly that references the owner only reads it. `Destroy<T>` and `CancelDestroy<T>` end or revive an entity that
 stores `T`, and `SetParent<T>` and `ClearParent<T>` hand its end to a parent or take it back, checked as a write of `T` where an owner holds it or the caller's assembly declares it (and of `Entity` otherwise), so the owner of a body's
 identity is the one that ends it. `[Owns<Entity>]` owns
 the rest: untyped destroys, revivals and reparents, detaches, untyped writes, clears and restores. `[assembly: ComponentAuthority("Server", "Client")]` on the assembly that declares shared components names
-the assemblies that may own them, one owner each; every other assembly only reads them. A wrapper that writes on its callers' behalf, such
+the assemblies that may own them, one owner each; every other assembly only reads them. `[ComponentAuthority("Client")]` on one
+declared type names its own, in place of its assembly's, and leaves the assembly's other types alone. A wrapper that writes on its callers' behalf, such
 as a generic `Set<T>` over your own entity type, carries `[Writes]`, so each call is checked with its concrete type; a
 sealed class marked `[Writes]` is checked wherever it is constructed (a mark no call or construction reaches fails, TECS0056).
 

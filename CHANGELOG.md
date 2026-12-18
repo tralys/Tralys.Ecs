@@ -7,6 +7,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `[ComponentAuthority(...)]` also goes on one declared type, `[Component, ComponentAuthority("Client")]`, naming the
+  assemblies that may own that type in place of its assembly's list; the assembly's other types keep theirs, or stay its
+  own when it names none. The generator lists such types in `ComponentOwnershipManifest.Shared`, so a referencing
+  assembly with no owner of its own is still checked.
+- `[Rows]` and `[Relation]` types are ownable: `[Owns<T>]` accepts one, and TECS0051-0054 hold its writes as they hold a
+  component's. A row write is `Rows<TKey, TRow>.Set`, `Remove`, `Clear`, `Edit`, `EditOrAdd` and
+  `Enumerator.RemoveCurrent`, `CommandRows<TKey, TRow>.Set` and `Remove`, and a `RowEdit` field; an edge write is
+  `Relate`, `Unrelate`, `Retarget`, `ClearTargets` and `ClearSources` on `World` and `Commands`. Each carries
+  `[Writes]`, and an assembly's authority list covers its rows and relation types. A `[Writes]` member's type parameter
+  constrained to `IRow<TKey>` or `IRelation` names what it writes, as one constrained to `IComponent` does, and so does
+  one of an enclosing type. Generic code that writes rows or edges of a type parameter is now TECS0054 unless marked
+  `[Writes]`.
+
 ### Changed
 
 - Each assembly's generated module describes the sets it declares, with each one's parent set and its `[After]` and

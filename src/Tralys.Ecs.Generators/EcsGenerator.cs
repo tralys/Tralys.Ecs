@@ -197,29 +197,44 @@ public sealed class EcsGenerator : IIncrementalGenerator
                     ])
             )
             .Collect()
-            .Select(
-                static (all, _) =>
-                    new EquatableArray<string>([
-                        .. all.SelectMany(names => names.Items)
-                            .Distinct()
-                            .OrderBy(name => name, StringComparer.Ordinal),
-                    ])
-            );
-        context.RegisterSourceOutput(owned, EmitOwnership);
+            .Select(static (all, _) => Sorted(all.SelectMany(names => names.Items)));
+        var shared = context
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                Symbols.ComponentAuthority,
+                static (node, _) => node is TypeDeclarationSyntax,
+                static (ctx, _) =>
+                    ctx.TargetSymbol is ITypeSymbol type && Symbols.IsDeclared(type)
+                        ? Symbols.Name(type)
+                        : null
+            )
+            .WhereNotNull()
+            .Collect()
+            .Select(static (all, _) => Sorted(all));
+        context.RegisterSourceOutput(owned.Combine(shared), EmitOwnership);
     }
 
-    static void EmitOwnership(SourceProductionContext context, EquatableArray<string> owned)
+    static EquatableArray<string> Sorted(IEnumerable<string> names) =>
+        new([.. names.Distinct().OrderBy(name => name, StringComparer.Ordinal)]);
+
+    static void EmitOwnership(
+        SourceProductionContext context,
+        (EquatableArray<string> Owned, EquatableArray<string> Shared) manifest
+    )
     {
-        if (owned.Items.IsEmpty)
+        if (manifest.Owned.Items.IsEmpty && manifest.Shared.Items.IsEmpty)
             return;
         context.AddSource(
             "ComponentOwnership.g.cs",
             Source.Header
-                + "[assembly: global::Tralys.Ecs.Generated.ComponentOwnershipManifest(new string[] { "
-                + string.Join(", ", owned.Items.Select(name => "\"" + name + "\""))
-                + " })]\n"
+                + "[assembly: global::Tralys.Ecs.Generated.ComponentOwnershipManifest("
+                + Strings(manifest.Owned)
+                + (manifest.Shared.Items.IsEmpty ? "" : ", Shared = " + Strings(manifest.Shared))
+                + ")]\n"
         );
     }
+
+    static string Strings(EquatableArray<string> names) =>
+        "new string[] { " + string.Join(", ", names.Items.Select(Symbols.StringLiteral)) + " }";
 
     static void EmitSystemManifest(
         SourceProductionContext context,

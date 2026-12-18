@@ -73,6 +73,7 @@ public readonly ref struct Rows<TKey, TRow>
     /// from the last waiting value and waits with it.</summary>
     /// <exception cref="InvalidOperationException">The entity has no row for <paramref name="key"/>, counting waiting writes.</exception>
     [Effect(Effects.Mutates)]
+    [Writes]
     public RowEdit<TKey, TRow> Edit(
         in TKey key,
         [CallerFilePath] string file = "",
@@ -107,6 +108,7 @@ public readonly ref struct Rows<TKey, TRow>
     /// applies with its final value.</summary>
     /// <exception cref="ArgumentException"><paramref name="key"/> is null.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
+    [Writes]
     public RowEdit<TKey, TRow> EditOrAdd(
         in TKey key,
         out bool added,
@@ -136,6 +138,7 @@ public readonly ref struct Rows<TKey, TRow>
     /// inside a query walk, until it closes, and on an entity created by an observer, until the next playback.</summary>
     /// <exception cref="ArgumentException"><paramref name="row"/>'s key is null.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
+    [Writes]
     public void Set(in TRow row, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
         var world = Bound;
@@ -158,6 +161,7 @@ public readonly ref struct Rows<TKey, TRow>
     /// walk the removal waits until the walk closes, and on an entity created by an observer until the next playback.</summary>
     /// <exception cref="InvalidOperationException">An edit of one of the entity's rows of this type is open.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
+    [Writes]
     public bool Remove(
         in TKey key,
         [CallerFilePath] string file = "",
@@ -191,6 +195,7 @@ public readonly ref struct Rows<TKey, TRow>
     /// <summary>Removes every row of <typeparamref name="TRow"/> on the entity; where a removal would wait, as <see cref="Remove"/>'s
     /// does, each row's removal waits, waiting adds included.</summary>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
+    [Writes]
     public void Clear([CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
         if (world is null)
@@ -288,6 +293,7 @@ public readonly ref struct Rows<TKey, TRow>
         /// closes.</summary>
         /// <exception cref="InvalidOperationException">The entity's rows were released or reloaded while the enumeration was open.</exception>
         [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
+        [Writes]
         public readonly void RemoveCurrent(
             [CallerFilePath] string file = "",
             [CallerLineNumber] int line = 0
