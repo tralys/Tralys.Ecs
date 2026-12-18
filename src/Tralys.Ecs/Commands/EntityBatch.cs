@@ -7,9 +7,9 @@ namespace Tralys.Ecs;
 /// for dispose, played back as one entity's deferred commands are, so an add and a later remove of one type cancel out; overwrites of
 /// components the entity already has apply at once. World writes to the entity while the batch is open join it, a query walk run
 /// meanwhile leaves its changes for the next playback, and <see cref="World.Playback"/> throws until it is disposed. Inside a query walk everything waits until the walk closes; inside an observer, or while
-/// the entity already has changes waiting for playback, everything waits for the next playback instead; so does the batch when it holds
-/// a reparent, an edge or a cancelled destroy, or a destroy while another entity's reparent or edge waits, which the playback applies in
-/// order with the rest.</summary>
+/// the entity already has changes waiting for playback, everything waits for the next playback instead; so does the batch when such a
+/// walk recorded a change to the entity, when it holds a reparent, an edge or a cancelled destroy, or when it holds a destroy while
+/// another entity's destroy, cancelled destroy, reparent or edge waits, which the playback applies in order with the rest.</summary>
 [MustDispose("its adds and removes wait for the next playback")]
 public ref struct EntityBatch
 {

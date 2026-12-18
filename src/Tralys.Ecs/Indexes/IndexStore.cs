@@ -33,7 +33,8 @@ public sealed class IndexConflictException : InvalidOperationException
     /// <summary>Every conflict the operation made; never empty.</summary>
     public IReadOnlyList<IndexConflict> Conflicts { get; }
 
-    /// <summary>The first conflict's index, as <c>Component.Field</c>.</summary>
+    /// <summary>The first conflict's index, as the component's fully qualified name and the index's accessor suffix, such as
+    /// <c>Game.Unit.ById</c>.</summary>
     public string Index => Conflicts[0].Index;
 
     /// <summary>The first conflict's key.</summary>
@@ -117,6 +118,9 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
     protected readonly KeyReader<TKey> reader;
     protected readonly IndexEntries<TEntry> entries = new();
 
+    // Set while every entry is linked anew: a conflict met then was reported when it arose.
+    protected bool relinking;
+
     protected KeyedIndexStore(
         World world,
         int type,
@@ -127,7 +131,7 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
 
     public sealed override void Refresh(Entity entity, long position)
     {
-        if (reader.TryRead(world, entity, out var key))
+        if (Keyed(entity, ref Unsafe.NullRef<byte>(), out var key))
             Refresh(entity, key, position, claims: false);
         else
             Unkey(entity);
@@ -135,7 +139,7 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
 
     public sealed override void Refresh(Entity entity, ref byte value, long position)
     {
-        if (reader.TryReadFrom(world, entity, ref value, out var key))
+        if (Keyed(entity, ref value, out var key))
             Refresh(entity, key, position, claims: false);
         else
             Unkey(entity);
@@ -143,10 +147,26 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
 
     public sealed override void Claim(Entity entity, long position)
     {
-        if (reader.TryRead(world, entity, out var key))
+        if (Keyed(entity, ref Unsafe.NullRef<byte>(), out var key))
             Refresh(entity, key, position, claims: true);
         else
             Unkey(entity);
+    }
+
+    bool Keyed(Entity entity, ref byte value, [MaybeNullWhen(false)] out TKey key)
+    {
+        try
+        {
+            return Unsafe.IsNullRef(ref value)
+                ? reader.TryRead(world, entity, out key)
+                : reader.TryReadFrom(world, entity, ref value, out key);
+        }
+        catch (Exception error)
+        {
+            world.KeyFailed(error);
+            key = default;
+            return false;
+        }
     }
 
     void Unkey(Entity entity)
@@ -168,16 +188,77 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
         }
         if (id < 0)
         {
-            Link(entries.Add(entity), key, lane, ClaimAt(position));
+            Admit(entries.Add(entity), key, lane, ClaimAt(position));
+            return;
+        }
+        bool rekeyed;
+        try
+        {
+            rekeyed = !Keys.Equals(entries.Items[id].Key, key);
+        }
+        catch (Exception error)
+        {
+            world.KeyFailed(error);
+            Drop(id);
             return;
         }
         ref readonly var entry = ref entries.Items[id];
-        var rekeyed = !Keys.Equals(entry.Key, key);
         var claim = claims || rekeyed ? Math.Max(entry.Claim, ClaimAt(position)) : entry.Claim;
         if (!rekeyed && entry.Lane == lane && claim == entry.Claim)
             return;
-        Unlink(id);
-        Link(id, key, lane, claim);
+        if (Unlinked(id))
+            Admit(id, key, lane, claim);
+        else
+            entries.Free(id);
+    }
+
+    void Admit(int id, TKey key, KeyLane lane, long claim)
+    {
+        try
+        {
+            Link(id, key, lane, claim);
+        }
+        catch (Exception error)
+        {
+            world.KeyFailed(error);
+            entries.Free(id);
+        }
+    }
+
+    // Unlinking re-runs a stored key's Equals, GetHashCode or ordering; if one throws, the rest relinks without it.
+    bool Unlinked(int id)
+    {
+        try
+        {
+            Unlink(id);
+            return true;
+        }
+        catch (Exception error)
+        {
+            world.KeyFailed(error);
+            Relink(id);
+            return false;
+        }
+    }
+
+    void Relink(int skipped)
+    {
+        UnlinkAll();
+        relinking = true;
+        try
+        {
+            for (var id = 0; id < entries.Allocated; id++)
+            {
+                if (id == skipped || entries.Owners[id].IsDefault)
+                    continue;
+                ref readonly var entry = ref entries.Items[id];
+                Admit(id, entry.Key, entry.Lane, entry.Claim);
+            }
+        }
+        finally
+        {
+            relinking = false;
+        }
     }
 
     long ClaimAt(long position) => position != 0 ? position : world.IndexTick();
@@ -191,14 +272,30 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
             || (x.Claim == y.Claim && entries.Owners[a].Index < entries.Owners[b].Index);
     }
 
-    public sealed override bool KeyChanged(ref byte before, ref byte after) =>
-        reader.KeyChanged(ref before, ref after);
+    // A comparison that throws counts as a move: the refresh that follows reads the key afresh and reports what throws then.
+    public sealed override bool KeyChanged(ref byte before, ref byte after)
+    {
+        try
+        {
+            return reader.KeyChanged(ref before, ref after);
+        }
+        catch
+        {
+            return true;
+        }
+    }
 
     public sealed override void Remove(Entity entity)
     {
         var id = entries.Slot(entity.Index);
         if (id >= 0)
             Drop(id);
+    }
+
+    public override void Clear()
+    {
+        UnlinkAll();
+        entries.Clear();
     }
 
     int Own(Entity entity)
@@ -212,15 +309,19 @@ internal abstract class KeyedIndexStore<TKey, TEntry> : IndexStore
         return id;
     }
 
-    protected void Drop(int id)
+    void Drop(int id)
     {
-        Unlink(id);
+        Unlinked(id);
         entries.Free(id);
     }
 
+    // Every call on the key precedes the first change, so a throw leaves the store as it was.
     protected abstract void Link(int id, TKey key, KeyLane lane, long claim);
 
     protected abstract void Unlink(int id);
+
+    // Entries keep their keys, lanes and claims.
+    protected abstract void UnlinkAll();
 }
 
 internal abstract class KeyReader<TKey>
@@ -293,6 +394,9 @@ internal sealed class IndexEntries<T>
         Copies.Load(ref free, source.free, source.freeCount);
         freeCount = source.freeCount;
     }
+
+    // Every id handed out so far; a freed one has no owner.
+    public int Allocated => count;
 
     public int Slot(uint index) => map.Get(index);
 

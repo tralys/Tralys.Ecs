@@ -21,11 +21,12 @@ public readonly unsafe struct IndexFactory
         where TKey : notnull
         where TKeyer : IIndexKey<TComponent, TKey> => new(&CreateMulti<TComponent, TKey, TKeyer>);
 
-    /// <summary>A factory for an <see cref="IndexKind.Ordered"/> index keyed by <typeparamref name="TKeyer"/>.</summary>
+    /// <summary>A factory for an <see cref="IndexKind.Ordered"/> index keyed and ordered by <typeparamref name="TKeyer"/>.</summary>
     public static IndexFactory Ordered<TComponent, TKey, TKeyer>()
         where TComponent : struct
         where TKey : notnull
-        where TKeyer : IIndexKey<TComponent, TKey> => new(&CreateOrdered<TComponent, TKey, TKeyer>);
+        where TKeyer : IIndexKey<TComponent, TKey>, IIndexOrder<TKey> =>
+        new(&CreateOrdered<TComponent, TKey, TKeyer>);
 
     static IndexStore CreateUnique<TComponent, TKey, TKeyer>(
         World world,
@@ -64,12 +65,13 @@ public readonly unsafe struct IndexFactory
     )
         where TComponent : struct
         where TKey : notnull
-        where TKeyer : IIndexKey<TComponent, TKey> =>
+        where TKeyer : IIndexKey<TComponent, TKey>, IIndexOrder<TKey> =>
         new OrderedStore<TKey>(
             world,
             type,
             declaration,
-            new KeyReader<TComponent, TKey, TKeyer>(declaration.PerParent)
+            new KeyReader<TComponent, TKey, TKeyer>(declaration.PerParent),
+            KeyOrder<TKey, TKeyer>.Instance
         );
 
     internal IndexStore Invoke(World world, int type, IndexDeclaration declaration) =>

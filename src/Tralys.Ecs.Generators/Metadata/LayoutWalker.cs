@@ -17,11 +17,16 @@ sealed class LayoutWalker(
 
     public readonly List<RefModel> EntityRefs = [];
     public readonly List<RefModel> BufferHandles = [];
+    public readonly List<RefModel> ReferencedFields = [];
     public readonly List<Problem> Problems = [];
-    readonly Dictionary<string, (string Method, string Declaration)> backing = [];
+    readonly Dictionary<string, (string Method, string Declaration)> declared = [];
 
-    public void Walk() =>
+    public void Walk()
+    {
         Walk(owner, "v", 0, top: true, [], reach is null ? null : owner.OriginalDefinition);
+        if (!Open(owner))
+            Measure(owner, "v", 0, top: true, []);
+    }
 
     LocationInfo? Location => at ?? LocationInfo.From(owner.Locations.FirstOrDefault());
 
@@ -55,23 +60,13 @@ sealed class LayoutWalker(
                 continue;
             }
             var through = accessors;
-            string? fieldAccess;
-            if (field.IsBacking)
+            string? fieldAccess = null;
+            if (!field.IsBacking && Visible(field, top))
+                fieldAccess = access + "." + Symbols.Identifier(field.Name);
+            else if (Accessor(type, field) is { } accessor)
             {
-                fieldAccess = null;
-                if (Backing(type, field, top) is { } accessor)
-                {
-                    fieldAccess =
-                        $"{accessor.Method}({(access == "v" ? "ref v" : $"ref {Unsafe}.AsRef(in {access})")})";
-                    through = accessors.Add(accessor.Declaration);
-                }
-            }
-            else
-            {
-                var visible = reach is null
-                    ? top || compilation.IsSymbolAccessibleWithin(field.Symbol, owner)
-                    : compilation.IsSymbolAccessibleWithin(field.Symbol, reach);
-                fieldAccess = visible ? access + "." + Symbols.Identifier(field.Name) : null;
+                fieldAccess = Call(accessor.Method, access);
+                through = accessors.Add(accessor.Declaration);
             }
             if (fieldAccess is null)
             {
@@ -87,9 +82,17 @@ sealed class LayoutWalker(
                     );
                 continue;
             }
-            Visit(fieldType, fieldAccess, depth, name, where, through, fieldShape);
+            Visit(fieldType, fieldAccess, depth, name, where, through, fieldShape, null);
         }
     }
+
+    bool Visible(StoredField field, bool top) =>
+        reach is null
+            ? top || compilation.IsSymbolAccessibleWithin(field.Symbol, owner)
+            : compilation.IsSymbolAccessibleWithin(field.Symbol, reach);
+
+    static string Call(string method, string access) =>
+        $"{method}({(access == "v" ? "ref v" : $"ref {Unsafe}.AsRef(in {access})")})";
 
     static ITypeSymbol? Shape(ITypeSymbol? shape) => shape is ITypeParameterSymbol ? null : shape;
 
@@ -107,24 +110,20 @@ sealed class LayoutWalker(
             _ => false,
         };
 
-    // The runtime binds an accessor's type parameters only to its declaring type's, so only the owner may be an open generic receiver.
-    (string Method, string Declaration)? Backing(ITypeSymbol receiver, StoredField field, bool top)
+    (string Method, string Declaration)? Accessor(ITypeSymbol receiver, StoredField field)
     {
         var type = field.Symbol.Type;
         if (
-            (!top && Open(receiver))
-            || (
-                type is not ITypeParameterSymbol
-                && !compilation.IsSymbolAccessibleWithin(type, (ISymbol?)reach ?? owner)
-            )
+            type is not ITypeParameterSymbol
+            && !compilation.IsSymbolAccessibleWithin(type, (ISymbol?)reach ?? owner)
         )
             return null;
         var key = Symbols.Full(receiver) + "." + field.Symbol.Name;
-        if (!backing.TryGetValue(key, out var accessor))
+        if (!declared.TryGetValue(key, out var accessor))
         {
-            var method = "__EcsBacking" + backing.Count;
+            var method = "__EcsBacking" + declared.Count;
             accessor = (method, field.Accessor(method, Symbols.Full(type), Symbols.Full(receiver)));
-            backing[key] = accessor;
+            declared[key] = accessor;
         }
         return accessor;
     }
@@ -143,12 +142,15 @@ sealed class LayoutWalker(
         string field,
         LocationInfo? where,
         ImmutableArray<string> accessors,
-        ITypeSymbol? shape
+        ITypeSymbol? shape,
+        string? hasValue
     )
     {
         if (Symbols.Is(type, Symbols.Entity))
         {
-            EntityRefs.Add(new RefModel(access, Symbols.Full(type), null, new(accessors)));
+            EntityRefs.Add(
+                new RefModel(access, Symbols.Full(type), null, new(accessors), hasValue)
+            );
             return;
         }
         if (Symbols.Is(type, Symbols.BufferHandle))
@@ -179,7 +181,8 @@ sealed class LayoutWalker(
                     access,
                     parameter.Name,
                     "typeof(" + parameter.Name + ") == typeof(global::Tralys.Ecs.Entity)",
-                    new(accessors)
+                    new(accessors),
+                    hasValue
                 )
             );
             return;
@@ -197,16 +200,15 @@ sealed class LayoutWalker(
         )
         {
             var inner = nullable.TypeArguments[0];
-            var value =
-                $"{Unsafe}.As<{Symbols.Full(type)}, global::Tralys.Ecs.Generated.NullableLayout<{Symbols.Full(inner)}>>(ref {Unsafe}.AsRef(in {access})).Value";
             Visit(
                 inner,
-                value,
+                Nullable(nullable, access, "Value"),
                 depth + 1,
                 field,
                 where,
                 accessors,
-                Shape((shape as INamedTypeSymbol)?.TypeArguments.FirstOrDefault())
+                Shape((shape as INamedTypeSymbol)?.TypeArguments.FirstOrDefault()),
+                Nullable(nullable, access, "HasValue")
             );
             return;
         }
@@ -218,12 +220,86 @@ sealed class LayoutWalker(
             {
                 var element =
                     $"{Unsafe}.Add(ref {Unsafe}.As<{Symbols.Full(type)}, {Symbols.Full(inline.Element)}>(ref {Unsafe}.AsRef(in {access})), {i})";
-                Visit(inline.Element, element, depth + 1, field, where, accessors, elementShape);
+                Visit(
+                    inline.Element,
+                    element,
+                    depth + 1,
+                    field,
+                    where,
+                    accessors,
+                    elementShape,
+                    null
+                );
             }
             return;
         }
         Walk(type, access, depth + 1, top: false, accessors, shape);
     }
+
+    static string Nullable(INamedTypeSymbol nullable, string access, string member) =>
+        $"{Unsafe}.As<{Symbols.Full(nullable)}, global::Tralys.Ecs.Generated.NullableLayout<{Symbols.Full(nullable.TypeArguments[0])}>>(ref {Unsafe}.AsRef(in {access})).{member}";
+
+    void Measure(
+        ITypeSymbol type,
+        string access,
+        int depth,
+        bool top,
+        ImmutableArray<string> accessors
+    )
+    {
+        if (depth > MaxDepth)
+            return;
+        var referenced =
+            !top
+            && !SymbolEqualityComparer.Default.Equals(
+                type.OriginalDefinition.ContainingAssembly,
+                compilation.Assembly
+            );
+        foreach (var field in StoredFields.Of(type))
+        {
+            var fieldType = field.Symbol.Type;
+            if (field.IsFixed || fieldType is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
+                continue;
+            var through = accessors;
+            string fieldAccess;
+            if (!field.IsBacking && Visible(field, top))
+                fieldAccess = access + "." + Symbols.Identifier(field.Name);
+            else if (Accessor(type, field) is { } accessor)
+            {
+                fieldAccess = Call(accessor.Method, access);
+                through = accessors.Add(accessor.Declaration);
+            }
+            else
+                continue;
+            if (referenced)
+                ReferencedFields.Add(
+                    new RefModel(fieldAccess, Symbols.Full(fieldType), null, new(through))
+                );
+            if (
+                fieldType is INamedTypeSymbol { IsGenericType: true } nullable
+                && nullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+            )
+            {
+                if (Composite(nullable.TypeArguments[0]))
+                    Measure(
+                        nullable.TypeArguments[0],
+                        Nullable(nullable, fieldAccess, "Value"),
+                        depth + 1,
+                        top: false,
+                        through
+                    );
+            }
+            else if (Composite(fieldType))
+                Measure(fieldType, fieldAccess, depth + 1, top: false, through);
+        }
+    }
+
+    static bool Composite(ITypeSymbol type) =>
+        type.IsValueType
+        && type.SpecialType == SpecialType.None
+        && type.TypeKind == TypeKind.Struct
+        && !Symbols.Is(type, Symbols.Entity)
+        && !Symbols.Is(type, Symbols.BufferHandle);
 
     void Managed(ITypeSymbol type, string field, LocationInfo? where, ITypeSymbol? shape)
     {
@@ -270,29 +346,42 @@ sealed class LayoutWalker(
     }
 
     static bool ContainsEntity(ITypeSymbol type, int depth) =>
-        Contains(type, Symbols.Entity, depth);
+        Contains(type, Symbols.Entity, depth, new(SymbolEqualityComparer.Default));
 
-    static bool ContainsBufferHandle(ITypeSymbol type) => Contains(type, Symbols.BufferHandle, 0);
+    static bool ContainsBufferHandle(ITypeSymbol type) =>
+        Contains(type, Symbols.BufferHandle, 0, new(SymbolEqualityComparer.Default));
 
-    static bool Contains(ITypeSymbol type, string symbol, int depth)
+    static bool Contains(ITypeSymbol type, string symbol, int depth, HashSet<ITypeSymbol> classes)
     {
         if (depth > MaxDepth)
             return false;
         if (Symbols.Is(type, symbol))
             return true;
         if (type is IArrayTypeSymbol array)
-            return Contains(array.ElementType, symbol, depth + 1);
-        if (type is INamedTypeSymbol named)
+            return Contains(array.ElementType, symbol, depth + 1, classes);
+        if (type is not INamedTypeSymbol named)
+            return false;
+        if (named.TypeArguments.Any(t => Contains(t, symbol, depth + 1, classes)))
+            return true;
+        if (named.SpecialType != SpecialType.None)
+            return false;
+        if (named.TypeKind == TypeKind.Class)
         {
-            if (named.TypeArguments.Any(t => Contains(t, symbol, depth + 1)))
-                return true;
-            if (
-                named.IsValueType
-                && named.SpecialType == SpecialType.None
-                && named.TypeKind != TypeKind.Enum
-            )
-                return StoredFields.Of(named).Any(f => Contains(f.Symbol.Type, symbol, depth + 1));
+            // The runtime's own classes are handles whose entities the world keeps, not a component's data.
+            if (Symbols.InRuntime(named) || !classes.Add(named))
+                return false;
+            return Fields(named, symbol, depth, classes)
+                || (
+                    named.BaseType is { } baseType && Contains(baseType, symbol, depth + 1, classes)
+                );
         }
-        return false;
+        return named.TypeKind == TypeKind.Struct && Fields(named, symbol, depth, classes);
     }
+
+    static bool Fields(
+        INamedTypeSymbol type,
+        string symbol,
+        int depth,
+        HashSet<ITypeSymbol> classes
+    ) => StoredFields.Of(type).Any(f => Contains(f.Symbol.Type, symbol, depth + 1, classes));
 }

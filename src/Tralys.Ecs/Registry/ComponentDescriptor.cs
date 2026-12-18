@@ -108,6 +108,7 @@ public sealed class IndexDeclaration(
 public sealed class ComponentDescriptor
 {
     readonly ComponentInfo info;
+    readonly int[] hasValues;
     internal readonly ComponentOps Ops;
     internal readonly ColumnOps Column;
 
@@ -126,6 +127,24 @@ public sealed class ComponentDescriptor
         Size = size;
         Alignment = alignment;
         IsManaged = managed;
+        LayoutHash = Fold(info.LayoutHash, info.ReferencedFieldOffsets);
+        hasValues = info.EntityRefHasValueOffsets;
+        if (hasValues.Length == 0)
+        {
+            hasValues = new int[info.EntityRefOffsets.Length];
+            Array.Fill(hasValues, -1);
+        }
+    }
+
+    static ulong Fold(ulong hash, int[] offsets)
+    {
+        foreach (var offset in offsets)
+        {
+            var value = (uint)offset;
+            for (var i = 0; i < 4; i++, value >>= 8)
+                hash = (hash ^ (byte)value) * 1099511628211UL;
+        }
+        return hash;
     }
 
     internal static ComponentDescriptor Create<T>(ComponentInfo info)
@@ -167,7 +186,7 @@ public sealed class ComponentDescriptor
     /// <inheritdoc cref="ComponentAttribute.SchemaVersion"/>
     public int SchemaVersion => info.SchemaVersion;
 
-    internal ulong LayoutHash => info.LayoutHash;
+    internal ulong LayoutHash { get; }
 
     /// <summary>The fully qualified type name, without <c>global::</c>: the type's identity across modules.</summary>
     public string Name => info.Name;
@@ -206,6 +225,10 @@ public sealed class ComponentDescriptor
 
     /// <summary>Byte offsets of the <see cref="Entity"/> fields, which a restore remaps and the dangling-reference check follows.</summary>
     public ReadOnlySpan<int> EntityRefOffsets => info.EntityRefOffsets;
+
+    /// <summary>One per <see cref="EntityRefOffsets"/> entry: the byte offset of its <c>Entity?</c> field's has-value flag, or -1 for a
+    /// plain <see cref="Entity"/>; a reference the runtime writes null clears it.</summary>
+    public ReadOnlySpan<int> EntityRefHasValueOffsets => hasValues;
 
     /// <summary>Byte offsets of the buffer handle fields, whose buffers are freed and copied with the value.</summary>
     public ReadOnlySpan<int> BufferHandleOffsets => info.BufferHandleOffsets;

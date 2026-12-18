@@ -10,6 +10,10 @@ public sealed class ComponentInfo
     /// under another.</summary>
     public ulong LayoutHash { get; init; }
 
+    /// <summary>The offsets of the fields inside structs from other assemblies, measured at run time because their metadata hides how
+    /// they are laid out; the descriptor folds them into <see cref="LayoutHash"/>.</summary>
+    public int[] ReferencedFieldOffsets { get; init; } = [];
+
     /// <summary>Read back through <see cref="ComponentDescriptor.Name"/>.</summary>
     public required string Name { get; init; }
 
@@ -43,6 +47,10 @@ public sealed class ComponentInfo
 
     /// <summary>Read back through <see cref="ComponentDescriptor.EntityRefOffsets"/>.</summary>
     public int[] EntityRefOffsets { get; init; } = [];
+
+    /// <summary>Read back through <see cref="ComponentDescriptor.EntityRefHasValueOffsets"/>; empty when no reference is an
+    /// <c>Entity?</c>.</summary>
+    public int[] EntityRefHasValueOffsets { get; init; } = [];
 
     /// <summary>Read back through <see cref="ComponentDescriptor.BufferHandleOffsets"/>.</summary>
     public int[] BufferHandleOffsets { get; init; } = [];

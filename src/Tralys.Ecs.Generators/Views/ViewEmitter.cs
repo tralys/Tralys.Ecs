@@ -42,6 +42,30 @@ static class ViewEmitter
             problems.Add(
                 new Problem(Diagnostics.NotPartial, location, Symbols.Name(notPartial ?? type))
             );
+        foreach (
+            var name in type
+                .TypeParameters.Select(p => p.Name)
+                .Prepend(type.Name)
+                .Where(FixedMembers.Contains)
+        )
+            problems.Add(
+                new Problem(
+                    Diagnostics.InvalidDeclaration,
+                    location,
+                    Symbols.Name(type),
+                    $"takes the name '{name}', which a member of every view has; rename it"
+                )
+            );
+        var taken = new Dictionary<string, string>
+        {
+            [type.Name] = "which is the view's own name and no member may share; rename the view",
+        };
+        foreach (var parameter in type.TypeParameters)
+            taken[parameter.Name] =
+                "which names a type parameter of the view; rename the type parameter";
+        foreach (var member in FixedMembers)
+            taken[member] =
+                "which every view declares; rename the type or leave it out of the view";
         var parts = new List<ViewPart>();
         foreach (var attribute in type.GetAttributes())
         {
@@ -53,7 +77,16 @@ static class ViewEmitter
             var part = partAttribute.TypeArguments[0];
             if (Symbols.Facts(part) is not { } facts)
                 continue;
-            if (parts.Any(p => p.Name == part.Name))
+            var viewPart = new ViewPart(
+                Symbols.Full(part),
+                part.Name,
+                Symbols.Named(attribute, Symbols.Member.ReadOnly, false),
+                Symbols.Named(attribute, Symbols.Member.Optional, false),
+                facts.IsTag,
+                !facts.IsTag && !facts.IsReplaceOnly
+            );
+            var names = Members(viewPart).Select(m => m.Name).ToList();
+            if (names.Find(taken.ContainsKey) is { } clash)
             {
                 problems.Add(
                     new Problem(
@@ -62,21 +95,17 @@ static class ViewEmitter
                             attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
                         ) ?? location,
                         Symbols.Name(part),
-                        Symbols.Name(type)
+                        Symbols.Name(type),
+                        clash,
+                        taken[clash]
                     )
                 );
                 continue;
             }
-            parts.Add(
-                new ViewPart(
-                    Symbols.Full(part),
-                    part.Name,
-                    Symbols.Named(attribute, Symbols.Member.ReadOnly, false),
-                    Symbols.Named(attribute, Symbols.Member.Optional, false),
-                    facts.IsTag,
-                    !facts.IsTag && !facts.IsReplaceOnly
-                )
-            );
+            foreach (var name in names)
+                taken[name] =
+                    $"which part '{Symbols.Name(part)}' emits too; split the parts across two views";
+            parts.Add(viewPart);
         }
         return new ViewModel(
             Symbols.Namespace(type),
@@ -89,6 +118,8 @@ static class ViewEmitter
             new([.. problems])
         );
     }
+
+    static readonly string[] FixedMembers = ["__entity", "Entity", "IsLive", "TryFrom"];
 
     public static string Emit(ViewModel model)
     {
@@ -140,8 +171,12 @@ static class ViewEmitter
             }
             foreach (var part in model.Parts.Items)
             {
-                writer.Line();
-                Part(writer, part);
+                foreach (var (_, lines) in Members(part))
+                {
+                    writer.Line();
+                    foreach (var line in lines)
+                        writer.Line(line);
+                }
             }
         }
 
@@ -165,70 +200,94 @@ static class ViewEmitter
         "[global::System.Runtime.CompilerServices.CallerFilePath] string file = \"\", "
         + "[global::System.Runtime.CompilerServices.CallerLineNumber] int line = 0";
 
-    static void Part(CodeWriter writer, ViewPart part)
+    static IEnumerable<(string Name, string[] Lines)> Members(ViewPart part)
     {
+        var name = part.Name;
+        var type = part.Type;
+        var property = Symbols.Identifier(name);
         if (part.IsTag)
         {
             if (!part.Optional)
-                return;
-            writer.Line(
-                $"public readonly bool {Symbols.Identifier(part.Name)} {{ {ReadEffect} get => __entity.Has<{part.Type}>(); }}"
+                yield break;
+            yield return (
+                name,
+                [
+                    $"public readonly bool {property} {{ {ReadEffect} get => __entity.Has<{type}>(); }}",
+                ]
             );
             if (part.ReadOnly)
-                return;
-            writer.Line();
-            writer.Line(StructuralEffect);
-            writer.Line(Writes(part));
-            writer.Line(
-                $"public readonly void Add{part.Name}({CallerInfo}) => __entity.Add<{part.Type}>(file: file, line: line);"
+                yield break;
+            yield return (
+                $"Add{name}",
+                [
+                    StructuralEffect,
+                    Writes(part),
+                    $"public readonly void Add{name}({CallerInfo}) => __entity.Add<{type}>(file: file, line: line);",
+                ]
             );
-            writer.Line();
-            writer.Line(StructuralEffect);
-            writer.Line(Writes(part));
-            writer.Line(
-                $"public readonly bool Remove{part.Name}({CallerInfo}) => __entity.Remove<{part.Type}>(file: file, line: line);"
+            yield return (
+                $"Remove{name}",
+                [
+                    StructuralEffect,
+                    Writes(part),
+                    $"public readonly bool Remove{name}({CallerInfo}) => __entity.Remove<{type}>(file: file, line: line);",
+                ]
             );
-            return;
+            yield break;
         }
 
-        writer.Line(ReadEffect);
-        writer.Line(
-            $"public readonly bool TryGet{part.Name}(out {part.Type} value) => __entity.TryGet<{part.Type}>(out value);"
+        yield return (
+            $"TryGet{name}",
+            [
+                ReadEffect,
+                $"public readonly bool TryGet{name}(out {type} value) => __entity.TryGet<{type}>(out value);",
+            ]
         );
-        writer.Line();
         if (part.Optional)
         {
-            writer.Line(
-                $"public readonly {part.Type}? {Symbols.Identifier(part.Name)} {{ {ReadEffect} get => TryGet{part.Name}(out var value) ? value : null; }}"
+            yield return (
+                name,
+                [
+                    $"public readonly {type}? {property} {{ {ReadEffect} get => TryGet{name}(out var value) ? value : null; }}",
+                ]
             );
             if (part.ReadOnly)
-                return;
-            writer.Line();
-            writer.Line(StructuralEffect);
-            writer.Line(Writes(part));
-            writer.Line(
-                $"public readonly void SetOrRemove{part.Name}(in {part.Type}? value, {CallerInfo}) => __entity.SetOrRemove(value, file: file, line: line);"
+                yield break;
+            yield return (
+                $"SetOrRemove{name}",
+                [
+                    StructuralEffect,
+                    Writes(part),
+                    $"public readonly void SetOrRemove{name}(in {type}? value, {CallerInfo}) => __entity.SetOrRemove(value, file: file, line: line);",
+                ]
             );
-            return;
+            yield break;
         }
-        writer.Line(
-            $"public readonly ref readonly {part.Type} {Symbols.Identifier(part.Name)} {{ {ReadEffect} get => ref __entity.Get<{part.Type}>(); }}"
+        yield return (
+            name,
+            [
+                $"public readonly ref readonly {type} {property} {{ {ReadEffect} get => ref __entity.Get<{type}>(); }}",
+            ]
         );
         if (part.ReadOnly)
-            return;
-        writer.Line();
-        writer.Line(WriteEffect);
-        writer.Line(Writes(part));
-        writer.Line(
-            $"public readonly void Replace{part.Name}(in {part.Type} value, {CallerInfo}) => __entity.Replace(value, file: file, line: line);"
+            yield break;
+        yield return (
+            $"Replace{name}",
+            [
+                WriteEffect,
+                Writes(part),
+                $"public readonly void Replace{name}(in {type} value, {CallerInfo}) => __entity.Replace(value, file: file, line: line);",
+            ]
         );
         if (!part.Mutable)
-            return;
-        writer.Line();
-        writer.Line(WriteEffect);
-        writer.Line(Writes(part));
-        writer.Line(
-            $"public readonly {Ecs}ComponentEdit<{part.Type}> Edit{part.Name}() => __entity.Edit<{part.Type}>();"
+            yield break;
+        yield return (
+            $"Edit{name}",
+            [
+                WriteEffect,
+                Writes(part),
+                $"public readonly {Ecs}ComponentEdit<{type}> Edit{name}() => __entity.Edit<{type}>();",
+            ]
         );
     }
 }

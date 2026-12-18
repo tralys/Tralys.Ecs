@@ -72,7 +72,7 @@ static class Diagnostics
         Declarations,
         DiagnosticSeverity.Error,
         "Entity reference is out of the generator's reach",
-        "'{0}' holds an entity or buffer handle in '{1}', which generated code cannot access; make it a field visible to '{2}'"
+        "'{0}' holds an entity or buffer handle in '{1}', whose type generated code cannot name; make that type visible to '{2}'"
     );
 
     public static readonly DiagnosticDescriptor BundleMissingRequirement = Make(
@@ -223,8 +223,8 @@ static class Diagnostics
         "TECS0034",
         Declarations,
         DiagnosticSeverity.Error,
-        "View parts share a name",
-        "Part '{0}' of view '{1}' has the same name as another part, so their members would collide; split the parts across two views"
+        "View part emits a member name already taken",
+        "Part '{0}' of view '{1}' emits '{2}', {3}"
     );
 
     public static readonly DiagnosticDescriptor PartOutsideView = Make(
@@ -296,7 +296,7 @@ static class Diagnostics
         Declarations,
         DiagnosticSeverity.Error,
         "Generic definition was built by an older generator",
-        "'{0}' is named by [ComponentInstance], but its definition in '{1}' carries no generated __EcsInfo, so '{1}' was built by an older Tralys.Ecs generator; rebuild '{1}' with this one"
+        "'{0}' is named by [ComponentInstance], but its definition in '{1}' carries no __EcsInfo this generator can call, so '{1}' was built by an older Tralys.Ecs generator; rebuild '{1}' with this one"
     );
 
     public static readonly DiagnosticDescriptor EffectMismatch = Make(

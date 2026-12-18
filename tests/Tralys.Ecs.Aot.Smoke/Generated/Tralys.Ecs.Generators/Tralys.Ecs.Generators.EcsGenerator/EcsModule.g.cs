@@ -25,7 +25,9 @@ public static class EcsModule
                 "Tralys.Ecs.Aot.Smoke.Examples.Clock",
                 1,
                 3083522758568730801UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsReferencedFields(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsEntityRefFlags(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsBufferHandles(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsBufferOps(),
                 []
@@ -41,6 +43,8 @@ public static class EcsModule
                 [],
                 [],
                 [],
+                [],
+                [],
                 []
             )
         );
@@ -51,7 +55,9 @@ public static class EcsModule
                 "Tralys.Ecs.Aot.Smoke.Examples.Item",
                 1,
                 11288802537309714264UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsReferencedFields(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsEntityRefFlags(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsBufferHandles(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsBufferOps(),
                 []
@@ -64,7 +70,9 @@ public static class EcsModule
                 "Tralys.Ecs.Aot.Smoke.Examples.Position",
                 1,
                 2787909319391120697UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsReferencedFields(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsEntityRefFlags(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsBufferHandles(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsBufferOps(),
                 []
@@ -80,6 +88,8 @@ public static class EcsModule
                 [],
                 [],
                 [],
+                [],
+                [],
                 []
             )
         );
@@ -90,7 +100,9 @@ public static class EcsModule
                 "Tralys.Ecs.Aot.Smoke.Examples.Targets",
                 1,
                 13135179412758241292UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsReferencedFields(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsEntityRefFlags(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsBufferHandles(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsBufferOps(),
                 []
@@ -103,7 +115,9 @@ public static class EcsModule
                 "Tralys.Ecs.Aot.Smoke.Examples.Unit",
                 1,
                 3370088778524912099UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsReferencedFields(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsEntityRefFlags(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsBufferHandles(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsBufferOps(),
                 []
@@ -116,7 +130,9 @@ public static class EcsModule
                 "Tralys.Ecs.Aot.Smoke.Examples.Velocity",
                 1,
                 2787909319391120697UL,
+                global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsReferencedFields(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsEntityRefs(),
+                global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsEntityRefFlags(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsBufferHandles(),
                 global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsBufferOps(),
                 []
@@ -132,6 +148,8 @@ public static class EcsModule
                 [],
                 [],
                 [],
+                [],
+                [],
                 []
             )
         );
@@ -142,7 +160,9 @@ public static class EcsModule
                 "Tralys.Ecs.Downstream.Fixture.Crate<int>",
                 1,
                 2407947934363656286UL,
+                I9ReferencedFields(),
                 I9EntityRefs(),
+                I9EntityRefFlags(),
                 I9BufferHandles(),
                 I9BufferOps(),
                 ["int"]
@@ -156,6 +176,12 @@ public static class EcsModule
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    static int[] I9EntityRefFlags()
+    {
+        return [];
+    }
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     static int[] I9BufferHandles()
     {
         return [];
@@ -163,4 +189,10 @@ public static class EcsModule
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     static global::Tralys.Ecs.Generated.BufferOps[] I9BufferOps() => [];
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    static int[] I9ReferencedFields()
+    {
+        return [];
+    }
 }

@@ -22,7 +22,9 @@ public sealed partial class World
     /// are first unparented as <see cref="SetParent(Entity, Entity, int, string, int)"/> would, every one of them, so an index conflict that
     /// causes throws once they all are, before anything is removed; a child a destroy observer gives the subset is unparented the same way
     /// before the removal. A destroy
-    /// observer that throws does not stop the removal; its exception is reported in <see cref="ExtractResult.ObserverFailures"/>.</summary>
+    /// observer that throws does not stop the removal; its exception is reported in <see cref="ExtractResult.ObserverFailures"/>. An index
+    /// key that throws leaves its entity out of that index and is reported in <see cref="ExtractResult.KeyFailures"/>, or thrown with the
+    /// unparenting's conflict when that stops the extract.</summary>
     /// <exception cref="ArgumentException">A root is not alive, or the categories keep a component and drop one it requires.</exception>
     [Writes]
     [Effect(
@@ -45,6 +47,7 @@ public sealed partial class World
         CheckSettled(nameof(Extract));
         var image = new Capturer(this, options).Run(roots);
         var sources = image.Sources;
+        List<Exception> keyFailures = [];
         BeginIndexBatch();
         IndexConflictException? left;
         try
@@ -53,10 +56,13 @@ public sealed partial class World
         }
         finally
         {
-            left = EndIndexBatch();
+            left = EndIndexBatch(keyFailures);
         }
         if (left is not null)
-            throw left;
+        {
+            keyFailures.Add(left);
+            ThrowJoined(keyFailures);
+        }
         IndexConflictException? conflict;
         var tag = attributed is { } log ? log.Current(currentSystem) : default;
         BeginIndexBatch();
@@ -73,7 +79,7 @@ public sealed partial class World
         finally
         {
             attributed?.EndReplay();
-            conflict = EndIndexBatch();
+            conflict = EndIndexBatch(keyFailures);
         }
         VerifyInvariants();
         return new ExtractResult(
@@ -81,7 +87,8 @@ public sealed partial class World
             conflict,
             errors is null
                 ? null
-                : new AggregateException("Destroy observers threw while the subset left.", errors)
+                : new AggregateException("Destroy observers threw while the subset left.", errors),
+            KeyFailuresOf(keyFailures)
         );
     }
 
@@ -290,10 +297,15 @@ internal sealed class Capturer(World world, in CaptureOptions options)
             return;
         foreach (var (offset, size) in plan.Skips)
             Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref value, offset), 0, (uint)size);
-        foreach (var offset in plan.Refs)
+        for (var i = 0; i < plan.Refs.Length; i++)
         {
-            ref var reference = ref ImageRef.At(ref value, offset);
-            reference = Encode(reference);
+            var offset = plan.Refs[i];
+            ImageRef.Rewrite(
+                ref value,
+                offset,
+                plan.RefHasValues[i],
+                Encode(ImageRef.At(ref value, offset))
+            );
         }
         for (var i = 0; i < plan.Buffers.Length; i++)
         {

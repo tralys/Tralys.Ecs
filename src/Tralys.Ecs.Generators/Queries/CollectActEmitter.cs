@@ -48,7 +48,7 @@ static class CollectActEmitter
             );
             var target = model.ActStatic ? model.TypeName : "__self";
             writer.Line(
-                $"public void Act({Ecs}Entity __entity) => {target}.{model.Act}({string.Join(", ", args)});"
+                $"public void Act({Ecs}Entity __entity) => {target}.{Symbols.Identifier(model.Act)}({string.Join(", ", args)});"
             );
         }
     }

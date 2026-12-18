@@ -274,9 +274,11 @@ public sealed class ObserverRegistry
 
     /// <summary>Components of <typeparamref name="T"/> added to or enabled on an entity, with the value. With <paramref name="replayExisting"/>,
     /// this observer alone also sees an add for every entity already holding an enabled one, at the next playback.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnAdd<T>(IAddObserver<T> observer, bool replayExisting = false)
         where T : struct, IComponent
     {
+        world.CheckWritable();
         var id = nextId++;
         var type = world.registry.IndexOf<T>();
         var observers = Of<T>(type);
@@ -289,9 +291,11 @@ public sealed class ObserverRegistry
 
     /// <summary>Components of <typeparamref name="T"/> removed from or disabled on an entity, including by its destroy, with the value; a
     /// disabled one leaves without another.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnRemove<T>(IRemoveObserver<T> observer)
         where T : struct, IComponent
     {
+        world.CheckWritable();
         var id = nextId++;
         var observers = Of<T>(world.registry.IndexOf<T>());
         observers.Removes = [.. observers.Removes, (id, observer)];
@@ -300,9 +304,11 @@ public sealed class ObserverRegistry
     }
 
     /// <summary>Overwrites of the <see cref="ReplaceOnlyAttribute"/> component <typeparamref name="T"/> whose bytes differ, with both values.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnReplace<T>(IReplaceObserver<T> observer)
         where T : struct, IReplaceOnly
     {
+        world.CheckWritable();
         var id = nextId++;
         var observers = Of<T>(world.registry.IndexOf<T>());
         observers.Replaces = [.. observers.Replaces, (id, new ReplaceSink<T>(observer))];
@@ -310,9 +316,11 @@ public sealed class ObserverRegistry
     }
 
     /// <summary>Rows of <typeparamref name="T"/> added to an entity, with the stored row.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnRowAdd<T>(IAddObserver<T> observer)
         where T : struct, IRow
     {
+        world.CheckWritable();
         var id = nextId++;
         var observers = Of<T>(world.registry.IndexOf<T>());
         observers.Adds = [.. observers.Adds, (id, observer)];
@@ -321,9 +329,11 @@ public sealed class ObserverRegistry
     }
 
     /// <summary>Rows of <typeparamref name="T"/> removed from an entity, with the removed row.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnRowRemove<T>(IRemoveObserver<T> observer)
         where T : struct, IRow
     {
+        world.CheckWritable();
         var id = nextId++;
         var observers = Of<T>(world.registry.IndexOf<T>());
         observers.Removes = [.. observers.Removes, (id, observer)];
@@ -335,17 +345,21 @@ public sealed class ObserverRegistry
     /// During finalisation the release is already decided: every structural write the observer makes, destroys, cancels, reparents and edge
     /// and row adds and removes included, applies after it, later in the same playback, while a value write applies at once. An observer
     /// registered while a release is being announced hears none of that release.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnDestroy(IDestroyObserver observer)
     {
+        world.CheckWritable();
         var id = nextId++;
         destroys = [.. destroys, (id, observer)];
         return new ObserverId(id);
     }
 
     /// <summary>Edges of relation <typeparamref name="R"/> made, broken or given a different payload.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnRelation<R>(IRelationObserver<R> observer)
         where R : struct, IRelation
     {
+        world.CheckWritable();
         var id = nextId++;
         var observers = Of<R>(world.registry.IndexOf<R>());
         observers.Relations = [.. observers.Relations, (id, observer)];
@@ -353,16 +367,20 @@ public sealed class ObserverRegistry
     }
 
     /// <summary>Children gaining, leaving or moving under a parent.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnHierarchy(IHierarchyObserver observer)
     {
+        world.CheckWritable();
         var id = nextId++;
         hierarchies = [.. hierarchies, (id, observer)];
         return new ObserverId(id);
     }
 
     /// <summary>Entities detached, reattached or restored.</summary>
+    [Effect(Effects.Mutates)]
     public ObserverId OnLifecycle(ILifecycleObserver observer)
     {
+        world.CheckWritable();
         var id = nextId++;
         lifecycles = [.. lifecycles, (id, observer)];
         return new ObserverId(id);
@@ -371,8 +389,10 @@ public sealed class ObserverRegistry
     /// <summary>Unregisters the observer registered under <paramref name="id"/>, which hears nothing more, not even the rest of an event
     /// being delivered; one already removed does nothing.</summary>
     /// <exception cref="ArgumentException">This registry never issued <paramref name="id"/>.</exception>
+    [Effect(Effects.Mutates)]
     public void Remove(ObserverId id)
     {
+        world.CheckWritable();
         if (id.Value <= 0 || id.Value >= nextId)
             throw new ArgumentException($"Observer {id.Value} was never registered.", nameof(id));
         removed.Add(id.Value);

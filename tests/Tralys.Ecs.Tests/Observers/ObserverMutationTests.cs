@@ -29,6 +29,28 @@ public sealed class ObserverMutationTests
     }
 
     [Test]
+    public async Task Registering_an_observer_off_the_owner_thread_throws()
+    {
+        using var world = TestWorlds.Create();
+        var threw = false;
+        var other = new Thread(() =>
+        {
+            try
+            {
+                world.Observers.OnAdd(new Counts());
+            }
+            catch (InvalidOperationException)
+            {
+                threw = true;
+            }
+        });
+        other.Start();
+        other.Join();
+
+        await Assert.That(threw).IsTrue();
+    }
+
+    [Test]
     public async Task Removing_an_observer_twice_does_nothing()
     {
         using var world = TestWorlds.Create();

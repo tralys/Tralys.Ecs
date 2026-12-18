@@ -104,6 +104,8 @@ internal struct CommandRecord
     // A tracked write changed the value of an untracked Set in place, so playback stamps it as changed.
     public bool TrackedEdit;
 
+    public bool InWalk;
+
     public readonly int Operands => Kind == CommandKind.Retarget ? 3 : 2;
 
     [UnscopedRef]
@@ -194,6 +196,7 @@ internal sealed class CommandBuffer
             Buffer = id,
             Position = parallel ? 0 : world.IndexTick(),
             Untracked = !world.Tracking,
+            InWalk = !parallel && world.context.Walking,
         };
         if (!world.Tracking)
             untracked++;

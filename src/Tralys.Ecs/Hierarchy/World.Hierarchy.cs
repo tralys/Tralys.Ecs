@@ -243,7 +243,7 @@ public sealed partial class World
         if (wasPending)
             LogSpared(child);
         RaiseDescendants(child, version);
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
     }
 
     // Every caller passes a root that was pending destroy, so each entity found no longer pending was spared.

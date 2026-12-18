@@ -9,6 +9,21 @@ static class ModuleEmitter
 
     public const string InfoName = "__EcsInfo";
 
+    static readonly string[] InfoParameters =
+    [
+        "string name",
+        "int schemaVersion",
+        "ulong layoutHash",
+        "int[] referencedFields",
+        "int[] entityRefs",
+        "int[] entityRefFlags",
+        "int[] bufferHandles",
+        "global::Tralys.Ecs.Generated.BufferOps[] bufferOps",
+        "string[] typeArguments",
+    ];
+
+    public static int InfoArity => InfoParameters.Length;
+
     public static string Type(TypeModel model)
     {
         var writer = new CodeWriter();
@@ -36,7 +51,17 @@ static class ModuleEmitter
                     model.FullName,
                     "public static",
                     "__EcsEntityRefs",
-                    model.EntityRefs
+                    model.EntityRefs,
+                    At
+                );
+                writer.Line();
+                Offsets(
+                    writer,
+                    model.FullName,
+                    "public static",
+                    "__EcsEntityRefFlags",
+                    model.EntityRefs,
+                    HasValueAt
                 );
                 writer.Line();
                 Offsets(
@@ -44,10 +69,21 @@ static class ModuleEmitter
                     model.FullName,
                     "public static",
                     "__EcsBufferHandles",
-                    model.BufferHandles
+                    model.BufferHandles,
+                    At
                 );
                 writer.Line();
                 BufferOps(writer, "public static", "__EcsBufferOps", model.BufferHandles);
+                writer.Line();
+                Offsets(
+                    writer,
+                    model.FullName,
+                    "public static",
+                    "__EcsReferencedFields",
+                    model.ReferencedFields,
+                    At,
+                    mayBeAbsent: true
+                );
                 foreach (var index in model.Indexes.Items)
                 {
                     writer.Line();
@@ -162,7 +198,7 @@ static class ModuleEmitter
         writer.Line(Source.Hidden);
         using (
             writer.Block(
-                $"public static global::Tralys.Ecs.Generated.ComponentInfo {InfoName}(string name, int schemaVersion, ulong layoutHash, int[] entityRefs, int[] bufferHandles, global::Tralys.Ecs.Generated.BufferOps[] bufferOps, string[] typeArguments)"
+                $"public static global::Tralys.Ecs.Generated.ComponentInfo {InfoName}({string.Join(", ", InfoParameters)})"
             )
         )
         {
@@ -176,6 +212,7 @@ static class ModuleEmitter
                 writer.Line("SchemaVersion = schemaVersion,");
                 writer.Line("Name = name,");
                 writer.Line("LayoutHash = layoutHash,");
+                writer.Line("ReferencedFieldOffsets = referencedFields,");
                 writer.Line($"Kind = (global::Tralys.Ecs.DescriptorKind){(int)model.Kind},");
                 writer.Line($"Traits = (global::Tralys.Ecs.ComponentTraits){model.Traits},");
                 writer.Line($"Storage = (global::Tralys.Ecs.StorageKind){model.Storage},");
@@ -220,6 +257,7 @@ static class ModuleEmitter
                     }
                 }
                 writer.Line("EntityRefOffsets = entityRefs,");
+                writer.Line("EntityRefHasValueOffsets = entityRefFlags,");
                 writer.Line("BufferHandleOffsets = bufferHandles,");
                 writer.Line("BufferOps = bufferOps,");
                 if (model.Kind == DeclKind.Rows && model.KeyType is { } key)
@@ -241,13 +279,16 @@ static class ModuleEmitter
         string fullName,
         string modifiers,
         string name,
-        EquatableArray<RefModel> refs
+        EquatableArray<RefModel> refs,
+        Func<RefModel, string?> offsetOf,
+        bool mayBeAbsent = false
     )
     {
         writer.Line(Source.Hidden);
         using (writer.Block($"{modifiers} int[] {name}()"))
         {
-            if (refs.Items.IsEmpty)
+            var offsets = refs.Items.Select(offsetOf).ToList();
+            if (offsets.All(o => o is null))
             {
                 writer.Line("return [];");
                 return;
@@ -256,16 +297,26 @@ static class ModuleEmitter
             writer.Line(
                 $"var offsets = new global::System.Collections.Generic.List<int>({refs.Items.Length});"
             );
-            foreach (var slot in refs.Items)
+            for (var i = 0; i < offsets.Count; i++)
             {
-                var add = $"offsets.Add({Offset(slot.Type, slot.Access)});";
-                writer.Line(slot.Guard is null ? add : $"if ({slot.Guard}) {add}");
+                var add = $"offsets.Add({offsets[i] ?? "-1"});";
+                // A reference assembly may declare private fields its implementation lacks.
+                if (mayBeAbsent && !refs.Items[i].Accessors.Items.IsEmpty)
+                    add =
+                        $"try {{ {add} }} catch (global::System.MissingFieldException) {{ offsets.Add(-1); }}";
+                var guard = refs.Items[i].Guard;
+                writer.Line(guard is null ? add : $"if ({guard}) {add}");
             }
             writer.Line("return offsets.ToArray();");
             foreach (var accessor in refs.Items.SelectMany(r => r.Accessors.Items).Distinct())
                 writer.Line(accessor);
         }
     }
+
+    static string At(RefModel slot) => Offset(slot.Type, slot.Access);
+
+    static string? HasValueAt(RefModel slot) =>
+        slot.HasValue is null ? null : Offset("bool", slot.HasValue);
 
     static void BufferOps(
         CodeWriter writer,
@@ -380,7 +431,17 @@ static class ModuleEmitter
                     instance.FullName,
                     "static",
                     $"{tables}EntityRefs",
-                    instance.EntityRefs
+                    instance.EntityRefs,
+                    At
+                );
+                writer.Line();
+                Offsets(
+                    writer,
+                    instance.FullName,
+                    "static",
+                    $"{tables}EntityRefFlags",
+                    instance.EntityRefs,
+                    HasValueAt
                 );
                 writer.Line();
                 Offsets(
@@ -388,10 +449,21 @@ static class ModuleEmitter
                     instance.FullName,
                     "static",
                     $"{tables}BufferHandles",
-                    instance.BufferHandles
+                    instance.BufferHandles,
+                    At
                 );
                 writer.Line();
                 BufferOps(writer, "static", $"{tables}BufferOps", instance.BufferHandles);
+                writer.Line();
+                Offsets(
+                    writer,
+                    instance.FullName,
+                    "static",
+                    $"{tables}ReferencedFields",
+                    instance.ReferencedFields,
+                    At,
+                    mayBeAbsent: true
+                );
             }
         }
         return writer.ToString();
@@ -420,7 +492,9 @@ static class ModuleEmitter
                     writer.Line($"\"{displayName}\",");
                     writer.Line($"{version},");
                     writer.Line($"{layout}UL,");
+                    writer.Line(tables is null ? "[]," : $"{tables}ReferencedFields(),");
                     writer.Line(tables is null ? "[]," : $"{tables}EntityRefs(),");
+                    writer.Line(tables is null ? "[]," : $"{tables}EntityRefFlags(),");
                     writer.Line(tables is null ? "[]," : $"{tables}BufferHandles(),");
                     writer.Line(tables is null ? "[]," : $"{tables}BufferOps(),");
                     writer.Line(

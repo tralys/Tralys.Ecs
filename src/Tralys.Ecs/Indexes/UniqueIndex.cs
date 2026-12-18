@@ -114,11 +114,15 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
 
     public override void Clear()
     {
-        live.Clear();
-        detached?.Clear();
-        entries.Clear();
+        base.Clear();
         Array.Clear(conflicts, 0, conflictCount);
         conflictCount = 0;
+    }
+
+    protected override void UnlinkAll()
+    {
+        live.Clear();
+        detached?.Clear();
     }
 
     public override bool HasConflicts => conflictCount > 0;
@@ -190,7 +194,7 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
         else
             head.First = id;
         head.Holder = entries.Owners[latestWins ? head.Last : head.First];
-        if (throws)
+        if (throws && !relinking)
             Contest(
                 entry.Key,
                 entry.Lane,

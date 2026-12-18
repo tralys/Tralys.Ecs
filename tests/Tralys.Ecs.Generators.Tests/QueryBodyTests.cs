@@ -126,4 +126,34 @@ public sealed class QueryBodyTests
 
         await Assert.That(compilation.GetDiagnostics().Select(d => d.Id)).DoesNotContain("CS8625");
     }
+
+    [Test]
+    public async Task An_arg_keeps_its_default_and_params_at_the_call()
+    {
+        var diagnosed = await GeneratorHarness.Diagnose(
+            "ArgDefaults",
+            """
+            using System;
+            using Tralys.Ecs;
+            namespace App;
+            public enum Pace { Slow = -1, Fast = 1 }
+            [Component] public partial struct Score { public int Value; }
+            public sealed partial class Scans
+            {
+                [Query]
+                static void Scale(ref Score score, [Arg] Score floor = default, [Arg] float factor = 1.5f, [Arg] Pace pace = Pace.Slow, [Arg] params ReadOnlySpan<int> bonus) { }
+
+                static void Run(World world, Entity entity)
+                {
+                    RunScale(world);
+                    RunScaleFor(world, entity);
+                    RunScale(world, new Score(), 2f, Pace.Fast, 1, 2);
+                }
+            }
+            """,
+            []
+        );
+
+        await Assert.That(diagnosed.Ids).IsEmpty();
+    }
 }

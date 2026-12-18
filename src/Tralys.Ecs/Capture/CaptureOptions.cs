@@ -131,7 +131,8 @@ public readonly ref struct RestoreResult
         Entity[] created,
         int unresolved,
         DeferredRef[] deferred,
-        IndexConflictException? conflict
+        IndexConflictException? conflict,
+        AggregateException? keyFailures
     )
     {
         this.image = image;
@@ -139,6 +140,7 @@ public readonly ref struct RestoreResult
         Unresolved = unresolved;
         Deferred = deferred;
         Conflict = conflict;
+        KeyFailures = keyFailures;
     }
 
     /// <summary>The new entities, in the image's order.</summary>
@@ -154,6 +156,10 @@ public readonly ref struct RestoreResult
     /// instead of throwing, so the mapping is not lost.</summary>
     public IndexConflictException? Conflict { get; }
 
+    /// <summary>Every exception an index key threw from its own <c>KeyFrom</c>, equality, hash or order as the restore indexed, or null; each
+    /// such entity is left out of that index. Restore reports them here instead of throwing, so the mapping is not lost.</summary>
+    public AggregateException? KeyFailures { get; }
+
     /// <summary>The entity restored from <paramref name="source"/>, or null when the image does not hold it.</summary>
     public Entity Map(Entity source) =>
         image.LocalOf(source) is var local and >= 0 ? created[local] : default;
@@ -165,12 +171,14 @@ public readonly struct ExtractResult
     internal ExtractResult(
         CaptureImage image,
         IndexConflictException? conflict,
-        AggregateException? observerFailures
+        AggregateException? observerFailures,
+        AggregateException? keyFailures
     )
     {
         Image = image;
         Conflict = conflict;
         ObserverFailures = observerFailures;
+        KeyFailures = keyFailures;
     }
 
     /// <summary>The captured subset, which has left the world.</summary>
@@ -183,6 +191,10 @@ public readonly struct ExtractResult
     /// <summary>Every exception a destroy observer threw while the subset left, or null. The subset left regardless, and Extract reports
     /// them here instead of throwing, so the image is not lost.</summary>
     public AggregateException? ObserverFailures { get; }
+
+    /// <summary>Every exception an index key threw from its own <c>KeyFrom</c>, equality, hash or order while the subset left, or null; each
+    /// such entity is left out of that index. Extract reports them here instead of throwing, so the image is not lost.</summary>
+    public AggregateException? KeyFailures { get; }
 }
 
 /// <summary>Resolves the external references a capture writes without a translator, the raw source handles, back to the same entities. For

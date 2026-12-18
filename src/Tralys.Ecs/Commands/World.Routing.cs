@@ -26,6 +26,8 @@ internal struct WriteContext
 
     public readonly bool Iterating => iterations > 0;
 
+    public readonly bool Walking => walks > 0;
+
     public readonly bool Partitioned => partitions != 0;
 
     public readonly bool Playing => playing;
@@ -354,6 +356,21 @@ public sealed partial class World
             )
         );
 
+    bool CancelWaits(Entity entity)
+    {
+        if (!overlay.HasLifecycle && !overlay.HasReparents)
+            return false;
+        for (var node = entity; !node.IsDefault; node = ParentAsRecorded(node))
+        {
+            if (
+                overlay.Reparented(node.Index)
+                || overlay.HasMark(node.Index, PendingOverlay.Destroying)
+            )
+                return true;
+        }
+        return false;
+    }
+
     internal Entity ParentAsRecorded(Entity entity) =>
         overlay.TryParent(entity.Index, out var parent) ? parent : hierarchy.ParentOf(entity);
 
@@ -434,7 +451,7 @@ public sealed partial class World
     internal readonly ref struct PartitionScope(World world, CommandBuffer[] buffers, int workers)
     {
         // Index edits join even after a fault: the columns already hold what the finished chunks wrote.
-        public IndexConflictException? End(bool completed)
+        public Exception? End(bool completed)
         {
             world.context.ExitPartition();
             var rented = buffers.AsSpan(0, workers);
@@ -450,7 +467,7 @@ public sealed partial class World
                     world.ReturnBuffer(buffer);
             }
             rented.Clear();
-            // Serial commands recorded later in the same system run play back after this run's chunk buffers; a walk's apply before them, as it closes.
+            // A later partitioned run in this system run plays back after this one's buffers.
             world.runSequence++;
             return conflict;
         }

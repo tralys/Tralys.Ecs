@@ -157,6 +157,7 @@ public sealed partial class World : IDisposable, IMoveCount
         CheckWritable();
         CheckSettled(nameof(Dispose), Settle.Iteration);
         structuralCount++;
+        changes.BeginEpoch();
         foreach (var archetype in archetypes)
         {
             archetype.Release();

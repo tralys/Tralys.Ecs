@@ -132,6 +132,42 @@ public sealed partial class ResetDeterminismTests
         await Assert.That(again).IsNotEmpty();
     }
 
+    [Test]
+    public async Task An_edit_open_across_a_reset_leaves_the_restored_stamp_alone()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Badge { Number = 1 });
+        world.Playback();
+        var snapshot = world.Snapshot();
+        var stamped = world.Changes.VersionOf<Badge>(entity);
+        world.Set(entity, new Badge { Number = 2 });
+
+        var threw = RenumberAcrossReset(world, entity, snapshot);
+
+        await Assert
+            .That((threw, world.Changes.VersionOf<Badge>(entity)))
+            .IsEqualTo((true, stamped));
+    }
+
+#pragma warning disable TECS0019
+    static bool RenumberAcrossReset(World world, Entity entity, WorldSnapshot snapshot)
+    {
+        var edit = world.Edit<Badge>(entity);
+        edit.Value.Number = 3;
+        world.Reset(snapshot);
+        try
+        {
+            edit.Dispose();
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+#pragma warning restore TECS0019
+
     [Query]
     static void Placed(Entity entity, in Position position, [Arg] List<Entity> seen) =>
         seen.Add(entity);

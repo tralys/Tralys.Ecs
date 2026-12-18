@@ -7,13 +7,14 @@ namespace Tralys.Ecs.Aot.Smoke.Examples;
 partial struct Visible : global::Tralys.Ecs.ITag, global::Tralys.Ecs.IEnableable
 {
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    public static global::Tralys.Ecs.Generated.ComponentInfo __EcsInfo(string name, int schemaVersion, ulong layoutHash, int[] entityRefs, int[] bufferHandles, global::Tralys.Ecs.Generated.BufferOps[] bufferOps, string[] typeArguments)
+    public static global::Tralys.Ecs.Generated.ComponentInfo __EcsInfo(string name, int schemaVersion, ulong layoutHash, int[] referencedFields, int[] entityRefs, int[] entityRefFlags, int[] bufferHandles, global::Tralys.Ecs.Generated.BufferOps[] bufferOps, string[] typeArguments)
     {
         return new()
         {
             SchemaVersion = schemaVersion,
             Name = name,
             LayoutHash = layoutHash,
+            ReferencedFieldOffsets = referencedFields,
             Kind = (global::Tralys.Ecs.DescriptorKind)1,
             Traits = (global::Tralys.Ecs.ComponentTraits)2,
             Storage = (global::Tralys.Ecs.StorageKind)0,
@@ -25,6 +26,7 @@ partial struct Visible : global::Tralys.Ecs.ITag, global::Tralys.Ecs.IEnableable
             Indexes = [],
             Passthrough = [],
             EntityRefOffsets = entityRefs,
+            EntityRefHasValueOffsets = entityRefFlags,
             BufferHandleOffsets = bufferHandles,
             BufferOps = bufferOps,
         };

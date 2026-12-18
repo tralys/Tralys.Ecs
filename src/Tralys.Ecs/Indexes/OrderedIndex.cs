@@ -3,7 +3,8 @@ using System.Diagnostics.CodeAnalysis;
 namespace Tralys.Ecs;
 
 /// <summary>Entities ordered by key, such as deadlines. Pending-destroy entities are never listed; detached ones only through
-/// <see cref="IncludeDetached"/>. Equal keys come due in the order of the calls that wrote them.</summary>
+/// <see cref="IncludeDetached"/>. Equal keys come due in the order of the calls that wrote them; a string key, or a string in a tuple
+/// key, orders ordinally whatever the culture.</summary>
 public readonly ref struct OrderedIndex<TKey>
     where TKey : notnull
 {
@@ -143,16 +144,21 @@ internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TK
             : 1;
     }
 
-    static readonly Comparer<TKey> Order = Comparer<TKey>.Default;
-
+    readonly KeyOrder<TKey> order;
     readonly Heap live = new();
     readonly Heap detached = new();
 
-    public OrderedStore(World world, int type, IndexDeclaration declaration, KeyReader<TKey> reader)
-        : base(world, type, declaration, reader) { }
+    public OrderedStore(
+        World world,
+        int type,
+        IndexDeclaration declaration,
+        KeyReader<TKey> reader,
+        KeyOrder<TKey> order
+    )
+        : base(world, type, declaration, reader) => this.order = order;
 
     protected override IndexStore Blank() =>
-        new OrderedStore<TKey>(world, Type, Declaration, reader);
+        new OrderedStore<TKey>(world, Type, Declaration, reader, order);
 
     public override void Load(IndexStore other)
     {
@@ -191,7 +197,7 @@ internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TK
             return false;
         ref readonly var entry = ref entries.Items[id];
         return (entry.Lane == KeyLane.Live || (includeDetached && entry.Lane == KeyLane.Detached))
-            && Order.Compare(entry.Key, upTo) <= 0;
+            && order.Compare(entry.Key, upTo) <= 0;
     }
 
     public ScratchBuffer<Entity> Snapshot(scoped in TKey upTo, bool includeDetached)
@@ -222,7 +228,7 @@ internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TK
         {
             var at = stack[--depth];
             var id = heap.Ids[at];
-            if (Order.Compare(entries.Items[id].Key, upTo) > 0)
+            if (order.Compare(entries.Items[id].Key, upTo) > 0)
                 continue;
             ids[count++] = id;
             var child = (2 * at) + 1;
@@ -234,19 +240,18 @@ internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TK
         return count;
     }
 
-    public override void Clear()
+    protected override void UnlinkAll()
     {
         live.Count = 0;
         detached.Count = 0;
-        entries.Clear();
     }
 
     Heap HeapOf(int id) => entries.Items[id].Lane == KeyLane.Detached ? detached : live;
 
     bool Before(int a, int b)
     {
-        var order = Order.Compare(entries.Items[a].Key, entries.Items[b].Key);
-        return order < 0 || (order == 0 && Precedes(a, b));
+        var compared = order.Compare(entries.Items[a].Key, entries.Items[b].Key);
+        return compared < 0 || (compared == 0 && Precedes(a, b));
     }
 
     // Equal keys come due in write order, the order of the calls that wrote them.
@@ -259,10 +264,15 @@ internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TK
         pushed.Position = -1;
         if (lane == KeyLane.Dormant)
             return;
+        // Linked, a key that cannot be ordered against itself would fail every later key compared with it.
+        order.Compare(key, key);
         var heap = HeapOf(id);
         if (heap.Count == heap.Ids.Length)
             Array.Resize(ref heap.Ids, heap.Count * 2);
-        Up(heap, heap.Count++, id);
+        var at = heap.Count;
+        var to = Rise(heap, at, id);
+        heap.Count++;
+        Lift(heap, at, to, id);
     }
 
     protected override void Unlink(int id)
@@ -276,22 +286,29 @@ internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TK
             return;
         var moved = heap.Ids[last];
         if (at > 0 && Before(moved, heap.Ids[(at - 1) >> 1]))
-            Up(heap, at, moved);
+            Lift(heap, at, Rise(heap, at, moved), moved);
         else
             Down(heap, at, moved);
     }
 
-    void Up(Heap heap, int at, int id)
+    // Compares only, so a key whose ordering throws leaves the heap as it was.
+    int Rise(Heap heap, int at, int id)
     {
         while (at > 0)
         {
             var parent = (at - 1) >> 1;
             if (!Before(id, heap.Ids[parent]))
                 break;
-            Place(heap, at, heap.Ids[parent]);
             at = parent;
         }
-        Place(heap, at, id);
+        return at;
+    }
+
+    void Lift(Heap heap, int from, int to, int id)
+    {
+        for (var at = from; at != to; at = (at - 1) >> 1)
+            Place(heap, at, heap.Ids[(at - 1) >> 1]);
+        Place(heap, to, id);
     }
 
     void Down(Heap heap, int at, int id)
@@ -316,4 +333,19 @@ internal sealed class OrderedStore<TKey> : KeyedIndexStore<TKey, OrderedStore<TK
         heap.Ids[at] = id;
         entries.Items[id].Position = at;
     }
+}
+
+internal abstract class KeyOrder<TKey>
+    where TKey : notnull
+{
+    public abstract int Compare(in TKey left, in TKey right);
+}
+
+internal sealed class KeyOrder<TKey, TOrder> : KeyOrder<TKey>
+    where TKey : notnull
+    where TOrder : Generated.IIndexOrder<TKey>
+{
+    public static readonly KeyOrder<TKey, TOrder> Instance = new();
+
+    public override int Compare(in TKey left, in TKey right) => TOrder.Compare(left, right);
 }

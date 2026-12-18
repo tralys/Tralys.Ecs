@@ -62,6 +62,7 @@ public sealed partial class World
     readonly List<string> rejections = [];
     readonly List<Exception> commandFailures = [];
     readonly List<Exception> observerFailures = [];
+    int keyFailuresReported;
     internal PlaybackStats lastPlayback;
 
     // A destroy recorded in the round being applied is judged once the round has landed, and may yet be spared.
@@ -121,6 +122,7 @@ public sealed partial class World
         // A tracked record brought it into presence, so its stamp counts as an add; a later tracked write alone stamps a change.
         public bool AddTracked;
         public bool RemoveTracked;
+        public bool Vacates;
         public bool Unchecked;
 
         // Present through a Set after being absent at some point in the round; with Before, the component was re-added.
@@ -211,8 +213,8 @@ public sealed partial class World
     }
 
     /// <summary>Applies every deferred command and delivers queued observer events, then, unless <paramref name="finalizeDestroys"/> is
-    /// false, finalises pending destroys; observer work feeds back into the same playback until quiet. An observer that throws stops
-    /// nothing: the playback finishes, then throws.</summary>
+    /// false, finalises pending destroys; observer work feeds back into the same playback until quiet. An observer or an index key that
+    /// throws stops nothing: the playback finishes, then throws, and an entity whose key threw is left out of that index.</summary>
     /// <exception cref="IndexConflictException">A unique index declared with <see cref="ConflictPolicy.Throw"/> saw a conflict; thrown
     /// once the playback has finished, so the world is consistent.</exception>
     /// <exception cref="CommandRejectedException">Buffered commands failed validation; they were dropped and the rest of the playback
@@ -241,6 +243,7 @@ public sealed partial class World
         IndexConflictException? conflict;
         context.EnterPlayback();
         BeginIndexBatch();
+        keyFailuresReported++;
         try
         {
             stats = Play(finalizeDestroys);
@@ -251,9 +254,10 @@ public sealed partial class World
         }
         finally
         {
+            keyFailuresReported--;
             context.ExitPlayback();
             attributed?.EndReplay();
-            conflict = EndIndexBatch();
+            conflict = EndIndexBatch(commandFailures);
         }
         lastPlayback = stats;
         Close(null, failure, conflict);
@@ -356,6 +360,9 @@ public sealed partial class World
                 var count = FinalizeDestroys();
                 finalisedAny = count > 0;
                 finalized += count;
+                // Not PlaybackOwed or pendingDestroys: the release's own events and cascade marks are not observer work.
+                if (!stage.IsEmpty || submitted.Count > 0)
+                    fedBack++;
             }
             if (
                 !progress
@@ -472,23 +479,25 @@ public sealed partial class World
         if (Unsafe.IsNullRef(ref slot) || !slot.Pending || context.Iterating || context.Playing)
             return;
         CheckWritable();
-        var sides = false;
+        var judgedWith = false;
         for (var i = 0; i < stage.count; i++)
-            sides |= stage.records[i].Entity != entity && AppliesAsSide(stage.records[i].Kind);
+            judgedWith |=
+                stage.records[i].Entity != entity && JudgesDestroys(stage.records[i].Kind);
         var count = 0;
         for (var i = 0; i < stage.count; i++)
         {
-            if (stage.records[i].Entity != entity)
+            ref readonly var record = ref stage.records[i];
+            if (record.Entity != entity)
                 continue;
+            // A walk's record waits for playback, so the batch's later records wait behind it.
+            if (record.InWalk)
+                return;
             // The full playback applies these in record order with every entity's reparents, edges and destroys, which a destroy is judged by.
-            if (
-                AppliesAsSide(stage.records[i].Kind)
-                && (stage.records[i].Kind != CommandKind.Destroy || sides)
-            )
+            if (AppliesAsSide(record.Kind) && (record.Kind != CommandKind.Destroy || judgedWith))
                 return;
             if (count == batchRecords.Length)
                 Array.Resize(ref batchRecords, count * 2);
-            batchRecords[count++] = stage.records[i];
+            batchRecords[count++] = record;
         }
         ApplyOutsidePlayback(batchRecords.AsSpan(0, count), entity, "batch");
     }
@@ -497,19 +506,17 @@ public sealed partial class World
     static bool AppliesAsSide(CommandKind kind) =>
         CommandKinds.IsSide(kind) || kind is CommandKind.Destroy or CommandKind.CancelDestroy;
 
+    // A target policy never reads rows, so a waiting row write holds no destroy back.
+    static bool JudgesDestroys(CommandKind kind) =>
+        AppliesAsSide(kind) && kind is not (CommandKind.UpsertRow or CommandKind.RemoveRow);
+
     // What the walk recorded applies as a playback applies it; its events wait for the next playback, and nothing is finalised.
     void CloseWalk(bool applies, Exception? fault)
     {
         if (!applies || stage.IsEmpty)
         {
-            if (
-                fault is not null
-                && hasIndexes
-                && contested.Count > 0
-                && indexBatch == 0
-                && TakeConflicts() is { } conflict
-            )
-                throw Faulted("The query body", fault, conflict);
+            if (fault is not null && TakeIndexFailures() is { } held)
+                throw Faulted("The query body", fault, held);
             return;
         }
         version++;
@@ -530,6 +537,7 @@ public sealed partial class World
         Exception? failure = null;
         IndexConflictException? conflict;
         BeginIndexBatch();
+        keyFailuresReported++;
         try
         {
             int stale = 0,
@@ -542,11 +550,12 @@ public sealed partial class World
         }
         finally
         {
+            keyFailuresReported--;
             if (batch.IsDefault)
                 ForgetStage();
             else
                 ForgetBatch(batch);
-            conflict = EndIndexBatch();
+            conflict = EndIndexBatch(commandFailures);
         }
         Close(closing, failure, conflict);
     }
@@ -790,11 +799,8 @@ public sealed partial class World
                     }
                     else
                     {
-                        var staged = state;
-                        state.HasValue = false;
-                        if (layout.OwnsBuffers[record.Type])
-                            Vacating(record.Type, ref FoldedValue(fold.Entity, state));
-                        DropPayload(staged);
+                        state.Vacates |= layout.OwnsBuffers[record.Type];
+                        DropPayload(state);
                     }
                     if (state.Before && state.RemovedBy < 0)
                         state.RemovedBy = r;
@@ -1334,6 +1340,14 @@ public sealed partial class World
             )
                 Release(record.Entity, default, LogKind.Destroyed);
         }
+        foreach (ref readonly var record in records)
+        {
+            if (!allocator.IsCurrent(record.Entity))
+                continue;
+            if (record.Kind is CommandKind.Set or CommandKind.Remove)
+                HoldAsStored(record.Entity, record.Type);
+            RefreshAllIndexes(record.Entity);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1383,6 +1397,12 @@ public sealed partial class World
             }
             var target = archetypes[fold.Target];
             var wasDetached = slot.Archetype is { Detached: true };
+            // Freed here, not while folding, so a round that stops first leaves the value whole.
+            for (var s = fold.FirstState; s >= 0; s = states[s].Next)
+            {
+                if (states[s].Vacates)
+                    Vacating(states[s].Type, ref StoredValue(entity, states[s].Type));
+            }
             if (fold.Created)
             {
                 slot.State = LifecycleState.Alive;

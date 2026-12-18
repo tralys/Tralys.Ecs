@@ -135,15 +135,17 @@ public enum ConflictPolicy
 }
 
 /// <summary>A value index the core keeps current on every write. The key is one field, a tuple of <see cref="Fields"/>, or what
-/// <see cref="KeyFrom"/> computes. The generator adds a typed accessor on <see cref="World"/> and on <see cref="IndexLookup{T}"/>,
-/// named after the component and <see cref="Name"/>.</summary>
+/// <see cref="KeyFrom"/> computes; a null key leaves the entity out of the index. The generator adds a typed accessor on
+/// <see cref="World"/> and on <see cref="IndexLookup{T}"/>, named after the component and <see cref="Name"/>.</summary>
 public abstract class IndexAttribute(string[] fields) : Attribute
 {
     /// <summary>The names of the instance fields the key is made of, in tuple order; give these or <see cref="KeyFrom"/>, not both.</summary>
     public string[] Fields { get; } = fields;
 
     /// <summary>A pure static method of the component computing the key from its value: <c>K Of(in T)</c>, or <c>bool TryOf(in T, out K)</c>
-    /// returning false to leave the entity out of the index.</summary>
+    /// returning false to leave the entity out of the index. One that throws while a playback, or a closing walk or batch, applies recorded
+    /// changes leaves the entity out too, and that playback, walk or batch throws once it has applied them all; elsewhere the write that read
+    /// the key throws.</summary>
     public string? KeyFrom { get; set; }
 
     /// <summary>The accessor suffix; defaults to <c>By</c> and the key's field names, or <c>By</c> and <see cref="KeyFrom"/>.</summary>
@@ -256,6 +258,6 @@ public sealed class MetadataPassthroughAttribute : Attribute;
 public sealed class ComponentInstanceAttribute<T> : Attribute
     where T : struct
 {
-    /// <inheritdoc cref="ComponentAttribute.SchemaVersion"/>
+    /// <summary>The layout version layers compare when they read stored data; when unset, the generic definition's.</summary>
     public int SchemaVersion { get; set; } = 1;
 }

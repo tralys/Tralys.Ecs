@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace Tralys.Ecs;
 
@@ -21,6 +22,7 @@ public sealed partial class World
     readonly int[] indexRefreshes;
     static readonly int unwatched = -1;
     readonly List<IndexStore> contested = [];
+    readonly List<Exception> keyFailures = [];
     IndexEdit[] indexEdits = [];
     long indexClock;
 
@@ -285,18 +287,58 @@ public sealed partial class World
 
     internal void Contested(IndexStore store) => contested.Add(store);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ThrowIndexConflicts()
+    // Held until the operation or batch finishes, so no index or walk is left half updated.
+    internal void KeyFailed(Exception error)
     {
-        if (hasIndexes && contested.Count > 0 && indexBatch == 0)
-            ThrowContested();
+        if (keyFailuresReported > 0 && !context.Iterating)
+            commandFailures.Add(error);
+        else
+            keyFailures.Add(error);
+    }
+
+    // An observer's or a walk body's own write throws its key failures inside a batch too; conflicts wait for the batch.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ThrowIndexFailures()
+    {
+        if (
+            (keyFailures.Count > 0 && (indexBatch == 0 || context.Iterating))
+            || (hasIndexes && contested.Count > 0 && indexBatch == 0)
+        )
+            ThrowHeld();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    void ThrowContested()
+    void ThrowHeld()
     {
-        if (TakeConflicts() is { } conflict)
-            throw conflict;
+        if (TakeIndexFailures() is { } failure)
+            ExceptionDispatchInfo.Throw(failure);
+    }
+
+    Exception? TakeIndexFailures()
+    {
+        List<Exception>? failures = null;
+        if (keyFailures.Count > 0 && (indexBatch == 0 || context.Iterating))
+        {
+            failures = [.. keyFailures];
+            keyFailures.Clear();
+        }
+        if (indexBatch == 0 && contested.Count > 0 && TakeConflicts() is { } conflict)
+            (failures ??= []).Add(conflict);
+        return failures is null ? null : Joined(failures, Reindexing);
+    }
+
+    const string Reindexing = "Reindexing failed in more than one way.";
+
+    static Exception Joined(List<Exception> failures, string message) =>
+        failures.Count == 1 ? failures[0] : new AggregateException(message, failures);
+
+    static AggregateException? KeyFailuresOf(List<Exception> failures) =>
+        failures.Count == 0 ? null : new AggregateException("Index keys threw.", failures);
+
+    static void ThrowJoined(List<Exception> failures)
+    {
+        if (failures.Count > 0)
+            ExceptionDispatchInfo.Throw(Joined(failures, Reindexing));
     }
 
     IndexConflictException? TakeConflicts()
@@ -310,10 +352,16 @@ public sealed partial class World
 
     internal void BeginIndexBatch() => indexBatch++;
 
-    internal IndexConflictException? EndIndexBatch() =>
-        --indexBatch > 0 || contested.Count == 0 ? null : TakeConflicts();
+    internal IndexConflictException? EndIndexBatch(List<Exception> failures)
+    {
+        if (--indexBatch > 0)
+            return null;
+        failures.AddRange(keyFailures);
+        keyFailures.Clear();
+        return contested.Count == 0 ? null : TakeConflicts();
+    }
 
-    internal IndexConflictException? ApplyIndexEdits(ReadOnlySpan<CommandBuffer> buffers)
+    internal Exception? ApplyIndexEdits(ReadOnlySpan<CommandBuffer> buffers)
     {
         var total = 0;
         foreach (var buffer in buffers)
@@ -338,29 +386,32 @@ public sealed partial class World
                     ? a.ChunkIndex.CompareTo(b.ChunkIndex)
                     : a.Sequence.CompareTo(b.Sequence)
         );
-        BeginIndexBatch();
+        List<Exception> failures = [];
         IndexConflictException? conflict;
+        BeginIndexBatch();
         try
         {
-            JoinIndexEdits(edits);
+            foreach (ref readonly var edit in edits)
+                JoinIndexEdit(in edit);
         }
         finally
         {
-            conflict = EndIndexBatch();
+            conflict = EndIndexBatch(failures);
         }
-        return conflict;
+        if (conflict is not null)
+            failures.Add(conflict);
+        return failures.Count == 0
+            ? null
+            : Joined(failures, "Reindexing what a parallel run wrote failed in more than one way.");
     }
 
-    void JoinIndexEdits(ReadOnlySpan<IndexEdit> edits)
+    void JoinIndexEdit(in IndexEdit edit)
     {
-        foreach (ref readonly var edit in edits)
-        {
-            using var at = ApplyingAt(edit.Position);
-            if (edit.Type < 0)
-                RefreshAllIndexes(edit.Entity);
-            else
-                RefreshIndexes(edit.Entity, edit.Type);
-        }
+        using var at = ApplyingAt(edit.Position);
+        if (edit.Type < 0)
+            RefreshAllIndexes(edit.Entity);
+        else
+            RefreshIndexes(edit.Entity, edit.Type);
     }
 
     void ClearIndexes()
@@ -368,5 +419,6 @@ public sealed partial class World
         foreach (var store in indexStores)
             store?.Clear();
         contested.Clear();
+        keyFailures.Clear();
     }
 }

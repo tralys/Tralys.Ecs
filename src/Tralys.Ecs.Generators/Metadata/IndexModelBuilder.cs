@@ -174,7 +174,11 @@ static class IndexModelBuilder
         var ordered = kind == 2;
         foreach (var key in keys)
         {
-            if (ordered ? IsComparable(key) : IsEquatable(key))
+            var refused =
+                ordered ? Incomparable(key)
+                : IsEquatable(key) ? null
+                : key;
+            if (refused is null)
                 continue;
             problems.Add(
                 new Problem(
@@ -182,7 +186,7 @@ static class IndexModelBuilder
                     At(type, attribute),
                     ordered ? "ordered" : "hashed",
                     Symbols.Name(type),
-                    Symbols.Name(key),
+                    Symbols.Name(refused),
                     ordered ? "IComparable<T>" : "IEquatable<T>",
                     Blocks: false
                 )
@@ -202,10 +206,50 @@ static class IndexModelBuilder
             Symbols.Named(attribute, Symbols.Member.OnConflict, 0),
             perParent,
             keyType,
+            keys.Count == 1 && keys[0].IsReferenceType,
             expression,
-            tryCall
+            tryCall,
+            ordered ? new([.. Order(keys[0], "")]) : new([])
         );
     }
+
+    // ValueTuple and Nullable compare a string by the current culture, so whatever holds one is compared part by part here.
+    static IEnumerable<string> Order(ITypeSymbol key, string path)
+    {
+        if (key.SpecialType == SpecialType.System_String)
+            return [$"global::System.String.CompareOrdinal(left{path}, right{path})"];
+        if (!HoldsString(key))
+            return
+            [
+                $"global::System.Collections.Generic.Comparer<{Symbols.Full(key)}>.Default.Compare(left{path}, right{path})",
+            ];
+        if (Underlying(key) is { } held)
+            return
+            [
+                $"left{path}.HasValue.CompareTo(right{path}.HasValue)",
+                .. Order(held, $"{path}.GetValueOrDefault()"),
+            ];
+        return ((INamedTypeSymbol)key).TupleElements.SelectMany(
+            (item, i) => Order(item.Type, $"{path}.Item{i + 1}")
+        );
+    }
+
+    static bool HoldsString(ITypeSymbol type) =>
+        type.SpecialType == SpecialType.System_String
+        || (Underlying(type) is { } held && HoldsString(held))
+        || (
+            type is INamedTypeSymbol { IsTupleType: true } tuple
+            && tuple.TupleElements.Any(item => HoldsString(item.Type))
+        );
+
+    static ITypeSymbol? Underlying(ITypeSymbol type) =>
+        type
+            is INamedTypeSymbol
+            {
+                OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+            } nullable
+            ? nullable.TypeArguments[0]
+            : null;
 
     static ITypeSymbol KeyOf(IMethodSymbol keyFrom) =>
         keyFrom.Parameters.Length == 2 ? keyFrom.Parameters[1].Type : keyFrom.ReturnType;
@@ -238,6 +282,19 @@ static class IndexModelBuilder
         type.SpecialType != SpecialType.None
         || type.TypeKind == TypeKind.Enum
         || Implements(type, "IEquatable");
+
+    // A tuple is IComparable whatever it holds, so each of its items must be comparable itself.
+    static ITypeSymbol? Incomparable(ITypeSymbol type)
+    {
+        if (type is not INamedTypeSymbol { IsTupleType: true } tuple)
+            return IsComparable(type) ? null : type;
+        foreach (var item in tuple.TupleElements)
+        {
+            if (Incomparable(Underlying(item.Type) ?? item.Type) is { } refused)
+                return refused;
+        }
+        return null;
+    }
 
     static bool IsComparable(ITypeSymbol type) =>
         (type.SpecialType != SpecialType.None && type.SpecialType != SpecialType.System_Object)

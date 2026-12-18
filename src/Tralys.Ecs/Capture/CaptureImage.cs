@@ -169,11 +169,20 @@ internal static class ImageRef
 
     public static Span<Entity> Entities(byte[] contents) =>
         MemoryMarshal.Cast<byte, Entity>(contents.AsSpan());
+
+    public static void Rewrite(ref byte value, int offset, int hasValue, Entity to)
+    {
+        ref var reference = ref At(ref value, offset);
+        if (to.IsDefault && !reference.IsDefault && hasValue >= 0)
+            Unsafe.Add(ref value, hasValue) = 0;
+        reference = to;
+    }
 }
 
 internal sealed class CapturePlan
 {
     public readonly int[] Refs;
+    public readonly int[] RefHasValues;
     public readonly int[] KeyRefs;
     public readonly int[] Buffers;
     public readonly int[] BufferOps;
@@ -195,12 +204,17 @@ internal sealed class CapturePlan
         Skips = [.. skips];
         Rebases = [.. rebases];
         var refs = new List<int>();
-        foreach (var offset in descriptor.EntityRefOffsets)
+        var hasValues = new List<int>();
+        var offsets = descriptor.EntityRefOffsets;
+        for (var i = 0; i < offsets.Length; i++)
         {
-            if (!Skipped(offset))
-                refs.Add(offset);
+            if (Skipped(offsets[i]))
+                continue;
+            refs.Add(offsets[i]);
+            hasValues.Add(descriptor.EntityRefHasValueOffsets[i]);
         }
         Refs = [.. refs];
+        RefHasValues = [.. hasValues];
         var key = descriptor.Fields.FirstOrDefault(f => f.Name == descriptor.KeyField);
         KeyRefs = key is null
             ? []

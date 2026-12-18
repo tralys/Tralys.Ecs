@@ -1,7 +1,8 @@
 namespace Tralys.Ecs;
 
-/// <summary>A query body run once per matched chunk. Kernels run by <see cref="CachedQuery.RunParallel{TKernel}"/> share one value across
-/// workers, so they keep no per-run state of their own.</summary>
+/// <summary>A query body run once per matched chunk. A parallel run, such as <see cref="CachedQuery.RunParallel{TKernel}"/> or
+/// <see cref="CachedQuery.RunParallelFor{TKernel}"/>, hands each chunk its own copy of the caller's kernel and never writes one back, so
+/// a kernel keeps no per-run state there.</summary>
 public interface IChunkKernel
 {
     /// <summary>Called once per matched chunk with a view of it.</summary>
@@ -50,7 +51,8 @@ public interface IReduction<TSelf>
 /// <summary>The act half of a collect-then-act run, called once per collected entity that is still eligible.</summary>
 public interface IEntityAction
 {
-    /// <summary>Called for one collected entity that is still eligible, outside the iteration, so structural changes apply at once.</summary>
+    /// <summary>Called for one collected entity that is still eligible, once the collect's walk has closed; structural changes apply at
+    /// once, or record when the collect runs inside another walk.</summary>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities

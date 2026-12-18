@@ -9,20 +9,53 @@ static class IndexEmitter
 
     public static void Keyer(CodeWriter writer, TypeModel model, IndexModel index)
     {
+        var present =
+            !index.KeyMayBeNull ? null
+            : index.PerParent ? "key.Item2 is not null"
+            : "key is not null";
+        var order = index.Order.Items;
         writer.Line(Source.Hidden);
         using (
             writer.Block(
                 $"public readonly struct __EcsIndex{index.Ordinal} : global::Tralys.Ecs.Generated.IIndexKey<{model.FullName}, {index.KeyType}>"
+                    + (
+                        order.Length == 0
+                            ? ""
+                            : $", global::Tralys.Ecs.Generated.IIndexOrder<{index.KeyType}>"
+                    )
             )
         )
+        {
             writer.Line(
                 $"public static bool TryOf(in {model.FullName} v, global::Tralys.Ecs.Entity parent, out {index.KeyType} key) "
                     + (
                         index.TryCall is null
-                            ? $"{{ key = {index.KeyExpression}; return true; }}"
-                            : $"{{ var found = {index.TryCall}; key = {index.KeyExpression}; return found; }}"
+                            ? $"{{ key = {index.KeyExpression}; return {present ?? "true"}; }}"
+                            : $"{{ var found = {index.TryCall}; key = {index.KeyExpression}; return found{(present is null ? "" : " && " + present)}; }}"
                     )
             );
+            if (order.Length > 0)
+                Compare(writer, index.KeyType, order);
+        }
+    }
+
+    static void Compare(CodeWriter writer, string keyType, IReadOnlyList<string> order)
+    {
+        var signature = $"public static int Compare(in {keyType} left, in {keyType} right)";
+        if (order.Count == 1)
+        {
+            writer.Line($"{signature} => {order[0]};");
+            return;
+        }
+        using (writer.Block(signature))
+        {
+            writer.Line($"var order = {order[0]};");
+            for (var i = 1; i < order.Count; i++)
+            {
+                writer.Line("if (order != 0) return order;");
+                writer.Line(i == order.Count - 1 ? $"return {order[i]};" : $"order = {order[i]};");
+            }
+        }
     }
 
     public static void Accessors(CodeWriter writer, TypeModel model, string accessor)

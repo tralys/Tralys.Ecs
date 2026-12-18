@@ -34,6 +34,34 @@ public sealed class WorldClearTests
     }
 #pragma warning restore TECS0019
 
+    sealed class FailsOnClear : IWorldAttachment
+    {
+        public void OnWorldCleared(World world) => throw new ApplicationException();
+
+        public void OnWorldRestored(World world, in RestoreInfo info) { }
+    }
+
+    sealed class CountsClears : IWorldAttachment
+    {
+        public int Clears;
+
+        public void OnWorldCleared(World world) => Clears++;
+
+        public void OnWorldRestored(World world, in RestoreInfo info) { }
+    }
+
+    [Test]
+    public async Task A_clear_hook_that_throws_stops_no_later_attachment()
+    {
+        using var world = TestWorlds.Create();
+        var counts = new CountsClears();
+        world.SetAttachment(new FailsOnClear());
+        world.SetAttachment(counts);
+
+        await Assert.That(() => world.Clear()).Throws<ApplicationException>();
+        await Assert.That(counts.Clears).IsEqualTo(1);
+    }
+
     [Test]
     public async Task A_handle_taken_before_a_clear_stays_dead_when_its_slot_is_reused()
     {

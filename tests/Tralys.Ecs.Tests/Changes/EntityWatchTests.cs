@@ -19,4 +19,19 @@ public sealed class EntityWatchTests
 
         await Assert.That(watch.Poll(world)).IsEqualTo(WatchResult.Changed);
     }
+
+    [Test]
+    public async Task A_write_after_a_poll_at_the_same_version_reads_as_changed()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        var watch = new EntityWatch<Health>(entity);
+
+        world.Set(entity, new Health { Value = 1 });
+        var first = watch.Poll(world);
+        world.Set(entity, new Health { Value = 2 });
+        var second = watch.Poll(world);
+
+        await Assert.That((first, second)).IsEqualTo((WatchResult.Changed, WatchResult.Changed));
+    }
 }

@@ -21,6 +21,12 @@ public sealed partial class World
     internal void CheckWritable()
     {
         CheckSerial();
+        CheckOwnerThread();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void CheckOwnerThread()
+    {
         if (checkThread)
             CheckOwner();
     }

@@ -10,13 +10,15 @@ public sealed partial class World
     /// a row whose key names an unresolved entity is dropped. The restore is logged and observed like creation, with the options' reason,
     /// and each entity then logs <see cref="LogKind.Restored"/>, which lifecycle observers also see; indexes are updated, and attachments get
     /// <see cref="IWorldAttachment.OnWorldRestored"/>. An index conflict the restore causes is reported in
-    /// <see cref="RestoreResult.Conflict"/> rather than thrown, so the caller keeps the mapping; the earlier holder keeps the key.</summary>
+    /// <see cref="RestoreResult.Conflict"/> rather than thrown, so the caller keeps the mapping; the earlier holder keeps the key. An index key
+    /// that throws leaves its entity out of that index and is reported in <see cref="RestoreResult.KeyFailures"/>.</summary>
     /// <exception cref="ArgumentException">The image comes from a world with another registry.</exception>
     /// <exception cref="InvalidOperationException">Under <see cref="UnresolvedPolicy.Fail"/>, an external reference did not resolve, or a
     /// restored singleton is already held; the world is left unchanged, as it is when the rebaser throws.</exception>
     /// <exception cref="TargetPolicyException">A restored <see cref="TargetPolicy.Throw"/> edge would leave a live source pointing at a dying
     /// target, such as an external one pending destroy or a restored one under a dying external parent; the world is left
     /// unchanged.</exception>
+    /// <exception cref="AggregateException">More than one attachment's hook threw.</exception>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -43,6 +45,7 @@ public sealed partial class World
         CheckSettled(nameof(Restore));
         var restorer = new Restorer(this, image, options);
         IndexConflictException? conflict;
+        List<Exception> keyFailures = [];
         BeginIndexBatch();
         try
         {
@@ -50,20 +53,20 @@ public sealed partial class World
         }
         finally
         {
-            conflict = EndIndexBatch();
+            conflict = EndIndexBatch(keyFailures);
         }
         VerifyInvariants();
-        foreach (var attachment in attachmentOrder.ToArray())
-            attachment.OnWorldRestored(
-                this,
-                new RestoreInfo(RestoreKind.Subset, restorer.Reason, restorer.Created)
-            );
+        RunAttachmentHooks(
+            cleared: false,
+            new RestoreInfo(RestoreKind.Subset, restorer.Reason, restorer.Created)
+        );
         return new RestoreResult(
             image,
             restorer.Created,
             restorer.Unresolved,
             [.. restorer.Deferred],
-            conflict
+            conflict,
+            KeyFailuresOf(keyFailures)
         );
     }
 }
@@ -480,12 +483,17 @@ internal sealed class Restorer
         // A row its key cannot place is not restored, so its other references are neither resolved nor deferred.
         if (!keyed)
             return false;
-        foreach (var offset in plan.Refs)
+        for (var i = 0; i < plan.Refs.Length; i++)
         {
+            var offset = plan.Refs[i];
             if (Array.IndexOf(plan.KeyRefs, offset) >= 0)
                 continue;
-            ref var reference = ref ImageRef.At(ref value, offset);
-            reference = Decode(reference, owner, type, row, offset);
+            ImageRef.Rewrite(
+                ref value,
+                offset,
+                plan.RefHasValues[i],
+                Decode(ImageRef.At(ref value, offset), owner, type, row, offset)
+            );
         }
         for (var i = 0; i < plan.Buffers.Length; i++)
         {

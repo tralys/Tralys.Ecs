@@ -41,4 +41,28 @@ public sealed class ViewPartTests
 
         await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0034");
     }
+
+    [Test]
+    public async Task A_part_member_named_as_its_view_or_a_fixed_view_member_is_an_error()
+    {
+        var diagnosed = await GeneratorHarness.Diagnose(
+            "PartNames",
+            """
+            namespace Game
+            {
+                [Tralys.Ecs.Component] public partial struct Ship { public int Hull; }
+                [Tralys.Ecs.Component] public partial struct Entity { public int Id; }
+            }
+            namespace Views
+            {
+                [Tralys.Ecs.View, Tralys.Ecs.Part<Game.Ship>] public readonly partial struct Ship;
+                [Tralys.Ecs.View, Tralys.Ecs.Part<Game.Entity>] public readonly partial struct Crew;
+                [Tralys.Ecs.View, Tralys.Ecs.Part<Game.Ship>] public readonly partial struct EditShip;
+            }
+            """,
+            []
+        );
+
+        await Assert.That(diagnosed.Ids).IsEquivalentTo(["TECS0034", "TECS0034", "TECS0034"]);
+    }
 }

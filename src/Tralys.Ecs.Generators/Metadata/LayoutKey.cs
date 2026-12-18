@@ -60,13 +60,11 @@ static class LayoutKey
             text.Append('>');
             return;
         }
-        if (
-            type is INamedTypeSymbol metadata
-            && !SymbolEqualityComparer.Default.Equals(
-                metadata.OriginalDefinition.ContainingAssembly,
-                own
-            )
-        )
+        var referenced = !SymbolEqualityComparer.Default.Equals(
+            type.OriginalDefinition.ContainingAssembly,
+            own
+        );
+        if (referenced && type is INamedTypeSymbol metadata)
         {
             text.Append(Symbols.MetadataName(metadata.OriginalDefinition));
             if (metadata.TypeArguments.Length > 0)
@@ -89,7 +87,7 @@ static class LayoutKey
                         .Append(attribute.ConstructorArguments.FirstOrDefault().Value)
                         .Append(']');
                     break;
-                case "System.Runtime.InteropServices.StructLayoutAttribute":
+                case "System.Runtime.InteropServices.StructLayoutAttribute" when !referenced:
                     AppendLayout(text, attribute);
                     break;
             }
@@ -109,10 +107,10 @@ static class LayoutKey
                 )
                     continue;
                 if (
-                    name
-                    is Symbols.Capture
-                        or Symbols.RowKey
-                        or "System.Runtime.InteropServices.FieldOffsetAttribute"
+                    name is Symbols.Capture or Symbols.RowKey
+                    || (
+                        name is "System.Runtime.InteropServices.FieldOffsetAttribute" && !referenced
+                    )
                 )
                     text.Append('[').Append(attribute).Append(']');
             }

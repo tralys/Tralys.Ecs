@@ -1,5 +1,8 @@
+using System.Reflection;
+using System.Runtime.Loader;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Emit;
 
 namespace Tralys.Ecs.Generators.Tests;
 
@@ -21,11 +24,83 @@ public sealed class LayoutKeyTests
         );
         if (diagnostics.Any(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
             throw new InvalidOperationException(string.Join("; ", diagnostics));
+        return KeyOf(compilation);
+    }
+
+    static ulong KeyOf(Compilation compilation)
+    {
         var module = compilation
             .SyntaxTrees.Select(t => t.ToString())
             .First(t => t.Contains("class EcsModule"));
         return ulong.Parse(
             Regex.Match(module, @"__EcsInfo\(\s*""App\.Probe"",\s*\d+,\s*(\d+)UL").Groups[1].Value
+        );
+    }
+
+    static byte[] Image(Compilation compilation, EmitOptions? options = null)
+    {
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image, options: options);
+        if (!emitted.Success)
+            throw new InvalidOperationException(string.Join("\n", emitted.Diagnostics));
+        return image.ToArray();
+    }
+
+    sealed class Isolated(byte[] library) : AssemblyLoadContext
+    {
+        protected override Assembly? Load(AssemblyName name) =>
+            name.Name == "Leashes" ? LoadFromStream(new MemoryStream(library)) : null;
+    }
+
+    sealed record Build(ulong Key, Func<byte[]> Write, Action<byte[]> Read);
+
+    static Build WithLeash(string fields)
+    {
+        var leashes = GeneratorHarness.Compile(
+            "Leashes",
+            "using System.Runtime.InteropServices; namespace Lib; [StructLayout(LayoutKind.Explicit)] public struct Leash { "
+                + fields
+                + " }",
+            []
+        );
+        var library = Image(leashes);
+        var reference = Image(
+            leashes,
+            new EmitOptions(metadataOnly: true, includePrivateMembers: false)
+        );
+        var app = GeneratorHarness.Compile(
+            "Layout",
+            Prelude
+                + """
+                [Component] public partial struct Probe { public Lib.Leash Leash; }
+
+                public static class Images
+                {
+                    public static byte[] Write()
+                    {
+                        using var world = World.Create(Registry.Build(global::Layout.EcsModule.All));
+                        var entity = world.Create();
+                        world.Set(entity, new Probe());
+                        using var stream = new System.IO.MemoryStream();
+                        world.Capture([entity]).Write(stream);
+                        return stream.ToArray();
+                    }
+
+                    public static void Read(byte[] image) =>
+                        CaptureImage.Read(new System.IO.MemoryStream(image), Registry.Build(global::Layout.EcsModule.All));
+                }
+                """,
+            [MetadataReference.CreateFromImage(reference)]
+        );
+        var methods = new Isolated(library)
+            .LoadFromStream(new MemoryStream(Image(app)))
+            .GetExportedTypes()
+            .Single(t => t.Name == "Images")
+            .GetMethods(BindingFlags.Public | BindingFlags.Static);
+        return new(
+            KeyOf(app),
+            methods.Single(m => m.Name == "Write").CreateDelegate<Func<byte[]>>(),
+            methods.Single(m => m.Name == "Read").CreateDelegate<Action<byte[]>>()
         );
     }
 
@@ -100,12 +175,12 @@ public sealed class LayoutKeyTests
     }
 
     [Test]
-    public async Task A_buffer_handle_in_a_private_nested_field_is_out_of_reach()
+    public async Task A_buffer_handle_in_a_field_of_a_private_type_is_out_of_reach()
     {
         GeneratorHarness.Compile(
             "Layout",
             Prelude
-                + "public struct Route { BufferHandle<int> stops; public int At; } [Component] public partial struct Probe { public Route Route; }",
+                + "public struct Route { Stops stops; public int At; struct Stops { public BufferHandle<int> Handle; } } [Component] public partial struct Probe { public Route Route; }",
             [],
             out var diagnostics
         );
@@ -144,7 +219,7 @@ public sealed class LayoutKeyTests
     {
         var library = GeneratorHarness.Compile(
             "Leashes",
-            "namespace Lib; public struct Leash { public int Length; }",
+            "using System.Runtime.InteropServices; namespace Lib; [StructLayout(LayoutKind.Explicit)] public struct Leash { [FieldOffset(0)] public int Length; }",
             []
         );
         using var image = new MemoryStream();
@@ -155,5 +230,94 @@ public sealed class LayoutKeyTests
         var asCompiled = LayoutOf(probe, MetadataReference.CreateFromImage(image.ToArray()));
 
         await Assert.That(asCompiled).IsEqualTo(asProject);
+    }
+
+    [Test]
+    public async Task A_private_field_named_like_a_reference_placeholder_is_measured()
+    {
+        var before = WithLeash("[FieldOffset(0)] int _dummy; [FieldOffset(4)] int slack;");
+        var after = WithLeash("[FieldOffset(4)] int _dummy; [FieldOffset(4)] int slack;");
+        var image = before.Write();
+
+        await Assert.That(() => after.Read(image)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task A_field_only_the_reference_assembly_declares_is_skipped()
+    {
+        var guid = WithLeash("[FieldOffset(0)] System.Guid id;");
+
+        await Assert.That(() => guid.Read(guid.Write())).ThrowsNothing();
+    }
+
+    [Test]
+    public async Task A_referenced_struct_whose_explicit_offsets_moved_refuses_an_image_written_before()
+    {
+        var before = WithLeash("[FieldOffset(0)] int length; [FieldOffset(4)] float slack;");
+        var after = WithLeash("[FieldOffset(4)] int length; [FieldOffset(0)] float slack;");
+        var image = before.Write();
+        before.Read(image);
+
+        await Assert.That(after.Key).IsEqualTo(before.Key);
+        await Assert.That(() => after.Read(image)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task An_entity_property_of_a_generic_struct_in_a_generic_component_reaches_its_instance()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Layout",
+            """
+            using Tralys.Ecs;
+            [assembly: ComponentInstance<App.Holder<int>>]
+            namespace App;
+            public struct Link<T> { public Entity Target { get; set; } public T Data; }
+            [Component] public partial struct Holder<T> { public Link<T> Link; }
+            """,
+            [],
+            out var diagnostics
+        );
+        var module = compilation
+            .SyntaxTrees.Select(t => t.ToString())
+            .First(t => t.Contains("class EcsModule"));
+
+        await Assert.That(diagnostics.Select(d => d.Id)).DoesNotContain("TECS0008");
+        await Assert
+            .That(
+                compilation
+                    .GetDiagnostics()
+                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+            )
+            .IsEmpty();
+        await Assert.That(module).Contains("<Target>k__BackingField");
+    }
+
+    [Test]
+    public async Task A_private_entity_field_of_a_generic_component_reaches_its_instance()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Layout",
+            """
+            using Tralys.Ecs;
+            [assembly: ComponentInstance<App.Sent<int>>]
+            namespace App;
+            [Component] public partial struct Sent<T> { Entity target; public T Payload; }
+            """,
+            [],
+            out var diagnostics
+        );
+        var module = compilation
+            .SyntaxTrees.Select(t => t.ToString())
+            .First(t => t.Contains("class EcsModule"));
+
+        await Assert.That(diagnostics.Select(d => d.Id)).DoesNotContain("TECS0008");
+        await Assert
+            .That(
+                compilation
+                    .GetDiagnostics()
+                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+            )
+            .IsEmpty();
+        await Assert.That(module).Contains("Name = \"target\"");
     }
 }

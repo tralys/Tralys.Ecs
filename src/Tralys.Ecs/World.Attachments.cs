@@ -1,9 +1,11 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace Tralys.Ecs;
 
-/// <summary>App-owned per-world state with lifecycle hooks. Attachments are slots, not a service container: the world constructs nothing.</summary>
+/// <summary>App-owned per-world state with lifecycle hooks. Attachments are slots, not a service container: the world constructs nothing.
+/// A hook that throws stops none of the others: the world runs them all, then throws.</summary>
 public interface IWorldAttachment
 {
     /// <summary>Runs at the end of <see cref="World.Clear"/>, once the world is empty.</summary>
@@ -79,5 +81,29 @@ public sealed partial class World
             attachmentOrder.Remove(previous);
         attachments[index] = attachment;
         attachmentOrder.Add(attachment);
+    }
+
+    void RunAttachmentHooks(bool cleared, in RestoreInfo restored)
+    {
+        List<Exception>? errors = null;
+        foreach (var attachment in attachmentOrder.ToArray())
+        {
+            try
+            {
+                if (cleared)
+                    attachment.OnWorldCleared(this);
+                else
+                    attachment.OnWorldRestored(this, restored);
+            }
+            catch (Exception error)
+            {
+                (errors ??= []).Add(error);
+            }
+        }
+        if (errors is null)
+            return;
+        if (errors.Count > 1)
+            throw new AggregateException("More than one attachment's hook threw.", errors);
+        ExceptionDispatchInfo.Throw(errors[0]);
     }
 }

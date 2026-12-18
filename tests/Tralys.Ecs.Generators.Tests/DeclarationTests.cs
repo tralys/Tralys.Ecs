@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Tralys.Ecs.Generators.Analyzers;
 
@@ -62,6 +63,28 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task An_ordered_tuple_key_holding_an_incomparable_item_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Component, Tralys.Ecs.OrderedIndex(KeyFrom = nameof(DueOf))]
+            public partial struct Due
+            {
+                public double At;
+                public Tralys.Ecs.Entity By;
+                static (double, Tralys.Ecs.Entity) DueOf(in Due due) => (due.At, due.By);
+            }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0006");
+    }
+
+    [Test]
     public async Task Tracked_is_an_error_only_on_a_type_with_nothing_to_stamp()
     {
         var diagnostics = await Analyze(
@@ -109,6 +132,30 @@ public sealed class DeclarationTests
         await Assert.That(diagnostics).Contains("TECS0005");
     }
 
+    [Test]
+    public async Task Entities_in_a_class_field_are_an_error_but_a_world_handle_is_not()
+    {
+        GeneratorHarness.Compile(
+            // The runtime grants this name its internals, so the world's own entity fields are in view.
+            "Tralys.Ecs.Tests",
+            """
+            namespace App;
+            public class Crew { public Tralys.Ecs.Entity Leader; }
+            public sealed class Squad : Crew { public Squad Next; }
+            [Tralys.Ecs.Component] public partial struct Unit { public Squad Squad; }
+            [Tralys.Ecs.Component] public partial struct Portal { public Tralys.Ecs.World Target; }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert
+            .That(diagnostics.Where(d => d.Id == "TECS0005").Select(d => d.GetMessage()))
+            .IsEquivalentTo([
+                "Field 'App.Unit.Squad' of 'App.Unit' holds entities in 'App.Squad', where entity-reference offsets cannot reach them; keep them in a BufferHandle<Entity> or a relation",
+            ]);
+    }
+
     static async Task<IEnumerable<string>> Analyze(string source) =>
         (
             await GeneratorHarness.Diagnose(
@@ -132,6 +179,22 @@ public sealed class DeclarationTests
         );
 
         await Assert.That(diagnostics.Count(id => id == "TECS0042")).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task A_component_option_on_a_type_that_ignores_it_is_an_error()
+    {
+        var diagnostics = await Analyze(
+            """
+            namespace App;
+            [Tralys.Ecs.Relation, Tralys.Ecs.Enableable] public partial struct Follows;
+            [Tralys.Ecs.Rows, Tralys.Ecs.Storage(Tralys.Ecs.StorageKind.Sparse)] public partial struct Slot { [Tralys.Ecs.RowKey] public int Kind; }
+            [Tralys.Ecs.Tag, Tralys.Ecs.ReplaceOnly] public partial struct Marked;
+            [Tralys.Ecs.Component, Tralys.Ecs.ReplaceOnly, Tralys.Ecs.Singleton] public partial struct Health { public int Value; }
+            """
+        );
+
+        await Assert.That(diagnostics.Count(id => id == "TECS0042")).IsEqualTo(3);
     }
 
     [Test]
@@ -278,6 +341,57 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task An_instance_of_a_definition_whose_info_another_generator_shaped_is_an_error()
+    {
+        var library = GeneratorHarness.Compile(
+            "Lib",
+            """
+            namespace Lib;
+            [Tralys.Ecs.Component] public struct Box<T>
+            {
+                public T Value;
+                public static Tralys.Ecs.Generated.ComponentInfo __EcsInfo(string name, int schemaVersion, ulong layoutHash) => null!;
+            }
+            """,
+            []
+        );
+        GeneratorHarness.Compile(
+            "Declarations",
+            "[assembly: Tralys.Ecs.ComponentInstance<Lib.Box<int>>]",
+            [library.ToMetadataReference()],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0057");
+    }
+
+    [Test]
+    public async Task An_instance_takes_its_definitions_schema_version_unless_it_sets_one()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Declarations",
+            """
+            [assembly: Tralys.Ecs.ComponentInstance<App.Sent<int>>]
+            [assembly: Tralys.Ecs.ComponentInstance<App.Sent<long>>(SchemaVersion = 1)]
+            namespace App;
+            [Tralys.Ecs.Component(SchemaVersion = 2)] public partial struct Sent<T> { public T Payload; }
+            """,
+            []
+        );
+        var module = compilation
+            .SyntaxTrees.Select(t => t.ToString())
+            .First(t => t.Contains("class EcsModule"));
+
+        await Assert
+            .That(
+                Regex
+                    .Matches(module, @"""App\.Sent<(\w+)>"",\s*(\d+),")
+                    .Select(m => m.Groups[1].Value + "=" + m.Groups[2].Value)
+            )
+            .IsEquivalentTo(["int=2", "long=1"]);
+    }
+
+    [Test]
     public async Task Only_a_marker_interface_written_on_a_declared_type_is_an_error()
     {
         var (_, diagnostics) = await GeneratorHarness.Diagnose(
@@ -333,7 +447,7 @@ public sealed class DeclarationTests
     }
 
     [Test]
-    public async Task Types_namespaces_and_an_assembly_named_by_keywords_compile()
+    public async Task Types_methods_namespaces_and_an_assembly_named_by_keywords_compile()
     {
         var errors = Errors(
             "App.base",
@@ -350,6 +464,8 @@ public sealed class DeclarationTests
             public static partial class @static
             {
                 [Tralys.Ecs.Query] static void Touch(in @class.@struct value) { }
+                [Tralys.Ecs.Collect(Act = nameof(@do))] static bool @lock(in @class.@struct value) => true;
+                static void @do(Tralys.Ecs.Entity entity) { }
             }
             """
         );

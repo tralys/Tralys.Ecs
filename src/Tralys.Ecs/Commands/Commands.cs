@@ -19,8 +19,8 @@ public readonly ref struct Commands
         return buffer.NewPlaceholder();
     }
 
-    /// <summary>Creates an entity with the whole bundle at the next playback, and returns a placeholder valid only in this
-    /// buffer.</summary>
+    /// <summary>Creates an entity with the whole bundle at the next playback, which judges each member as <see cref="Set{T}"/> says, and
+    /// returns a placeholder valid only in this buffer.</summary>
     /// <exception cref="InvalidOperationException">The bundle holds a type outside the world's registry or one type twice.</exception>
     [Effect(Effects.Structural)]
     [Writes]
@@ -72,7 +72,8 @@ public readonly ref struct Commands
         buffer.Record(CommandKind.CancelDestroy, entity);
     }
 
-    /// <summary>Adds the tag as <see cref="World.Add{T}"/> does, at the next playback.</summary>
+    /// <summary>Adds the tag as <see cref="World.Add{T}"/> does, at the next playback, which judges it as <see cref="Set{T}"/>
+    /// says.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
     [Writes]
@@ -101,7 +102,8 @@ public readonly ref struct Commands
     }
 
     /// <summary>Adds or overwrites as <see cref="World.Set{T}"/> does, at the next playback, which rejects an add that breaks a
-    /// requirement or singleton claim.</summary>
+    /// requirement or singleton claim as its playback round leaves the entity, not as the calls ran: a later removal of a requirement
+    /// rejects the add, and a later add of one keeps it.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
     [Effect(Effects.Structural)]
     [Writes]
@@ -346,6 +348,7 @@ public readonly ref struct CommandRows<TKey, TRow>
 
     /// <summary>Adds or overwrites the row with <paramref name="row"/>'s key, at the next playback.</summary>
     /// <exception cref="InvalidOperationException">The entity does not exist or is another buffer's placeholder.</exception>
+    /// <exception cref="ArgumentException"><paramref name="row"/>'s key is null.</exception>
     [Effect(Effects.Structural)]
     public void Set(in TRow row, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {

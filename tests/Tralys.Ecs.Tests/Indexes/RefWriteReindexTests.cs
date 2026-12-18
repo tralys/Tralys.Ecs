@@ -61,4 +61,37 @@ public sealed partial class RefWriteReindexTests
 
         await Assert.That((holder, world.BadgeByNumber().Contains(5))).IsEqualTo((entity, false));
     }
+
+    [Test]
+    public async Task An_edit_disposed_after_a_structural_change_moves_its_entry_before_it_throws()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Badge { Number = 1 });
+
+        var threw = RenumberAcrossCreate(world, entity);
+        world.BadgeByNumber().TryGet(4, out var holder);
+
+        await Assert
+            .That((threw, holder, world.BadgeByNumber().Contains(1)))
+            .IsEqualTo((true, entity, false));
+    }
+
+#pragma warning disable TECS0019
+    static bool RenumberAcrossCreate(World world, Entity entity)
+    {
+        var edit = world.Edit<Badge>(entity);
+        edit.Value.Number = 4;
+        world.Create();
+        try
+        {
+            edit.Dispose();
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+#pragma warning restore TECS0019
 }

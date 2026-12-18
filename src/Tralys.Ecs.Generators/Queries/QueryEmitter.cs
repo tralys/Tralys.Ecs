@@ -118,8 +118,10 @@ static class QueryEmitter
             Args(model)
                 .Select(a =>
                     ", "
+                    + (a.IsParams ? "params " : "")
                     + (a.Modifier.Length > 0 ? a.Modifier + " " : "")
                     + $"{a.Type} {Symbols.Identifier(a.Name)}"
+                    + (a.Default is { } value ? " = " + value : "")
                 )
         );
 
@@ -413,7 +415,7 @@ static class QueryEmitter
                 writer.Line(line);
 
             var target = model.IsStatic ? model.TypeName : "__self";
-            var call = $"{target}.{model.Method}({string.Join(", ", args)})";
+            var call = $"{target}.{Symbols.Identifier(model.Method)}({string.Join(", ", args)})";
             if (model.IsCollect)
             {
                 Call(writer, $"var __hit = {call};", after, guarded);

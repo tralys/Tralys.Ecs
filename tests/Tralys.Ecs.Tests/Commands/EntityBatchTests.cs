@@ -137,6 +137,41 @@ public sealed class EntityBatchTests
             .IsEqualTo((true, true));
     }
 
+    [Test]
+    public async Task A_walk_run_while_a_batch_is_open_leaves_its_change_to_the_entity_for_playback()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Position());
+        using (var batch = world.Batch(entity))
+        {
+            batch.Set(new Health { Value = 1 });
+            foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
+            foreach (var _ in chunk.Rows)
+                world.Remove<Position>(entity);
+        }
+        var waited = world.PlaybackOwed;
+        world.Playback();
+
+        await Assert
+            .That((waited, world.Has<Position>(entity), world.Has<Health>(entity)))
+            .IsEqualTo((true, false, true));
+    }
+
+    [Test]
+    public async Task A_batched_destroy_lands_at_dispose_beside_another_entity_s_waiting_row()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        using (world.BeginDelivery())
+            world.EffectRows(world.Create()).Set(new Effect { Kind = 1 });
+
+        using (world.Batch(entity))
+            world.Destroy(entity);
+
+        await Assert.That(world.StateOf(entity)).IsEqualTo(LifecycleState.PendingDestroy);
+    }
+
     static void AbandonBatch(World world, Entity entity)
     {
         var batch = world.Batch(entity);

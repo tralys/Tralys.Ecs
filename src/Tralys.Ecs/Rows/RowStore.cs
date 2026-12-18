@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Tralys.Ecs;
 
@@ -35,13 +36,17 @@ internal sealed class RowStore<TKey, TRow> : RowStore
 {
     const int IndexAbove = 8;
 
-    internal sealed class Block(bool stamped) : IMoveCount
+    internal sealed class Block(bool stamped, bool listed) : IMoveCount
     {
         public readonly bool Stamped = stamped;
+        public readonly bool Listed = listed;
         public Entity Owner;
         public TRow[] Rows = new TRow[4];
         public ulong[] Changed = stamped ? new ulong[4] : [];
         public ulong[] Added = stamped ? new ulong[4] : [];
+
+        // Each row's list in the reverse key index, so a removal never looks its key up again.
+        public int[] Lists = listed ? new int[4] : [];
         public bool[] Dead = new bool[4];
         public int Count;
         public int Live;
@@ -82,7 +87,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             MaxChanged = 0;
         }
 
-        // The row, dead and, when stamped, stamp arrays grow together, so they keep one length.
+        // Rows, Dead and the stamp and list arrays grow together, so they share one length.
         public void CopyFrom(Block source)
         {
             Owner = source.Owner;
@@ -100,6 +105,8 @@ internal sealed class RowStore<TKey, TRow> : RowStore
                     Changed = new ulong[length];
                     Added = new ulong[length];
                 }
+                if (Listed)
+                    Lists = new int[length];
                 Dead = new bool[length];
             }
             Copies.Load(ref Rows, source.Rows, source.Count);
@@ -108,6 +115,8 @@ internal sealed class RowStore<TKey, TRow> : RowStore
                 Copies.Load(ref Changed, source.Changed, source.Count);
                 Copies.Load(ref Added, source.Added, source.Count);
             }
+            if (Listed)
+                Copies.Load(ref Lists, source.Lists, source.Count);
             Copies.Load(ref Dead, source.Dead, source.Count);
             Count = source.Count;
             Live = source.Live;
@@ -180,7 +189,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         if (blocks.Length < source.blockCount)
             Array.Resize(ref blocks, source.blocks.Length);
         for (var i = 0; i < source.blockCount; i++)
-            (blocks[i] ??= new Block(tracked)).CopyFrom(source.blocks[i]);
+            (blocks[i] ??= new Block(tracked, owners is not null)).CopyFrom(source.blocks[i]);
         Array.Clear(blocks, source.blockCount, blocks.Length - source.blockCount);
         blockCount = source.blockCount;
         Copies.Load(freeBlocks, source.freeBlocks);
@@ -236,7 +245,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             slot = blockCount++;
             if (slot == blocks.Length)
                 Array.Resize(ref blocks, blocks.Length * 2);
-            blocks[slot] = new Block(tracked) { Slot = slot };
+            blocks[slot] = new Block(tracked, owners is not null) { Slot = slot };
         }
         var block = blocks[slot];
         block.Owner = entity;
@@ -258,6 +267,8 @@ internal sealed class RowStore<TKey, TRow> : RowStore
 
     public int Find(Block block, in TKey key)
     {
+        if (key is null)
+            return -1;
         if (presence && (!TryBit(key, out var bit) || (block.Presence & bit) == 0))
             return -1;
         if (block.Index is { } index)
@@ -290,6 +301,8 @@ internal sealed class RowStore<TKey, TRow> : RowStore
     {
         Serial();
         CheckNotEditing(block);
+        // The one call on the key that can refuse the row, so it comes before anything changes.
+        var list = owners is null ? -1 : AddOwner(owners, key, block.Owner);
         if (block.Count == block.Rows.Length)
             Grow(block);
         var at = block.Count++;
@@ -298,18 +311,27 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         row = default;
         row.RowKey = key;
         block.Dead[at] = false;
+        if (block.Listed)
+            block.Lists[at] = list;
         var stamp = tracked && world.Tracking ? world.version : 0;
         if (tracked)
             block.Changed[at] = block.Added[at] = stamp;
         Raise(block, stamp);
         if (block.Index is { } index)
-            index[key] = at;
+        {
+            try
+            {
+                index[key] = at;
+            }
+            catch
+            {
+                block.Index = null;
+            }
+        }
         else if (block.Live > IndexAbove)
             BuildIndex(block);
         if (presence)
             block.Presence |= Bit(key);
-        if (owners is not null)
-            AddOwner(owners, key, block.Owner);
         world.changes.Append(LogKind.RowAdded, block.Owner, Type, reason);
         return at;
     }
@@ -433,9 +455,19 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         block.Live--;
         if (presence)
             block.Presence &= ~Bit(key);
-        block.Index?.Remove(key);
+        if (block.Index is { } index)
+        {
+            try
+            {
+                index.Remove(key);
+            }
+            catch
+            {
+                block.Index = null;
+            }
+        }
         if (owners is not null)
-            RemoveOwner(owners, key, block.Owner);
+            RemoveOwner(owners, block.Lists[at], key, block.Owner);
         if (block.Iterating > 0)
         {
             block.Dead[at] = true;
@@ -491,16 +523,25 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Array.Copy(block.Changed, at + 1, block.Changed, at, tail);
             Array.Copy(block.Added, at + 1, block.Added, at, tail);
         }
+        if (block.Listed)
+            Array.Copy(block.Lists, at + 1, block.Lists, at, tail);
         Array.Copy(block.Dead, at + 1, block.Dead, at, tail);
         block.Count--;
         block.Rows[block.Count] = default;
         block.Moves++;
         if (block.Index is not { } index)
             return;
-        for (var i = at; i < block.Count; i++)
+        try
         {
-            if (!block.Dead[i])
-                index[block.Rows[i].RowKey] = i;
+            for (var i = at; i < block.Count; i++)
+            {
+                if (!block.Dead[i])
+                    index[block.Rows[i].RowKey] = i;
+            }
+        }
+        catch
+        {
+            block.Index = null;
         }
     }
 
@@ -519,6 +560,8 @@ internal sealed class RowStore<TKey, TRow> : RowStore
                     block.Changed[to] = block.Changed[from];
                     block.Added[to] = block.Added[from];
                 }
+                if (block.Listed)
+                    block.Lists[to] = block.Lists[from];
                 block.Dead[to] = false;
             }
             to++;
@@ -540,53 +583,72 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Array.Resize(ref block.Changed, size);
             Array.Resize(ref block.Added, size);
         }
+        if (block.Listed)
+            Array.Resize(ref block.Lists, size);
         Array.Resize(ref block.Dead, size);
         block.Moves++;
     }
 
+    // The block index only speeds up lookups: a key whose Equals or GetHashCode throws leaves the block to a scan.
     void BuildIndex(Block block)
     {
-        var index = block.Index ??= new Dictionary<TKey, int>(Keys);
+        var index = block.Index ?? new Dictionary<TKey, int>(Keys);
+        block.Index = null;
         index.Clear();
-        for (var i = 0; i < block.Count; i++)
+        try
         {
-            if (!block.Dead[i])
-                index[block.Rows[i].RowKey] = i;
+            for (var i = 0; i < block.Count; i++)
+            {
+                if (!block.Dead[i])
+                    index[block.Rows[i].RowKey] = i;
+            }
         }
+        catch
+        {
+            return;
+        }
+        block.Index = index;
     }
 
     static ulong Bit(in TKey key) => RowKeys.Bit(key);
 
     static bool TryBit(in TKey key, out ulong bit) => RowKeys.TryBit(key, out bit);
 
-    void AddOwner(Dictionary<TKey, int> byKey, in TKey key, Entity entity)
+    int AddOwner(Dictionary<TKey, int> byKey, in TKey key, Entity entity)
     {
-        if (!byKey.TryGetValue(key, out var list))
-            byKey[key] = list = ownerLists.New();
+        ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(byKey, key, out var exists);
+        if (!exists)
+            list = ownerLists.New();
         ownerLists.Add(list, entity);
+        return list;
     }
 
-    void RemoveOwner(Dictionary<TKey, int> byKey, in TKey key, Entity entity)
+    void RemoveOwner(Dictionary<TKey, int> byKey, int list, in TKey key, Entity entity)
     {
-        if (!byKey.TryGetValue(key, out var list))
-            return;
         var at = ownerLists.Span(list).IndexOf(entity);
         if (at >= 0)
-        {
             ownerLists.RemoveAt(list, at);
-        }
-        if (ownerLists.Count(list) == 0)
+        if (ownerLists.Count(list) > 0)
+            return;
+        try
         {
-            ownerLists.Free(list);
             byKey.Remove(key);
         }
+        catch
+        {
+            // Left under its key, the empty list lists no owner and takes the next one.
+            return;
+        }
+        ownerLists.Free(list);
     }
 
     public EntityList ListOwners(in TKey key)
     {
         if (owners is null)
             throw RowKeys.NoReverseIndex(world.registry[Type]);
-        return owners.TryGetValue(key, out var list) ? new EntityList(ownerLists, list) : default;
+        return key is not null && owners.TryGetValue(key, out var list)
+            ? new EntityList(ownerLists, list)
+            : default;
     }
 
     public override void ApplyUpsert(Entity entity, ref byte row, LifecycleReason reason)

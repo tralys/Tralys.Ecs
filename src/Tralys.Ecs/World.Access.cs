@@ -268,7 +268,7 @@ public sealed partial class World
     {
         At(file, line);
         Write(entity, registry.IndexOf<T>(), value);
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
     }
 
     /// <summary>Adds or overwrites the component <paramref name="type"/> from <paramref name="value"/>, its bytes in the component's
@@ -300,7 +300,7 @@ public sealed partial class World
                 nameof(value)
             );
         type.Column.Write(this, entity, index, value);
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
     }
 
     int ComponentIndex(ComponentDescriptor type)
@@ -339,7 +339,7 @@ public sealed partial class World
             RecordSet(entity, type, value);
         else
             Overwrite(entity, type, ref current, location, value);
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
     }
 
     internal void Write<T>(Entity entity, int type, in T value)
@@ -375,7 +375,7 @@ public sealed partial class World
             Overwrite(entity, type, ref current, location, value);
         else
             RecordSet(entity, type, value);
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
     }
 
     enum WriteKind : byte
@@ -517,7 +517,9 @@ public sealed partial class World
         At(file, line);
         CheckWritable();
         Structural();
-        return RemoveComponent(entity, registry.IndexOf<T>());
+        var removed = RemoveComponent(entity, registry.IndexOf<T>());
+        ThrowIndexFailures();
+        return removed;
     }
 
     /// <summary>Removes the stored component <paramref name="type"/>, enabled or disabled, as <see cref="Remove{T}"/> does, and returns
@@ -537,7 +539,9 @@ public sealed partial class World
         CheckWritable();
         Structural();
         var index = ComponentIndex(type);
-        return RemoveComponent(entity, index);
+        var removed = RemoveComponent(entity, index);
+        ThrowIndexFailures();
+        return removed;
     }
 
     bool RemoveComponent(Entity entity, int type)
@@ -562,6 +566,7 @@ public sealed partial class World
         if (!allocator.IsCurrent(entity) || !IsStored(entity, type))
             return false;
         RecordRemove(entity, type);
+        ThrowIndexFailures();
         return true;
     }
 
@@ -644,7 +649,7 @@ public sealed partial class World
         var type = registry.IndexOf<T>();
         if (!Toggle(entity, ref slot, type, enabled) && enabled)
             throw new InvalidOperationException(NoneToEnable(type, entity));
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
     }
 
     bool Toggle(Entity entity, ref EntitySlot slot, int type, bool enabled)

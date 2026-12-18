@@ -163,6 +163,7 @@ public sealed partial class World
     /// get <see cref="IWorldAttachment.OnWorldRestored"/> in attach order. Commands not yet played back are dropped, so a reset also recovers a world left mid-tick by an exception.</summary>
     /// <exception cref="ArgumentException">The snapshot was taken from another world.</exception>
     /// <exception cref="InvalidOperationException">An iteration is still open.</exception>
+    /// <exception cref="AggregateException">More than one attachment's hook threw.</exception>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -275,11 +276,10 @@ public sealed partial class World
                     : [];
         }
         VerifyInvariants();
-        foreach (var attachment in attachmentOrder.ToArray())
-            attachment.OnWorldRestored(
-                this,
-                new RestoreInfo(RestoreKind.Reset, LifecycleReason.Restored, default)
-            );
+        RunAttachmentHooks(
+            cleared: false,
+            new RestoreInfo(RestoreKind.Reset, LifecycleReason.Restored, default)
+        );
     }
 
     // Ids and query match order come back as the snapshot had them, whatever archetypes were made or dropped since.

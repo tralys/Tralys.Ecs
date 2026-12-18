@@ -30,6 +30,17 @@ public sealed partial class World
             singletonHolders[slot] = entity;
     }
 
+    void HoldAsStored(Entity entity, int type)
+    {
+        var slot = layout.SingletonSlot[type];
+        if (slot < 0)
+            return;
+        if (!StoredIn(allocator.Slots[entity.Index], entity, type))
+            ReleaseSingleton(entity, type);
+        else if (SingletonRival(entity, slot).IsDefault)
+            singletonHolders[slot] = entity;
+    }
+
     internal Entity SingletonRival(Entity claimant, int slot)
     {
         var holder = singletonHolders[slot];

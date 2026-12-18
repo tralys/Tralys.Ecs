@@ -73,11 +73,10 @@ internal sealed class MultiStore<TKey> : KeyedIndexStore<TKey, MultiStore<TKey>.
             ? new EntityList(lists, held.Live, includeDetached ? held.Detached : -1)
             : default;
 
-    public override void Clear()
+    protected override void UnlinkAll()
     {
         lanes.Clear();
         lists.Clear();
-        entries.Clear();
     }
 
     protected override void Link(int id, TKey key, KeyLane lane, long claim)

@@ -18,6 +18,30 @@ public sealed partial class IndexConflictTests
         serial.Code = code;
     }
 
+    [Query(Parallel = true)]
+    static void Renumber(Entity entity, ref Stub stub, [Arg] Entity failing, Commands commands)
+    {
+        stub.Id = new Ticket(entity == failing ? -1 : 5);
+        commands.Add<Npc>(entity);
+    }
+
+    [Test]
+    public async Task A_key_whose_hash_throws_as_a_parallel_run_reindexes_drops_none_of_the_run()
+    {
+        using var world = TestWorlds.Create();
+        var failing = world.Create();
+        world.Set(failing, new Stub { Id = new Ticket(1) });
+        var other = world.Create();
+        world.Set(other, new Stub { Id = new Ticket(2) });
+
+        await Assert.That(() => RunRenumber(world, failing)).Throws<ApplicationException>();
+        world.Playback();
+        world.StubById().TryGet(new Ticket(5), out var holder);
+
+        await Assert.That(holder).IsEqualTo(other);
+        await Assert.That(world.Has<Npc>(failing) && world.Has<Npc>(other)).IsTrue();
+    }
+
     [Test]
     public async Task A_conflict_from_CancelDestroy_is_thrown_after_its_children_are_restored()
     {
@@ -123,7 +147,7 @@ public sealed partial class IndexConflictTests
     }
 
     [Test]
-    public async Task A_walk_close_whose_apply_throws_throws_its_conflict_with_the_failure()
+    public async Task A_write_in_a_walk_throws_its_key_failure_with_its_conflict_once_it_has_finished()
     {
         using var world = TestWorlds.Create();
         world.Set(world.Create(), new Fuse { Code = 1 });
@@ -134,12 +158,18 @@ public sealed partial class IndexConflictTests
         try
         {
             foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
-                world.Set(rival, new Fuse { Code = 1, Lit = true });
+            {
+                try
+                {
+                    world.Set(rival, new Fuse { Code = 1, Lit = true });
+                }
+                catch (Exception error)
+                {
+                    thrown = error;
+                }
+            }
         }
-        catch (Exception error)
-        {
-            thrown = error;
-        }
+        catch (ApplicationException) { }
 
         await Assert
             .That(
@@ -147,4 +177,22 @@ public sealed partial class IndexConflictTests
             )
             .IsEquivalentTo([typeof(ApplicationException), typeof(IndexConflictException)]);
     }
+}
+
+public readonly struct Ticket(int number) : IEquatable<Ticket>
+{
+    public readonly int Number = number;
+
+    public bool Equals(Ticket other) => Number == other.Number;
+
+    public override bool Equals(object? obj) => obj is Ticket other && Equals(other);
+
+    public override int GetHashCode() =>
+        Number >= 0 ? Number : throw new ApplicationException("the key's hash failed");
+}
+
+[Component, UniqueIndex(nameof(Id))]
+public partial struct Stub
+{
+    public Ticket Id;
 }

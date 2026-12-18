@@ -240,6 +240,7 @@ static class ComponentModelBuilder
             new([.. fields]),
             new([.. walker.EntityRefs]),
             new([.. walker.BufferHandles]),
+            new([.. walker.ReferencedFields]),
             new([.. indexes]),
             accessorVisibility,
             new([.. passthrough]),
@@ -298,12 +299,23 @@ static class ComponentModelBuilder
             ? "is enableable and sparse, but a sparse set has no per-row enable bit; drop [Enableable] or [Storage(StorageKind.Sparse)]"
         : facts.Propagates && (facts.IsRows || facts.IsRelation)
             ? $"has [PropagateChanges], which only a component's writes raise; drop it from the {(facts.IsRows ? "rows" : "relation")} type"
+        : (facts.IsRows || facts.IsRelation) && ComponentOnly(facts) is { } option
+            ? $"has {option}, which a {(facts.IsRows ? "rows" : "relation")} type ignores; drop it"
+        : facts.IsTag && facts.IsReplaceOnly
+            ? "is [ReplaceOnly], but a tag has no value to replace; drop [ReplaceOnly]"
         : facts.Propagates && !(facts.ToAncestors || facts.ToRelationSources)
             ? "has [PropagateChanges] with no direction; set ToAncestors, ToRelationSources or both"
         : facts.IsTag && facts.IsInherited && !facts.IsEnableable
             ? "sets Inherited, which only an enableable tag uses; add [Enableable] or drop Inherited"
         : facts.IsTracked && (facts.IsRelation || (facts.IsTag && !facts.IsEnableable))
             ? "is [Tracked], but a relation, a sparse tag or a tag that is not enableable has no change stamps; drop [Tracked] and watch it with Relation or Presence"
+        : null;
+
+    static string? ComponentOnly(ComponentFacts facts) =>
+        facts.IsEnableable ? "[Enableable]"
+        : facts.IsSingleton ? "[Singleton]"
+        : facts.IsReplaceOnly ? "[ReplaceOnly]"
+        : facts.IsSparse ? "[Storage(StorageKind.Sparse)]"
         : null;
 
     static void CapturePolicies(
@@ -482,7 +494,12 @@ static class ComponentModelBuilder
                     "is named by [ComponentInstance], but its definition is not declared [Component], [Tag], [Relation] or [Rows]; declare it"
                 )
             );
-        else if (!own && open.GetMembers(ModuleEmitter.InfoName).IsEmpty)
+        else if (
+            !own
+            && !open.GetMembers(ModuleEmitter.InfoName)
+                .OfType<IMethodSymbol>()
+                .Any(info => info.Parameters.Length == ModuleEmitter.InfoArity)
+        )
             problems.Add(
                 new Problem(
                     Diagnostics.UnpublishedDefinition,
@@ -511,11 +528,16 @@ static class ComponentModelBuilder
         return new InstanceModel(
             Symbols.Full(closed),
             Symbols.Name(closed),
-            Symbols.Named(attribute, Symbols.Member.SchemaVersion, 1),
+            Symbols.Named(
+                attribute,
+                Symbols.Member.SchemaVersion,
+                declaring is null ? 1 : Symbols.Named(declaring, Symbols.Member.SchemaVersion, 1)
+            ),
             kind ?? DeclKind.Component,
             new([.. Nesting(closed).SelectMany(t => t.TypeArguments).Select(Symbols.Full)]),
             new([.. walker.EntityRefs]),
             new([.. walker.BufferHandles]),
+            new([.. walker.ReferencedFields]),
             LayoutKey.Of(closed, compilation.Assembly),
             own ? Symbols.Full(open) : null,
             new([.. problems])

@@ -66,7 +66,7 @@ public sealed partial class World
         var entity = RecordsCreate ? Reserve(in bundle, info) : Spawn(in bundle, info);
         foreach (var type in info.IndexedTypes)
             RefreshIndexes(entity, type);
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
         return entity;
     }
 
@@ -172,6 +172,7 @@ public sealed partial class World
         At(file, line);
         DestroyEntity(entity, reason);
         VerifyInvariants();
+        ThrowIndexFailures();
     }
 
     /// <summary>As <see cref="Destroy"/>, for an entity whose lifetime the owner of <typeparamref name="T"/> runs: ownership checks the call
@@ -192,6 +193,7 @@ public sealed partial class World
         CheckLifetimeOwner<T>(entity);
         DestroyEntity(entity, reason);
         VerifyInvariants();
+        ThrowIndexFailures();
     }
 
     void CheckLifetimeOwner<T>(Entity entity)
@@ -256,9 +258,9 @@ public sealed partial class World
 
     /// <summary>Takes the entity out of pending destroy, and returns false if it was not pending destroy. An entity pending only through
     /// an ancestor is spared by unparenting it. Inside a query walk the cancel waits until the walk closes, and for an entity an observer
-    /// created, or while it has changes waiting, until the next playback; it then returns whether reads see the entity dying, itself or
-    /// through an ancestor. A destroy observer cannot rescue what a finalising playback is releasing: the cancel does nothing and returns
-    /// false.</summary>
+    /// created, while it has changes waiting, or while an ancestor's destroy, cancel or reparent waits, until the next playback; it then
+    /// returns whether the changes waiting before it leave the entity dying, itself or through an ancestor. A destroy observer cannot rescue
+    /// what a finalising playback is releasing: the cancel does nothing and returns false.</summary>
     /// <exception cref="TargetPolicyException">The spared entity or a descendant spared with it is the source of a
     /// <see cref="TargetPolicy.Throw"/> edge onto a dying target; nothing changed.</exception>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]
@@ -300,12 +302,12 @@ public sealed partial class World
         ref var slot = ref allocator.Slots[entity.Index];
         if (context.PlanFrozen && !IsLive(entity))
             return false;
-        if (RecordsLifecycle(slot))
+        if (RecordsLifecycle(slot) || CancelWaits(entity))
             return StageCancel(entity);
         if (!ApplyCancel(entity, ref slot))
             return false;
         VerifyInvariants();
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
         return true;
     }
 
@@ -427,7 +429,7 @@ public sealed partial class World
         slot.DetachedSelf = detached;
         RefreshPartitions(entity, reason);
         VerifyInvariants();
-        ThrowIndexConflicts();
+        ThrowIndexFailures();
     }
 
     internal bool partitionsUsed;

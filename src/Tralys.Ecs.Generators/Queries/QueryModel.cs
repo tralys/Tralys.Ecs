@@ -46,7 +46,9 @@ sealed record ParamModel(
     string Type,
     int Term,
     bool Sparse,
-    string Modifier
+    string Modifier,
+    string? Default = null,
+    bool IsParams = false
 );
 
 sealed record TermModel(string Type, TermKind Kind, int Group);
@@ -69,7 +71,7 @@ sealed record QueryModel(
     bool DepthOrdered,
     bool ReturnsBool,
     bool IsCollect,
-    string? Act,
+    string Act,
     bool ActStatic,
     EquatableArray<ActArgModel> ActArgs,
     string? Accumulator,

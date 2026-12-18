@@ -211,6 +211,32 @@ public sealed class SubsetRoundTripTests
     }
 
     [Test]
+    public async Task A_nullable_entity_field_whose_target_is_gone_or_unresolved_restores_null()
+    {
+        using var source = TestWorlds.Create();
+        var outside = source.Create();
+        var dead = source.Create();
+        var toOutside = source.Create();
+        source.Set(toOutside, new MaybeLink { Target = outside });
+        var toDead = source.Create();
+        source.Set(toDead, new MaybeLink { Target = dead });
+        source.Destroy(dead);
+        source.Playback();
+        var image = source.Capture(
+            [toOutside, toDead],
+            new CaptureOptions { Exclude = CaptureExclusions.EntityFields }
+        );
+
+        using var target = TestWorlds.Create();
+        var result = target.Restore(image);
+        var unresolved = target.Get<MaybeLink>(result.Map(toOutside)).Target;
+        var gone = target.Get<MaybeLink>(result.Map(toDead)).Target;
+
+        await Assert.That(unresolved.HasValue).IsFalse();
+        await Assert.That(gone.HasValue).IsFalse();
+    }
+
+    [Test]
     public async Task Categories_that_keep_a_component_but_drop_its_requirement_are_rejected()
     {
         using var world = TestWorlds.Create();

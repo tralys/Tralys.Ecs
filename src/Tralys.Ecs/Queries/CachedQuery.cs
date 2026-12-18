@@ -26,7 +26,6 @@ public sealed class CachedQuery
     int[] workCount = [];
     Entity[] workOwners = [];
     CommandBuffer[] workerBuffers = [];
-    object? partials;
 
     internal CachedQuery(World world, QueryDesc desc)
     {
@@ -348,7 +347,7 @@ public sealed class CachedQuery
         where TKernel : IChunkKernel, allows ref struct
     {
         Walk(ref kernel);
-        world.ThrowIndexConflicts();
+        world.ThrowIndexFailures();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -395,7 +394,7 @@ public sealed class CachedQuery
         where TKernel : IChunkKernel, allows ref struct
     {
         WalkDepthOrdered(ref kernel);
-        world.ThrowIndexConflicts();
+        world.ThrowIndexFailures();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -473,7 +472,7 @@ public sealed class CachedQuery
         where TKernel : IChunkKernel, allows ref struct
     {
         WalkFor(ref kernel, entities);
-        world.ThrowIndexConflicts();
+        world.ThrowIndexFailures();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -528,7 +527,7 @@ public sealed class CachedQuery
         {
             kernel = folding.Kernel;
         }
-        world.ThrowIndexConflicts();
+        world.ThrowIndexFailures();
         return folding.Result;
     }
 
@@ -556,13 +555,13 @@ public sealed class CachedQuery
         {
             kernel = folding.Kernel;
         }
-        world.ThrowIndexConflicts();
+        world.ThrowIndexFailures();
         return folding.Result;
     }
 
     /// <summary>Collects the entities <paramref name="kernel"/> marks in a serial walk, closes the walk, applying what it recorded, then
-    /// acts on each one still eligible, with immediate structural changes allowed. With <see cref="World.Faults"/> set, an act that throws
-    /// is reported and the rest still run.</summary>
+    /// acts on each one still eligible, its structural changes applying at once; inside another walk both record with that walk instead.
+    /// With <see cref="World.Faults"/> set, an act that throws is reported and the rest still run.</summary>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -611,13 +610,7 @@ public sealed class CachedQuery
         }
     }
 
-    bool Admits(Entity entity) =>
-        world.StateOf(entity) switch
-        {
-            LifecycleState.Alive => true,
-            LifecycleState.PendingDestroy => desc.IncludePending,
-            _ => false,
-        } && (desc.IncludeDetached || !world.IsDetached(entity));
+    bool Admits(Entity entity) => world.Exists(entity) && !RecordedAway(entity);
 
     /// <summary>Runs <paramref name="kernel"/> over every matched chunk through the world's executor. The body may not change the world
     /// directly: structural changes go through <see cref="ChunkView.Commands"/>, value writes through the chunk's columns. When a chunk
@@ -659,9 +652,9 @@ public sealed class CachedQuery
         {
             fault = error;
         }
-        var conflict = partition.End(fault is null);
+        var closing = partition.End(fault is null);
         Finish(fault is null, runVersion);
-        ThrowPartitioned(fault, conflict);
+        ThrowPartitioned(fault, closing);
     }
 
     /// <summary>Folds matched chunks through the world's executor and combines the partials in chunk order, so the result does not depend on the workers. The body may not change the world directly.</summary>
@@ -678,18 +671,23 @@ public sealed class CachedQuery
     {
         world.CheckWritable();
         var items = BuildWork();
-        if (partials is not TAccumulator[] slots || slots.Length < items)
-            partials = slots = new TAccumulator[Math.Max(items, 16)];
-        slots.AsSpan(0, items).Fill(TAccumulator.Identity);
+        using var partials = world.Scratch.Rent<TAccumulator>(items);
+        partials.Span.Fill(TAccumulator.Identity);
         var folding = new PartialFolding<TAccumulator, TKernel>
         {
             Kernel = kernel,
-            Partials = slots,
+            Partials = partials.Array,
         };
         Partitioned(ref folding, items);
+        return Combined<TAccumulator>(partials.Span);
+    }
+
+    static TAccumulator Combined<TAccumulator>(ReadOnlySpan<TAccumulator> partials)
+        where TAccumulator : struct, IReduction<TAccumulator>
+    {
         var result = TAccumulator.Identity;
-        for (var i = 0; i < items; i++)
-            result = TAccumulator.Combine(result, slots[i]);
+        foreach (ref readonly var partial in partials)
+            result = TAccumulator.Combine(result, partial);
         return result;
     }
 
@@ -697,9 +695,10 @@ public sealed class CachedQuery
     /// worker of a partitioned run: as in <see cref="RunParallel{TKernel}"/>, the body may not change the world directly, and what it
     /// records through <see cref="ChunkView.Commands"/> applies at the next playback, or is dropped when it throws. Changed terms use the
     /// query's last completed run, which this run does not advance. Rethrows what the body threw, throws
-    /// <see cref="IndexConflictException"/> for a unique-key conflict its writes left (an <see cref="AggregateException"/> of both when
-    /// both happen), and throws <see cref="InvalidOperationException"/> inside another partitioned run or, with
-    /// <see cref="WorldOptions.CheckThread"/>, off the owner thread.</summary>
+    /// <see cref="IndexConflictException"/> for a unique-key conflict its writes left and what a key's own equality, hash or comparison
+    /// threw as they were reindexed, which keeps what it recorded (an <see cref="AggregateException"/> when more than one happens), and
+    /// throws <see cref="InvalidOperationException"/> inside another partitioned run or, with <see cref="WorldOptions.CheckThread"/>, off
+    /// the owner thread.</summary>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -711,7 +710,7 @@ public sealed class CachedQuery
         where TKernel : struct, IChunkKernel
     {
         world.CheckWritable();
-        PartitionedFor(ref kernel, entities);
+        PartitionedFor(in kernel, entities);
     }
 
     /// <summary>Folds each listed entity the query matches, in list order, recording and throwing as
@@ -732,20 +731,19 @@ public sealed class CachedQuery
         where TKernel : struct, IReducingKernel<TAccumulator>
     {
         world.CheckWritable();
-        var folding = new Folding<TAccumulator, TKernel>(kernel);
-        try
+        using var partials = world.Scratch.Rent<TAccumulator>(entities.Length);
+        partials.Span.Fill(TAccumulator.Identity);
+        var folding = new PartialFolding<TAccumulator, TKernel>
         {
-            PartitionedFor(ref folding, entities);
-        }
-        finally
-        {
-            kernel = folding.Kernel;
-        }
-        return folding.Result;
+            Kernel = kernel,
+            Partials = partials.Array,
+        };
+        PartitionedFor(in folding, entities);
+        return Combined<TAccumulator>(partials.Span);
     }
 
-    void PartitionedFor<TKernel>(ref TKernel kernel, ReadOnlySpan<Entity> entities)
-        where TKernel : IChunkKernel, allows ref struct
+    void PartitionedFor<TKernel>(in TKernel kernel, ReadOnlySpan<Entity> entities)
+        where TKernel : struct, IChunkKernel
     {
         var since = Since;
         var buffers = Workers(1);
@@ -757,8 +755,10 @@ public sealed class CachedQuery
             for (var i = 0; i < entities.Length; i++)
             {
                 buffer.chunkIndex = i;
-                if (SingleView(entities[i], i, since, out var view, buffer: buffer))
-                    kernel.Execute(ref view);
+                if (!SingleView(entities[i], i, since, out var view, buffer: buffer))
+                    continue;
+                var copy = kernel;
+                copy.Execute(ref view);
             }
         }
         catch (Exception error)
@@ -775,14 +775,14 @@ public sealed class CachedQuery
         return workerBuffers;
     }
 
-    static void ThrowPartitioned(Exception? fault, IndexConflictException? conflict)
+    static void ThrowPartitioned(Exception? fault, Exception? closing)
     {
-        if (fault is not null && conflict is not null)
-            throw World.Faulted("A parallel body", fault, conflict);
+        if (fault is not null && closing is not null)
+            throw World.Faulted("A parallel body", fault, closing);
         if (fault is not null)
             ExceptionDispatchInfo.Throw(fault);
-        if (conflict is not null)
-            throw conflict;
+        if (closing is not null)
+            ExceptionDispatchInfo.Throw(closing);
     }
 
     int BuildWork()
@@ -966,7 +966,7 @@ public sealed class CachedQuery
         {
             query.Finish(completed, runVersion);
             cursor.Dispose();
-            query.world.ThrowIndexConflicts();
+            query.world.ThrowIndexFailures();
         }
     }
 

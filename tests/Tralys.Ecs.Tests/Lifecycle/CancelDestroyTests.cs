@@ -221,6 +221,74 @@ public sealed class CancelDestroyTests
     }
 
     [Test]
+    public async Task A_cancel_under_a_batched_destroy_of_its_parent_spares_it_as_a_root()
+    {
+        using var world = TestWorlds.Create();
+        var parent = world.Create();
+        var child = world.Create();
+        world.SetParent(child, parent);
+
+        bool cancelled;
+        using (world.Batch(parent))
+        {
+            world.Destroy(parent);
+            cancelled = world.CancelDestroy(child);
+        }
+        world.Playback();
+
+        await Assert
+            .That((cancelled, world.IsLive(child), world.Parent(child), world.Exists(parent)))
+            .IsEqualTo((true, true, default(Entity), false));
+    }
+
+    [Test]
+    public async Task A_cancel_under_a_parent_whose_cancel_waits_leaves_it_under_that_parent()
+    {
+        using var world = TestWorlds.Create();
+        var parent = world.Create();
+        var child = world.Create();
+        world.SetParent(child, parent);
+        world.Destroy(parent);
+
+        bool cancelled;
+        using (world.Batch(parent))
+        {
+            world.CancelDestroy(parent);
+            cancelled = world.CancelDestroy(child);
+        }
+        world.Playback();
+
+        await Assert
+            .That((cancelled, world.IsLive(child), world.Parent(child)))
+            .IsEqualTo((false, true, parent));
+    }
+
+    [Test]
+    public async Task A_cancel_under_a_parent_whose_reparent_waits_leaves_it_under_that_parent()
+    {
+        using var world = TestWorlds.Create();
+        var dying = world.Create();
+        var parent = world.Create();
+        var child = world.Create();
+        var haven = world.Create();
+        world.SetParent(parent, dying);
+        world.SetParent(child, parent);
+        world.Destroy(dying);
+
+        bool cancelled;
+        using (world.Batch(haven))
+        {
+            world.SetParent(parent, haven);
+            cancelled = world.CancelDestroy(child);
+        }
+        world.Playback();
+
+        await Assert
+            .That((cancelled, world.IsLive(child), world.Parent(child)))
+            .IsEqualTo((false, true, parent));
+    }
+
+    [Test]
     public async Task A_second_recorded_cancel_spares_nothing_as_a_second_immediate_one_does()
     {
         using var world = TestWorlds.Create();

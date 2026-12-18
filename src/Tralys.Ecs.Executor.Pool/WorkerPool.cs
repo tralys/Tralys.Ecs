@@ -30,14 +30,14 @@ public sealed class WorkerPool : IChunkExecutor, IDisposable
     static int nextJobType;
 
     readonly Thread[] threads;
-    readonly SemaphoreSlim wake = new(0);
+    readonly SemaphoreSlim[] wakes;
+    readonly int[] asleep;
     readonly long spinTicks;
     readonly IRunner?[] runs = new IRunner?[2];
     readonly int[] counts = new int[2];
     object?[] runners = [];
     long claim;
     int remaining;
-    int parked;
     int busy;
     Exception? failure;
     volatile bool stopping;
@@ -53,8 +53,11 @@ public sealed class WorkerPool : IChunkExecutor, IDisposable
             (spin ?? TimeSpan.FromMicroseconds(50)).TotalSeconds * Stopwatch.Frequency
         );
         threads = new Thread[workers];
+        wakes = new SemaphoreSlim[workers];
+        asleep = new int[workers];
         for (var i = 0; i < workers; i++)
         {
+            wakes[i] = new SemaphoreSlim(0);
             var worker = i + 1;
             threads[i] = new Thread(() => Loop(worker))
             {
@@ -96,9 +99,7 @@ public sealed class WorkerPool : IChunkExecutor, IDisposable
             failure = null;
             Volatile.Write(ref remaining, itemCount);
             Interlocked.Exchange(ref claim, (long)((ulong)generation << 32));
-            var sleeping = Volatile.Read(ref parked);
-            if (sleeping > 0)
-                wake.Release(sleeping);
+            WakeParked();
 
             Drain(0);
             var spinner = new SpinWait();
@@ -122,11 +123,22 @@ public sealed class WorkerPool : IChunkExecutor, IDisposable
         if (stopping)
             return;
         stopping = true;
-        if (threads.Length > 0)
-            wake.Release(threads.Length);
+        Interlocked.MemoryBarrier();
+        WakeParked();
         foreach (var thread in threads)
             thread.Join();
-        wake.Dispose();
+        foreach (var wake in wakes)
+            wake.Dispose();
+    }
+
+    // Call only behind a full fence after publishing the claim or stopping, which a parking worker rechecks after flagging itself.
+    void WakeParked()
+    {
+        for (var i = 0; i < asleep.Length; i++)
+        {
+            if (Volatile.Read(ref asleep[i]) != 0 && Interlocked.Exchange(ref asleep[i], 0) != 0)
+                wakes[i].Release();
+        }
     }
 
     Runner<TJob> RunnerOf<TJob>()
@@ -208,10 +220,19 @@ public sealed class WorkerPool : IChunkExecutor, IDisposable
                 spinner.SpinOnce(sleep1Threshold: -1);
             if (GenerationOf(Volatile.Read(ref claim)) != seen || stopping)
                 continue;
-            Interlocked.Increment(ref parked);
-            if (GenerationOf(Volatile.Read(ref claim)) == seen && !stopping)
-                wake.Wait();
-            Interlocked.Decrement(ref parked);
+            Park(worker - 1, seen);
         }
+    }
+
+    // A flag a waker already cleared has a release coming, which this worker must take.
+    void Park(int slot, uint seen)
+    {
+        Interlocked.Exchange(ref asleep[slot], 1);
+        if (
+            (GenerationOf(Volatile.Read(ref claim)) != seen || stopping)
+            && Interlocked.CompareExchange(ref asleep[slot], 0, 1) == 1
+        )
+            return;
+        wakes[slot].Wait();
     }
 }

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace Tralys.Ecs;
 
@@ -104,6 +105,7 @@ public readonly ref struct Rows<TKey, TRow>
     /// if its value changed, and an added row reaches add observers on dispose with its final value. While the edit is open, the entity's
     /// rows of this type cannot be added or removed. When the add waits, as inside a query walk, the edit writes the waiting row, which
     /// applies with its final value.</summary>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is null.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
     public RowEdit<TKey, TRow> EditOrAdd(
         in TKey key,
@@ -132,6 +134,7 @@ public readonly ref struct Rows<TKey, TRow>
 
     /// <summary>Adds or overwrites the row with <paramref name="row"/>'s key; an overwrite stamps only if the value differs. An add waits
     /// inside a query walk, until it closes, and on an entity created by an observer, until the next playback.</summary>
+    /// <exception cref="ArgumentException"><paramref name="row"/>'s key is null.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
     public void Set(in TRow row, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
@@ -408,7 +411,7 @@ public ref struct RowEdit<TKey, TRow>
     }
 
     /// <summary>Stamps the row if its value changed and, for a row the edit added, notifies add observers; for a waiting write both
-    /// happen when it applies. A second dispose does nothing.</summary>
+    /// happen when it applies. A second dispose does nothing; a key whose <c>Equals</c> throws restores the row and is thrown.</summary>
     /// <exception cref="InvalidOperationException">The entity's rows were released or moved while the edit was open, its waiting write
     /// applied while it was open, or the edit changed the row's key, which restores the row as it was opened.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
@@ -420,9 +423,10 @@ public ref struct RowEdit<TKey, TRow>
         if (waiting is not null)
         {
             CheckWaiting(waiting);
-            if (!EqualityComparer<TKey>.Default.Equals(original.RowKey, waiting[at].RowKey))
+            if (!KeyKept(original.RowKey, waiting[at].RowKey, out var threw))
             {
                 waiting[at] = original;
+                threw?.Throw();
                 throw KeyChanged();
             }
             return;
@@ -433,22 +437,35 @@ public ref struct RowEdit<TKey, TRow>
         try
         {
             CheckMoves(held);
-            var keyChanged = !EqualityComparer<TKey>.Default.Equals(
-                original.RowKey,
-                held.Rows[at].RowKey
-            );
+            var keyChanged = !KeyKept(original.RowKey, held.Rows[at].RowKey, out var threw);
             if (keyChanged)
                 rows.Refuse(held, at, in original);
             else
                 rows.Release(held, at, in original);
             if (added)
                 rows.NotifyAdded(held, at, default);
+            threw?.Throw();
             if (keyChanged)
                 throw KeyChanged();
         }
         finally
         {
             rows.EndEdit(held, generation);
+        }
+    }
+
+    // A key whose Equals throws counts as changed, so the store never holds a row under a key it was not indexed by.
+    static bool KeyKept(in TKey before, in TKey after, out ExceptionDispatchInfo? threw)
+    {
+        threw = null;
+        try
+        {
+            return EqualityComparer<TKey>.Default.Equals(before, after);
+        }
+        catch (Exception error)
+        {
+            threw = ExceptionDispatchInfo.Capture(error);
+            return false;
         }
     }
 

@@ -6,6 +6,7 @@ public sealed partial class World
 {
     /// <summary>Resets the world to empty (entities, ids, generations, sparse data and logs) and keeps its storage capacity. Attachments get OnWorldCleared.</summary>
     /// <exception cref="InvalidOperationException">An iteration or a playback is open.</exception>
+    /// <exception cref="AggregateException">More than one attachment's hook threw.</exception>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -42,8 +43,7 @@ public sealed partial class World
             store?.Clear();
         ClearIndexes();
         ClearBuffers();
-        foreach (var attachment in attachmentOrder.ToArray())
-            attachment.OnWorldCleared(this);
+        RunAttachmentHooks(cleared: true, default);
     }
 
     /// <summary>Removes <typeparamref name="T"/> from every entity storing it, enabled or disabled; each removal waits where
@@ -65,8 +65,10 @@ public sealed partial class World
             if (!StoredIn(allocator.Slots[index], pending, type))
                 holders.Add(pending);
         }
+        At(file, line);
         foreach (var entity in holders)
-            Remove<T>(entity, file: file, line: line);
+            RemoveComponent(entity, type);
+        ThrowIndexFailures();
     }
 
     internal void ReplayAdds(int type, int recipient)

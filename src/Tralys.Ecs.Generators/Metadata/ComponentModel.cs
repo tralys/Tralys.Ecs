@@ -26,7 +26,13 @@ sealed record FieldModel(
     string? Accessor
 );
 
-sealed record RefModel(string Access, string Type, string? Guard, EquatableArray<string> Accessors);
+sealed record RefModel(
+    string Access,
+    string Type,
+    string? Guard,
+    EquatableArray<string> Accessors,
+    string? HasValue = null
+);
 
 sealed record IndexModel(
     int Ordinal,
@@ -37,8 +43,10 @@ sealed record IndexModel(
     int OnConflict,
     bool PerParent,
     string KeyType,
+    bool KeyMayBeNull,
     string KeyExpression,
-    string? TryCall
+    string? TryCall,
+    EquatableArray<string> Order
 );
 
 sealed record TypeModel(
@@ -61,6 +69,7 @@ sealed record TypeModel(
     EquatableArray<FieldModel> Fields,
     EquatableArray<RefModel> EntityRefs,
     EquatableArray<RefModel> BufferHandles,
+    EquatableArray<RefModel> ReferencedFields,
     EquatableArray<IndexModel> Indexes,
     string AccessorVisibility,
     EquatableArray<PassthroughModel> Passthrough,
@@ -127,6 +136,7 @@ sealed record InstanceModel(
     EquatableArray<string> TypeArguments,
     EquatableArray<RefModel> EntityRefs,
     EquatableArray<RefModel> BufferHandles,
+    EquatableArray<RefModel> ReferencedFields,
     ulong Layout,
     string? OwnDefinition,
     EquatableArray<Problem> Problems

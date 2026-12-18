@@ -105,6 +105,8 @@ internal sealed class PendingOverlay
     public bool Marked(uint entity, int lifecycle, bool unmarked) =>
         IndexOf(entity, lifecycle, out _) is var at and >= 0 ? entries[at].Present : unmarked;
 
+    public bool HasMark(uint entity, int lifecycle) => IndexOf(entity, lifecycle, out _) >= 0;
+
     public IEnumerable<uint> Adding(int type)
     {
         foreach (var (entity, head) in heads)

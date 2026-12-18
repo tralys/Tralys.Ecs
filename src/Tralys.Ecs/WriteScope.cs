@@ -135,6 +135,12 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
 
     public ref T Value => ref value;
 
+    public ComponentSlot<T> Relocated()
+    {
+        ref var current = ref world.Locate<T>(entity, type, out var at);
+        return new ComponentSlot<T>(world, entity, type, ref current, in at, buffer, refreshes);
+    }
+
     public bool Indexed => indexed;
 
     public bool Compares => stamped || indexed || owns || replaceOnly;

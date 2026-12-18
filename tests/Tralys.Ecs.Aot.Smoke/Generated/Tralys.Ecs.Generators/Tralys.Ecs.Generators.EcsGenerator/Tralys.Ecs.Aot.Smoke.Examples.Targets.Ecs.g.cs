@@ -7,7 +7,7 @@ namespace Tralys.Ecs.Aot.Smoke.Examples;
 partial struct Targets : global::Tralys.Ecs.IRelation
 {
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    public static global::Tralys.Ecs.Generated.ComponentInfo __EcsInfo(string name, int schemaVersion, ulong layoutHash, int[] entityRefs, int[] bufferHandles, global::Tralys.Ecs.Generated.BufferOps[] bufferOps, string[] typeArguments)
+    public static global::Tralys.Ecs.Generated.ComponentInfo __EcsInfo(string name, int schemaVersion, ulong layoutHash, int[] referencedFields, int[] entityRefs, int[] entityRefFlags, int[] bufferHandles, global::Tralys.Ecs.Generated.BufferOps[] bufferOps, string[] typeArguments)
     {
         global::Tralys.Ecs.Aot.Smoke.Examples.Targets v = default;
         ref byte b = ref global::System.Runtime.CompilerServices.Unsafe.As<global::Tralys.Ecs.Aot.Smoke.Examples.Targets, byte>(ref v);
@@ -16,6 +16,7 @@ partial struct Targets : global::Tralys.Ecs.IRelation
             SchemaVersion = schemaVersion,
             Name = name,
             LayoutHash = layoutHash,
+            ReferencedFieldOffsets = referencedFields,
             Kind = (global::Tralys.Ecs.DescriptorKind)2,
             Traits = (global::Tralys.Ecs.ComponentTraits)0,
             Storage = (global::Tralys.Ecs.StorageKind)0,
@@ -31,6 +32,7 @@ partial struct Targets : global::Tralys.Ecs.IRelation
                 new("Priority", (int)global::System.Runtime.CompilerServices.Unsafe.ByteOffset(ref b, ref global::System.Runtime.CompilerServices.Unsafe.As<int, byte>(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in v.Priority))), global::System.Runtime.CompilerServices.Unsafe.SizeOf<int>(), "int", (global::Tralys.Ecs.CapturePolicy)0, []),
             ],
             EntityRefOffsets = entityRefs,
+            EntityRefHasValueOffsets = entityRefFlags,
             BufferHandleOffsets = bufferHandles,
             BufferOps = bufferOps,
         };
@@ -43,6 +45,12 @@ partial struct Targets : global::Tralys.Ecs.IRelation
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public static int[] __EcsEntityRefFlags()
+    {
+        return [];
+    }
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     public static int[] __EcsBufferHandles()
     {
         return [];
@@ -50,4 +58,10 @@ partial struct Targets : global::Tralys.Ecs.IRelation
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     public static global::Tralys.Ecs.Generated.BufferOps[] __EcsBufferOps() => [];
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public static int[] __EcsReferencedFields()
+    {
+        return [];
+    }
 }

@@ -117,7 +117,8 @@ public ref struct ChunkView
     }
 
     /// <summary>Writes that stamp nothing; consumers never see them as changes. Not for indexed or buffer-owning types, whose writes must be
-    /// released through <see cref="Write{T}"/>.</summary>
+    /// released through <see cref="Write{T}"/>. It writes stored values only: a value recorded for a row's entity since ignores the write
+    /// and replaces it when it applies.</summary>
     [Writes]
     public readonly Span<T> WriteUntracked<T>()
         where T : struct, IMutableComponent

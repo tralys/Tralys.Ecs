@@ -28,6 +28,34 @@ public sealed class CollectActTests
 
         await Assert.That(reaper.Acted).IsEquivalentTo([entity]);
     }
+
+    [Test]
+    public async Task An_entry_its_predicate_destroyed_is_not_acted_on_when_the_walk_cannot_apply()
+    {
+        using var world = TestWorlds.Create();
+        var doomed = world.Create();
+        world.Set(doomed, new Health { Value = 0 });
+        var reaper = new SelfReaper();
+
+        using (world.Batch(world.Create()))
+            reaper.RunDoom(world);
+
+        await Assert.That(reaper.Acted).IsEmpty();
+    }
+}
+
+sealed partial class SelfReaper
+{
+    public readonly List<Entity> Acted = [];
+
+    [Collect(Act = nameof(Note))]
+    internal static bool Doom(World world, Entity entity, in Health health)
+    {
+        world.Destroy(entity);
+        return health.Value == 0;
+    }
+
+    void Note(Entity entity) => Acted.Add(entity);
 }
 
 sealed partial class Reaper

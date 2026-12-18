@@ -13,6 +13,7 @@ public ref struct ComponentEdit<T>
     ComponentSlot<T> slot;
     readonly T original;
     readonly BorrowCheck moves;
+    readonly ulong epoch;
 
     internal ComponentEdit(
         World world,
@@ -33,6 +34,7 @@ public ref struct ComponentEdit<T>
         );
         original = WriteScope.Before<T, ComponentSlot<T>>(ref slot, 0);
         moves = BorrowCheck.Of(world.MovesOf<T>(in location, type));
+        epoch = world.changes.Epoch;
     }
 
     /// <summary>The component by <c>ref</c>; writes land at once.</summary>
@@ -52,28 +54,39 @@ public ref struct ComponentEdit<T>
     readonly void CheckMoves()
     {
         if (world is not null && moves.Moved)
-            throw new InvalidOperationException(
-                "A structural change ran while this edit was open, so its ref may point at another entity's row."
-            );
+            ThrowMoved();
     }
+
+    static void ThrowMoved() =>
+        throw new InvalidOperationException(
+            "A structural change ran while this edit was open, so its ref may point at another entity's row."
+        );
 
     /// <summary>False for an edit of a component the entity lacks or holds disabled, from <c>FindEdit</c>, or for <c>default</c>.</summary>
     public readonly bool HasValue => !Unsafe.IsNullRef(ref slot.Value);
 
-    /// <summary>Stamps the row, unless an untracked scope is open now, and moves its index entries if the value changed; a second dispose
-    /// does nothing.</summary>
-    /// <exception cref="InvalidOperationException">A structural change ran while the edit was open, or the new value collides in a
-    /// unique index.</exception>
+    /// <summary>Stamps the row, unless an untracked scope is open now, and moves its index entries if the value changed, finding the
+    /// entity's value afresh if a structural change ran while the edit was open; a second dispose does nothing.</summary>
+    /// <exception cref="InvalidOperationException">A structural change ran while the edit was open, thrown once the entity's value is
+    /// stamped and reindexed, or the new value collides in a unique index.</exception>
     [Effect(Effects.Mutates)]
     public void Dispose()
     {
         if (world is null)
             return;
-        CheckMoves();
         var target = world;
         world = null;
-        WriteScope.Release(ref slot, 0, in original);
-        if (slot.Indexed)
-            target.ThrowIndexConflicts();
+        var moved = moves.Moved;
+        // A clear, reset or dispose since the edit opened dropped its write along with the rest of the world.
+        if (moved)
+            slot = slot.Compares && target.changes.Epoch == epoch ? slot.Relocated() : default;
+        if (HasValue)
+        {
+            WriteScope.Release(ref slot, 0, in original);
+            if (slot.Indexed)
+                target.ThrowIndexFailures();
+        }
+        if (moved)
+            ThrowMoved();
     }
 }

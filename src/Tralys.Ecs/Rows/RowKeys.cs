@@ -28,6 +28,8 @@ internal static class RowKeys
     public static void CheckAdded<TKey>(ComponentDescriptor descriptor, in TKey key)
         where TKey : notnull
     {
+        if (key is null)
+            throw new ArgumentException($"{descriptor.Name}: a row's key cannot be null.");
         if (!HasPresenceMask(descriptor))
             return;
         CheckKeyType<TKey>(descriptor);

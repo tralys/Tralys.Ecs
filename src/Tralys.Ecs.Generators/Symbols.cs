@@ -506,8 +506,31 @@ static class Symbols
         if (constant.Kind == TypedConstantKind.Type && constant.Value is ITypeSymbol type)
             return "typeof(" + Full(type) + ")";
         if (constant.Kind == TypedConstantKind.Enum && constant.Type is not null)
-            return "((" + Full(constant.Type) + ")(" + Invariant(constant.Value) + "))";
-        return constant.Value switch
+            return EnumLiteral(constant.Type, constant.Value);
+        return Scalar(constant.Value) ?? constant.ToCSharpString();
+    }
+
+    public static string? DefaultValue(IParameterSymbol parameter)
+    {
+        if (!parameter.HasExplicitDefaultValue)
+            return null;
+        if (parameter.ExplicitDefaultValue is not { } value)
+            return "default";
+        var type = parameter.Type
+            is INamedTypeSymbol
+            {
+                OriginalDefinition.SpecialType: SpecialType.System_Nullable_T
+            } nullable
+            ? nullable.TypeArguments[0]
+            : parameter.Type;
+        return type.TypeKind == TypeKind.Enum ? EnumLiteral(type, value) : Scalar(value);
+    }
+
+    static string EnumLiteral(ITypeSymbol type, object? value) =>
+        "((" + Full(type) + ")(" + Invariant(value) + "))";
+
+    static string? Scalar(object? constant) =>
+        constant switch
         {
             bool value => value ? "true" : "false",
             char value => SymbolDisplay.FormatLiteral(value, quote: true),
@@ -528,9 +551,11 @@ static class Symbols
             : double.IsPositiveInfinity(value) ? "double.PositiveInfinity"
             : double.IsNegativeInfinity(value) ? "double.NegativeInfinity"
             : value.ToString("R", global::System.Globalization.CultureInfo.InvariantCulture) + "D",
-            _ => constant.ToCSharpString(),
+            decimal value => value.ToString(
+                global::System.Globalization.CultureInfo.InvariantCulture
+            ) + "M",
+            _ => null,
         };
-    }
 
     static string Invariant(object? value) =>
         Convert.ToString(value, global::System.Globalization.CultureInfo.InvariantCulture) ?? "";

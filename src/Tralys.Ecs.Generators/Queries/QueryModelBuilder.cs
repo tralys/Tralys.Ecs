@@ -170,12 +170,12 @@ static class QueryModelBuilder
         )
             problems.Add(new Problem(Diagnostics.QueryWithoutPositiveTerm, location, name));
 
-        string? act = null;
+        var act = "";
         var actStatic = false;
         var actArgs = new List<ActArgModel>();
         if (collect)
         {
-            act = Symbols.Named<string?>(attribute, Symbols.Member.Act, null);
+            act = Symbols.Named(attribute, Symbols.Member.Act, "");
             Act(host, method, act, parameters, actArgs, out actStatic, Fail);
         }
 
@@ -276,7 +276,9 @@ static class QueryModelBuilder
                 Symbols.Annotated(type),
                 -1,
                 false,
-                p.RefKind == RefKind.In ? "in" : ""
+                p.RefKind == RefKind.In ? "in" : "",
+                Symbols.DefaultValue(p),
+                p.IsParams
             );
         }
         if (p.RefKind == RefKind.Out)
@@ -414,7 +416,7 @@ static class QueryModelBuilder
     static void Act(
         INamedTypeSymbol host,
         IMethodSymbol predicate,
-        string? actName,
+        string actName,
         List<ParamModel> parameters,
         List<ActArgModel> args,
         out bool isStatic,
@@ -422,7 +424,7 @@ static class QueryModelBuilder
     )
     {
         isStatic = false;
-        if (actName is null or "")
+        if (actName.Length == 0)
         {
             fail("[Collect] needs Act, the method run per collected entity");
             return;
