@@ -22,27 +22,69 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(start =>
         {
             if (!Symbols.IsRuntime(start.Compilation.Assembly))
-                start.RegisterOperationAction(Analyze, OperationKind.Invocation);
+                start.RegisterOperationAction(
+                    Analyze,
+                    OperationKind.Invocation,
+                    OperationKind.PropertyReference,
+                    OperationKind.Argument
+                );
         });
     }
 
     static void Analyze(OperationAnalysisContext context)
     {
-        var invocation = (IInvocationOperation)context.Operation;
-        if (invocation.Type is not { } type || Consequence(type) is not { } lost)
+        var (type, by) = context.Operation switch
+        {
+            IInvocationOperation invocation => (invocation.Type, invocation.TargetMethod.Name),
+            IPropertyReferenceOperation property when Read(property) => (
+                property.Type,
+                property.Property.Name
+            ),
+            IArgumentOperation
+            {
+                Parameter: { RefKind: RefKind.Out or RefKind.Ref } parameter
+            } argument => (parameter.Type, Called(argument.Parent)),
+            _ => default,
+        };
+        if (type is null || by is null || Consequence(type) is not { } lost)
             return;
-        if (HandedOn(invocation, new HashSet<ISymbol>(SymbolEqualityComparer.Default)))
+        var followed = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        if (
+            context.Operation is IArgumentOperation output
+                ? Stored(Declared(output.Value), [], output, followed)
+                : HandedOn(context.Operation, [], followed)
+        )
             return;
         context.ReportDiagnostic(
             Diagnostic.Create(
                 Diagnostics.UndisposedScope,
-                invocation.Syntax.GetLocation(),
+                context.Operation.Syntax.GetLocation(),
                 type.Name,
-                invocation.TargetMethod.Name,
+                by,
                 lost
             )
         );
     }
+
+    static bool Read(IPropertyReferenceOperation property) =>
+        property.Parent switch
+        {
+            IAssignmentOperation assignment => assignment.Target != property,
+            INameOfOperation => false,
+            _ => true,
+        };
+
+    static string? Called(IOperation? call) =>
+        call switch
+        {
+            IInvocationOperation invocation => invocation.TargetMethod.Name,
+            IObjectCreationOperation creation => creation.Type?.Name,
+            IPropertyReferenceOperation property => property.Property.Name,
+            _ => null,
+        };
+
+    static IOperation Declared(IOperation target) =>
+        target is IDeclarationExpressionOperation declaration ? declaration.Expression : target;
 
     static string? Consequence(ITypeSymbol type) =>
         Symbols.Attribute(type.OriginalDefinition, Symbols.MustDisposeAttribute) is { } attribute
@@ -50,22 +92,18 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             ? attribute.ConstructorArguments[0].Value as string
             : null;
 
-    static bool HandedOn(IOperation operation, HashSet<ISymbol> followed)
+    static bool HandedOn(
+        IOperation operation,
+        ImmutableArray<ISymbol> path,
+        HashSet<ISymbol> followed
+    )
     {
-        var parent = operation.Parent;
-        while (
-            parent
-                is IConversionOperation
-                    or IConditionalOperation
-                    or ISwitchExpressionArmOperation
-                    or ISwitchExpressionOperation
-        )
+        while (operation.Parent is { } outer && Yields(outer, operation))
+            operation = outer;
+        switch (operation.Parent)
         {
-            operation = parent;
-            parent = parent.Parent;
-        }
-        switch (parent)
-        {
+            case IArgumentOperation { Parameter.RefKind: RefKind.Out }:
+                return false;
             case IUsingOperation or IReturnOperation or IArgumentOperation:
                 return true;
             case IInvocationOperation { TargetMethod.Name: "Dispose" } call:
@@ -80,23 +118,40 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                             Parent: IUsingOperation or IUsingDeclarationOperation
                         }
                     || initializer.Parent is IVariableDeclaratorOperation { Symbol: var local }
-                        && LaterHandedOn(new HeldValue(local, []), initializer, followed);
+                        && LaterHandedOn(new HeldValue(local, path), initializer, followed);
             case ISimpleAssignmentOperation { Target: var target } assignment
                 when assignment.Value == operation:
-                return HeldValue.Of(target) is { Variable: not ILocalSymbol { IsUsing: true } } held
-                        ? LaterHandedOn(held, assignment, followed)
-                    : HeldValue.Creation(target) is { } creation ? HandedOn(creation, followed)
-                    : EffectGraph.Unwrap(target)
-                        is IParameterReferenceOperation
-                            {
-                                Parameter.RefKind: RefKind.Out or RefKind.Ref
-                            }
-                            or IFieldReferenceOperation
-                            or IPropertyReferenceOperation;
+                return Stored(target, path, assignment, followed);
             default:
                 return false;
         }
     }
+
+    static bool Yields(IOperation outer, IOperation inner) =>
+        outer switch
+        {
+            IConversionOperation => true,
+            IConditionalOperation conditional => inner == conditional.WhenTrue
+                || inner == conditional.WhenFalse,
+            ISwitchExpressionArmOperation arm => inner == arm.Value,
+            ISwitchExpressionOperation => inner is ISwitchExpressionArmOperation,
+            _ => false,
+        };
+
+    static bool Stored(
+        IOperation target,
+        ImmutableArray<ISymbol> path,
+        IOperation at,
+        HashSet<ISymbol> followed
+    ) =>
+        HeldValue.Of(target, path) is { Variable: not ILocalSymbol { IsUsing: true } } held
+            ? LaterHandedOn(held, at, followed)
+        : HeldValue.Creation(target, path) is ({ } creation, var inside)
+            ? HandedOn(creation, inside, followed)
+        : HeldValue.Referent(target)
+            is IParameterReferenceOperation { Parameter.RefKind: RefKind.Out or RefKind.Ref }
+                or IFieldReferenceOperation
+                or IPropertyReferenceOperation;
 
     static bool LaterHandedOn(HeldValue held, IOperation from, HashSet<ISymbol> followed)
     {
@@ -109,7 +164,10 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         var elsewhere = false;
         foreach (var operation in root.Descendants())
         {
-            if (held.Is(operation) && HandedOn(held.Reach(operation), followed))
+            if (!held.Is(operation))
+                continue;
+            var (reached, rest) = held.Reach(operation);
+            if (HandedOn(reached, rest, followed))
             {
                 handOns.Add(operation.Syntax);
                 elsewhere |= Function(operation) != Function(from);
@@ -120,7 +178,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         return elsewhere
             || Graph(root) is not { } graph
             || Start(graph, held, from.Syntax.Span) is not { } start
-            || Settled(start.Graph, start.Block, start.Index, held, handOns);
+            || Settled(start.Graph, start.Block, start.Index, start.Spared, held, handOns);
     }
 
     static IOperation? Function(IOperation operation)
@@ -142,7 +200,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             _ => null,
         };
 
-    static (ControlFlowGraph Graph, BasicBlock Block, int Index)? Start(
+    static (ControlFlowGraph Graph, BasicBlock Block, int Index, ControlFlowBranch? Spared)? Start(
         ControlFlowGraph graph,
         HeldValue held,
         TextSpan assigned
@@ -153,10 +211,15 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             for (var i = 0; i < block.Operations.Length; i++)
             {
                 if (Writes(block.Operations[i], held, assigned))
-                    return (graph, block, i + 1);
+                    return (graph, block, i + 1, null);
             }
             if (block.BranchValue is { } value && Writes(value, held, assigned))
-                return (graph, block, block.Operations.Length + 1);
+                return (
+                    graph,
+                    block,
+                    block.Operations.Length + 1,
+                    Refused(block, value, held, assigned)
+                );
         }
         foreach (var function in graph.LocalFunctions)
         {
@@ -195,8 +258,37 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             .Any(inner => Assigns(inner, held) && inner.Syntax.Span.Contains(assigned));
 
     static bool Assigns(IOperation operation, HeldValue held) =>
-        operation is ISimpleAssignmentOperation { Target: var target }
-        && held.OverwrittenBy(target);
+        operation switch
+        {
+            ISimpleAssignmentOperation { Target: var target } => held.OverwrittenBy(target),
+            IArgumentOperation
+            {
+                Parameter.RefKind: RefKind.Out or RefKind.Ref,
+                Value: var value
+            } => held.OverwrittenBy(Declared(value)),
+            _ => false,
+        };
+
+    static ControlFlowBranch? Refused(
+        BasicBlock block,
+        IOperation value,
+        HeldValue held,
+        TextSpan assigned
+    ) =>
+        EffectGraph.Unwrap(value)
+            is IInvocationOperation
+            {
+                TargetMethod.ReturnType.SpecialType: SpecialType.System_Boolean
+            } call
+        && call.Arguments.Any(a =>
+            a.Parameter?.RefKind == RefKind.Out
+            && Assigns(a, held)
+            && a.Syntax.Span.Contains(assigned)
+        )
+            ? block.ConditionKind == ControlFlowConditionKind.WhenFalse
+                ? block.ConditionalSuccessor
+                : block.FallThroughSuccessor
+            : null;
 
     enum Step
     {
@@ -222,6 +314,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         ControlFlowGraph graph,
         BasicBlock start,
         int index,
+        ControlFlowBranch? spared,
         HeldValue held,
         HashSet<SyntaxNode> handOns
     )
@@ -250,13 +343,14 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             {
                 if (
                     branch
-                    is null
-                        or {
-                            Semantics: ControlFlowBranchSemantics.Throw
-                                or ControlFlowBranchSemantics.Rethrow
-                                or ControlFlowBranchSemantics.StructuredExceptionHandling
-                                or ControlFlowBranchSemantics.Error
-                        }
+                        is null
+                            or {
+                                Semantics: ControlFlowBranchSemantics.Throw
+                                    or ControlFlowBranchSemantics.Rethrow
+                                    or ControlFlowBranchSemantics.StructuredExceptionHandling
+                                    or ControlFlowBranchSemantics.Error
+                            }
+                    || branch == spared
                 )
                     continue;
                 var through = Step.None;

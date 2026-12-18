@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -52,7 +54,8 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
                 OperationKind.Invocation,
                 OperationKind.MethodReference,
                 OperationKind.PropertyReference,
-                OperationKind.ObjectCreation
+                OperationKind.ObjectCreation,
+                OperationKind.CollectionExpression
             );
             start.RegisterOperationAction(
                 CheckConstructedThrough,
@@ -126,11 +129,7 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
     static void CheckWriteMark(SymbolAnalysisContext context)
     {
         var symbol = context.Symbol;
-        if (
-            context.IsGeneratedCode
-            || symbol is IMethodSymbol { AssociatedSymbol: not null }
-            || Symbols.Attribute(symbol, Symbols.Writes) is not { } mark
-        )
+        if (context.IsGeneratedCode || Symbols.Attribute(symbol, Symbols.Writes) is not { } mark)
             return;
         if (UncheckedBecause(symbol) is not { } reason)
             return;
@@ -197,7 +196,10 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
             }
         )
             return "an operator, conversion or finalizer runs where no call is checked";
-        if (CalledImplicitly.Contains(symbol.Name))
+        if (
+            CalledImplicitly.Contains(symbol.Name)
+            || symbol is IMethodSymbol { AssociatedSymbol: not null }
+        )
             return "the language can call it implicitly, where no check runs";
         if (symbol is IMethodSymbol method && RunByGeneratedCode(method))
             return "generated code runs it, where no check runs";
@@ -275,25 +277,111 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
 
     static void CheckCall(OperationAnalysisContext context, Ownership ownership)
     {
-        var (member, method) = context.Operation switch
+        if (context.Operation is ICollectionExpressionOperation collection)
         {
-            IInvocationOperation invocation => (
-                (ISymbol)invocation.TargetMethod,
-                invocation.TargetMethod
-            ),
-            IMethodReferenceOperation reference => (reference.Method, reference.Method),
-            IPropertyReferenceOperation property => ((ISymbol)property.Property, null),
-            IObjectCreationOperation { Type: INamedTypeSymbol created } => (created, null),
-            _ => default,
-        };
-        if (member is null)
+            foreach (var (implied, at) in Implied(collection))
+                CheckCall(context, ownership, implied, at);
             return;
-        var definition = member is IMethodSymbol m
-            ? (m.ReducedFrom ?? m).OriginalDefinition
+        }
+        ISymbol? member = context.Operation switch
+        {
+            IInvocationOperation invocation => invocation.TargetMethod,
+            IMethodReferenceOperation reference => reference.Method,
+            IPropertyReferenceOperation property => property.Property,
+            IObjectCreationOperation { Type: INamedTypeSymbol created } => created,
+            _ => null,
+        };
+        if (member is not null)
+            CheckCall(context, ownership, member, context.Operation.Syntax);
+    }
+
+    static IEnumerable<(ISymbol Member, SyntaxNode At)> Implied(
+        ICollectionExpressionOperation collection
+    )
+    {
+        if (collection.ConstructMethod is not { } construct)
+            yield break;
+        if (construct.MethodKind != MethodKind.Constructor)
+        {
+            yield return (construct, collection.Syntax);
+            yield break;
+        }
+        yield return (construct.ContainingType, collection.Syntax);
+        if (
+            collection.Type is not { } type
+            || collection.SemanticModel is not { } model
+            || !model
+                .LookupSymbols(
+                    collection.Syntax.SpanStart,
+                    type,
+                    "Add",
+                    includeReducedExtensionMethods: true
+                )
+                .Any(add =>
+                    add is IMethodSymbol method
+                    && Symbols.Attribute(
+                        (method.ReducedFrom ?? method).OriginalDefinition,
+                        Symbols.Writes
+                    )
+                        is not null
+                )
+        )
+            yield break;
+        foreach (var element in collection.Elements)
+        {
+            if (Added(model, type, collection.Syntax.SpanStart, element) is { } add)
+                yield return (add, element.Syntax);
+        }
+    }
+
+    static IMethodSymbol? Added(
+        SemanticModel model,
+        ITypeSymbol collection,
+        int position,
+        IOperation element
+    )
+    {
+        var item = element is ISpreadOperation spread
+            ? spread.ElementType is { } type
+                ? SyntaxFactory.DefaultExpression(Name(type))
+                : null
+            : EffectGraph.Unwrap(element).Syntax as ExpressionSyntax;
+        if (item is null)
+            return null;
+        var call = SyntaxFactory.InvocationExpression(
+            SyntaxFactory.MemberAccessExpression(
+                SyntaxKind.SimpleMemberAccessExpression,
+                SyntaxFactory.ParenthesizedExpression(
+                    SyntaxFactory.DefaultExpression(Name(collection))
+                ),
+                SyntaxFactory.IdentifierName("Add")
+            ),
+            SyntaxFactory.ArgumentList(
+                SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(item))
+            )
+        );
+        return model
+                .GetSpeculativeSymbolInfo(position, call, SpeculativeBindingOption.BindAsExpression)
+                .Symbol as IMethodSymbol;
+    }
+
+    static TypeSyntax Name(ITypeSymbol type) =>
+        SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+
+    static void CheckCall(
+        OperationAnalysisContext context,
+        Ownership ownership,
+        ISymbol member,
+        SyntaxNode at
+    )
+    {
+        var method = member as IMethodSymbol;
+        var definition = method is not null
+            ? (method.ReducedFrom ?? method).OriginalDefinition
             : member.OriginalDefinition;
         if (Symbols.Attribute(definition, Symbols.Writes) is not { } writes)
             return;
-        if (FromEcsGenerator(context.Operation.Syntax.SyntaxTree))
+        if (FromEcsGenerator(at.SyntaxTree))
             return;
         var delegated = Delegated(
             Enclosing(context.Operation) ?? context.ContainingSymbol,
@@ -312,7 +400,7 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
                 continue;
             Check(
                 context.ReportDiagnostic,
-                context.Operation.Syntax.GetLocation(),
+                at.GetLocation(),
                 Writer(context.ContainingSymbol),
                 written,
                 ownership
@@ -495,7 +583,10 @@ public sealed class ComponentOwnershipAnalyzer : DiagnosticAnalyzer
             case IMethodSymbol method:
                 CheckParameters(context.ReportDiagnostic, method, ownership);
                 break;
-            case IFieldSymbol field when Handle(field.Type) is { } held:
+            case IFieldSymbol field
+                when Handle(field.Type) is { } held
+                    && !Delegated(field, ownership)
+                        .Any(d => SymbolEqualityComparer.Default.Equals(d.Type, held)):
                 Check(
                     context.ReportDiagnostic,
                     field.Locations.FirstOrDefault() ?? Location.None,

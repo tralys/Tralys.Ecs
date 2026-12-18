@@ -47,6 +47,92 @@ public sealed class ScopedHandleAnalyzerTests
     }
 
     [Test]
+    public async Task An_edit_read_through_a_property_and_never_disposed_is_an_error()
+    {
+        var diagnostics = await Analyze(
+            new UndisposedScopeAnalyzer(),
+            """
+                public readonly ref struct Wrap(World world, Entity entity)
+                {
+                    public ComponentEdit<Vitals> Edit => world.Edit<Vitals>(entity);
+                }
+
+                static void Lost(World world, Entity e) => new Wrap(world, e).Edit.Value.Hp = 5;
+
+                static void Kept(World world, Entity e)
+                {
+                    using var edit = new Wrap(world, e).Edit;
+                    edit.Value.Hp = 5;
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => (d.Id, Line(d).Contains("Lost("))))
+            .IsEquivalentTo([("TECS0032", true)]);
+    }
+
+    [Test]
+    public async Task An_edit_handed_out_through_an_out_parameter_must_be_disposed_by_the_caller()
+    {
+        var diagnostics = await Analyze(
+            new UndisposedScopeAnalyzer(),
+            """
+                static bool TryEdit(World world, Entity e, out ComponentEdit<Vitals> edit)
+                {
+                    edit = world.Edit<Vitals>(e);
+                    return true;
+                }
+
+                static void Lost(World world, Entity e)
+                {
+                    if (TryEdit(world, e, out var lost))
+                        lost.Value.Hp = 1;
+                }
+
+                static void Kept(World world, Entity e)
+                {
+                    if (TryEdit(world, e, out var kept))
+                        using (kept)
+                            kept.Value.Hp = 1;
+                }
+
+                static void Disposed(World world, Entity e)
+                {
+                    if (!TryEdit(world, e, out var disposed))
+                        return;
+                    disposed.Value.Hp = 1;
+                    disposed.Dispose();
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => Line(d).Trim()))
+            .IsEquivalentTo(["if (TryEdit(world, e, out var lost))"]);
+    }
+
+    [Test]
+    public async Task A_scope_a_switch_only_tests_is_never_disposed()
+    {
+        var diagnostics = await Analyze(
+            new UndisposedScopeAnalyzer(),
+            """
+                static int Tested(World world)
+                {
+                    var tested = world.Untracked() switch { _ => 1 };
+                    return tested;
+                }
+            }
+            """
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).IsEquivalentTo(["TECS0032"]);
+    }
+
+    [Test]
     public async Task An_optional_read_used_after_a_structural_change_warns()
     {
         var diagnostics = await Analyze(
@@ -114,6 +200,35 @@ public sealed class ScopedHandleAnalyzerTests
         await Assert
             .That(diagnostics.Select(d => Line(d).Trim()))
             .IsEquivalentTo(["sum += vitals.Hp;", "return vitals.Hp;", "return vitals.Hp + 1;"]);
+    }
+
+    [Test]
+    public async Task A_ref_taken_again_inside_a_try_is_stale_in_its_handler_when_the_retake_throws()
+    {
+        var diagnostics = await Analyze(
+            new RefAcrossStructuralCallAnalyzer(),
+            """
+                static int Retaken(World world, Entity e, Entity other)
+                {
+                    ref readonly var vitals = ref world.Get<Vitals>(e);
+                    try
+                    {
+                        world.Remove<Vitals>(other);
+                        vitals = ref world.Get<Vitals>(e);
+                        return vitals.Hp + 1;
+                    }
+                    catch
+                    {
+                        return vitals.Hp;
+                    }
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => Line(d).Trim()))
+            .IsEquivalentTo(["return vitals.Hp;"]);
     }
 
     static string Line(Diagnostic diagnostic) =>

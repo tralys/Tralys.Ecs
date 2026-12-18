@@ -17,14 +17,14 @@ public sealed class SparseEditTests
     static (bool Write, bool Dispose) WriteThroughRemovedEdit(World world, Entity entity)
     {
         var edit = world.Edit<Dialog>(entity);
-        return WriteAfterRemoval(world, entity, ref edit);
+        return WriteAfterRemoval(world, entity, edit);
     }
 
 #pragma warning disable TECS0019
     static (bool Write, bool Dispose) WriteAfterRemoval(
         World world,
         Entity entity,
-        ref ComponentEdit<Dialog> edit
+        ComponentEdit<Dialog> edit
     )
     {
         world.Remove<Dialog>(entity);

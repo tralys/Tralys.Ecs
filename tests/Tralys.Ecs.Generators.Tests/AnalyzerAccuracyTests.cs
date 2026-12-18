@@ -832,6 +832,116 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task A_borrow_held_by_a_ref_struct_of_the_program_or_returned_by_a_ref_helper_is_flagged_after_a_move()
+    {
+        var stale = await Stale(
+            """
+            public ref struct Pair { public Optional<Score> A; }
+            public ref struct RefPair
+            {
+                public ref readonly Score A;
+                public RefPair(in Score a) => A = ref a;
+            }
+            public ref struct Walked { public OptionalRef<Score> Ref; }
+
+            public static class Uses
+            {
+                static int counter;
+
+                static ref readonly int ValueOf(World world, Entity entity) => ref world.Get<Score>(entity).Value;
+
+                static ref int Counter() => ref counter;
+
+                public static int Paired(World world, Entity entity, Entity other)
+                {
+                    var paired = new Pair { A = world.Find<Score>(entity) };
+                    world.Remove<Score>(other);
+                    return paired.A.Value.Value;
+                }
+
+                public static int Referenced(World world, Entity entity, Entity other)
+                {
+                    var referenced = new RefPair(in world.Get<Score>(entity));
+                    world.Remove<Score>(other);
+                    return referenced.A.Value;
+                }
+
+                public static int Helped(World world, Entity entity, Entity other)
+                {
+                    ref readonly var helped = ref ValueOf(world, entity);
+                    world.Remove<Score>(other);
+                    return helped;
+                }
+
+                public static int Read(World world, Entity entity, Entity other)
+                {
+                    ref readonly var value = ref ValueOf(world, entity);
+                    var pair = new Pair { A = world.Find<Score>(entity) };
+                    var refPair = new RefPair(in world.Get<Score>(entity));
+                    var has = world.Has<Score>(other);
+                    return pair.A.Value.Value + refPair.A.Value + value + (has ? 1 : 0);
+                }
+
+                public static int Walking(World world, Entity entity, OptionalRef<Score> stored)
+                {
+                    var walking = new Walked { Ref = stored };
+                    world.Remove<Score>(entity);
+                    return walking.Ref.Value.Value;
+                }
+
+                public static int Copied(World world, Entity entity, RefPair copied)
+                {
+                    world.Remove<Score>(entity);
+                    return copied.A.Value;
+                }
+
+                public static int Counted(World world, Entity entity)
+                {
+                    ref var counted = ref Counter();
+                    world.Remove<Score>(entity);
+                    return counted;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["paired", "referenced", "helped"]);
+    }
+
+    [Test]
+    public async Task A_part_of_a_ref_struct_taken_again_after_a_move_is_fresh_and_its_other_parts_stay_stale()
+    {
+        var stale = await Stale(
+            """
+            public ref struct Both { public Optional<Score> A; public Optional<Score> B; }
+
+            public static class Uses
+            {
+                public static int Retaken(World world, Entity entity, Entity other)
+                {
+                    var retaken = new Both { A = world.Find<Score>(entity), B = world.Find<Score>(entity) };
+                    var copy = retaken;
+                    world.Remove<Score>(other);
+                    retaken.A = world.Find<Score>(entity);
+                    copy.A = world.Find<Score>(entity);
+                    return retaken.A.Value.Value + copy.A.Value.Value;
+                }
+
+                public static int Mixed(World world, Entity entity, Entity other)
+                {
+                    var mixed = new Both { A = world.Find<Score>(entity), B = world.Find<Score>(entity) };
+                    world.Remove<Score>(other);
+                    mixed.A = world.Find<Score>(entity);
+                    return mixed.B.Value.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["mixed"]);
+    }
+
+    [Test]
     public async Task A_borrow_written_after_its_own_right_hand_side_moves_storage_is_flagged_at_the_write()
     {
         var lines = await Lines(
@@ -882,6 +992,13 @@ public sealed class AnalyzerAccuracyTests
                 {
                     using var used = new Guard { Scope = world.Untracked() };
                 }
+
+                public static void Copied(World world)
+                {
+                    var original = new Guard { Scope = world.Untracked() };
+                    var copy = original;
+                    copy.Scope.Dispose();
+                }
             }
             """
         );
@@ -923,6 +1040,191 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task A_placeholder_kept_in_a_buffer_the_method_made_stays_in_the_method()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity[] Shared = new Entity[1];
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    var commands = chunk.Commands;
+                    System.Span<Entity> made = stackalloc Entity[2];
+                    made[0] = commands.Create();
+                    made[1] = commands.Create();
+                    commands.Set(made[0], new Holder { Child = made[1] });
+                    var group = new Entity[1];
+                    group[0] = commands.Create();
+                    commands.Set(group[0], new Score());
+                    var alias = Shared;
+                    alias[0] = commands.Create();
+                    Shared[0] = commands.Create();
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo(["alias[0] = commands.Create();", "Shared[0] = commands.Create();"]);
+    }
+
+    [Test]
+    public async Task A_placeholder_written_or_read_through_a_ref_local_goes_where_the_ref_points()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity[] Shared = new Entity[1];
+                public static Entity Last;
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    var commands = chunk.Commands;
+                    ref var slot = ref Shared[0];
+                    slot = commands.Create();
+                    System.Span<Entity> made = stackalloc Entity[1];
+                    ref var kept = ref made[0];
+                    kept = commands.Create();
+                    commands.Set(made[0], new Score());
+                    ref var read = ref made[0];
+                    Last = read;
+                }
+            }
+            """
+        );
+
+        await Assert.That(lines).IsEquivalentTo(["slot = commands.Create();", "Last = read;"]);
+    }
+
+    [Test]
+    public async Task A_placeholder_inside_a_larger_value_escapes_where_that_value_goes()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Pair { public Entity A; public Pair(Entity a) { A = a; } }
+            public sealed class Box { public Entity A; }
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity Last;
+                public static (Entity, int) Tup;
+                public static Pair P;
+                public static Box B;
+                public static Entity[] Many;
+                public static bool Flag;
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    var commands = chunk.Commands;
+                    Entity? none = null;
+                    Last = Flag ? commands.Create() : default;
+                    Last = Flag switch { true => commands.Create(), _ => default };
+                    Last = none ?? commands.Create();
+                    Tup = (commands.Create(), 1);
+                    P = new Pair(commands.Create());
+                    B = new Box { A = commands.Create() };
+                    Many = new[] { commands.Create() };
+                    Many = [commands.Create()];
+                    var group = new Entity[1];
+                    group[0] = commands.Create();
+                    Many = [.. group];
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo([
+                "Last = Flag ? commands.Create() : default;",
+                "Last = Flag switch { true => commands.Create(), _ => default };",
+                "Last = none ?? commands.Create();",
+                "Tup = (commands.Create(), 1);",
+                "P = new Pair(commands.Create());",
+                "B = new Box { A = commands.Create() };",
+                "Many = new[] { commands.Create() };",
+                "Many = [commands.Create()];",
+                "Many = [.. group];",
+            ]);
+    }
+
+    [Test]
+    public async Task A_placeholder_escaping_through_any_assignment_a_later_member_read_or_an_external_callee_is_flagged()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Pair { public Entity A; public int N; public Pair(Entity a) { A = a; N = 0; } }
+            public struct Named { public Entity Child { get; set; } public int Count { get; set; } }
+            public sealed class Box { public Entity A { get; set; } }
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity Last;
+                public static Entity? Maybe;
+                public static int Count;
+                public static Box B;
+                public static System.Collections.Generic.Dictionary<Entity, int> Seen;
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    var commands = chunk.Commands;
+                    Maybe ??= commands.Create();
+                    Entity chained;
+                    Last = chained = commands.Create();
+                    (Last, _) = (commands.Create(), 1);
+                    (_, Count) = (commands.Create(), 1);
+                    var (made, _) = (commands.Create(), 1);
+                    Last = made;
+                    var tuple = (commands.Create(), 1);
+                    Count = tuple.Item2;
+                    Last = tuple.Item1;
+                    var pair = new Pair(commands.Create());
+                    Count = pair.N;
+                    Last = pair.A;
+                    var named = new Named { Child = commands.Create(), Count = 1 };
+                    var copy = named;
+                    Count = copy.Count;
+                    Last = copy.Child;
+                    var anonymous = new { A = commands.Create(), N = 1 };
+                    Count = anonymous.N;
+                    Last = anonymous.A;
+                    var group = new Entity[1];
+                    group[0] = commands.Create();
+                    foreach (var each in group)
+                        Last = each;
+                    B = new Box { A = commands.Create() };
+                    var kept = new System.Collections.Generic.KeyValuePair<Entity, int>(commands.Create(), 1);
+                    Seen[commands.Create()] = 1;
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo([
+                "Maybe ??= commands.Create();",
+                "Last = chained = commands.Create();",
+                "(Last, _) = (commands.Create(), 1);",
+                "Last = made;",
+                "Last = tuple.Item1;",
+                "Last = pair.A;",
+                "Last = copy.Child;",
+                "Last = anonymous.A;",
+                "Last = each;",
+                "B = new Box { A = commands.Create() };",
+                "var kept = new System.Collections.Generic.KeyValuePair<Entity, int>(commands.Create(), 1);",
+                "Seen[commands.Create()] = 1;",
+            ]);
+    }
+
+    [Test]
     public async Task An_edit_assigned_in_a_condition_and_disposed_on_one_branch_only_is_an_error()
     {
         var lines = await Lines(
@@ -952,6 +1254,77 @@ public sealed class AnalyzerAccuracyTests
         await Assert
             .That(lines)
             .IsEquivalentTo(["if ((edit = world.Edit<Mana>(entity)).Value.Value > 0)"]);
+    }
+
+    [Test]
+    public async Task A_scope_written_through_a_ref_local_is_owed_by_what_the_ref_points_at()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            public ref struct Guard { public UntrackedScope Scope; }
+            public static class Uses
+            {
+                public static void Aliased(World world)
+                {
+                    var guard = default(Guard);
+                    ref var kept = ref guard.Scope;
+                    kept = world.Untracked();
+                    guard.Scope.Dispose();
+                }
+
+                public static void Lost(World world)
+                {
+                    var lost = default(Guard);
+                    ref var dropped = ref lost.Scope;
+                    dropped = world.Untracked();
+                    _ = lost;
+                }
+            }
+            """
+        );
+
+        await Assert.That(lines).IsEquivalentTo(["dropped = world.Untracked();"]);
+    }
+
+    [Test]
+    public async Task An_edit_passed_by_ref_stays_the_callers_to_dispose_whatever_the_callee_leaves_in_it()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            public static class Uses
+            {
+                static void Swap(World world, Entity entity, ref ComponentEdit<Score> edit) =>
+                    edit = world.Edit<Score>(entity);
+
+                static void Touch(ref ComponentEdit<Score> edit) => edit.Value.Value++;
+
+                public static void Swapped(World world, Entity entity)
+                {
+                    ComponentEdit<Score> swapped = default;
+                    Swap(world, entity, ref swapped);
+                }
+
+                public static void Touched(World world, Entity entity)
+                {
+                    var touched = world.Edit<Score>(entity);
+                    Touch(ref touched);
+                }
+
+                public static void Kept(World world, Entity entity)
+                {
+                    var kept = world.Edit<Score>(entity);
+                    Touch(ref kept);
+                    kept.Dispose();
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo(["Swap(world, entity, ref swapped);", "Touch(ref touched);"]);
     }
 
     [Test]
@@ -1079,6 +1452,77 @@ public sealed class AnalyzerAccuracyTests
                 ("TECS0047", "World.ThroughPartial()"),
                 ("TECS0047", "World.ThroughImplicitConstructor()"),
             ]);
+    }
+
+    [Test]
+    public async Task On_the_runtime_a_delegate_parameter_invoked_conditionally_and_a_foreach_over_an_array_reach_no_other_code()
+    {
+        var flagged = await RuntimeClosure(
+            """
+            internal sealed class Steps : System.Collections.Generic.IEnumerable<int>, System.Collections.Generic.IEnumerator<int>
+            {
+                internal static World Shared;
+
+                public System.Collections.Generic.IEnumerator<int> GetEnumerator()
+                {
+                    Shared.moves++;
+                    return this;
+                }
+
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+                public bool MoveNext() => Shared.moves++ < 0;
+
+                public int Current => 0;
+
+                object System.Collections.IEnumerator.Current => 0;
+
+                public void Reset() { }
+
+                public void Dispose() { }
+            }
+
+            public sealed class World
+            {
+                [Effect(Effects.MovesEntities)]
+                internal int moves;
+
+                System.Action hook;
+
+                [Effect(Effects.MovesEntities)]
+                public void Hook() => hook = () => moves++;
+
+                [Effect(Effects.MovesEntities)]
+                public void Fire() => hook?.Invoke();
+
+                [Effect(Effects.None)]
+                public static void Call(System.Action action) => action();
+
+                [Effect(Effects.None)]
+                public static void Maybe(System.Action action) => action?.Invoke();
+
+                [Effect(Effects.None)]
+                public static int Sum(int[] values)
+                {
+                    var sum = 0;
+                    foreach (var value in values)
+                        sum += value;
+                    return sum;
+                }
+
+                [Effect(Effects.MovesEntities)]
+                public static int Walk(System.Collections.Generic.IEnumerable<int> values)
+                {
+                    var sum = 0;
+                    foreach (var value in values)
+                        sum += value;
+                    return sum;
+                }
+            }
+            """
+        );
+
+        await Assert.That(flagged).IsEmpty();
     }
 
     [Test]

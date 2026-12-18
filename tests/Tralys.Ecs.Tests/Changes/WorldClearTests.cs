@@ -15,11 +15,11 @@ public sealed class WorldClearTests
     static bool DisposeAfterClear(World world, Entity entity)
     {
         var edit = world.Edit<Position>(entity);
-        return DisposeAfterClear(world, ref edit);
+        return DisposeAfterClear(world, edit);
     }
 
 #pragma warning disable TECS0019
-    static bool DisposeAfterClear(World world, ref ComponentEdit<Position> edit)
+    static bool DisposeAfterClear(World world, ComponentEdit<Position> edit)
     {
         world.Clear();
         try

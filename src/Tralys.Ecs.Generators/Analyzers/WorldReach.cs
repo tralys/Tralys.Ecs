@@ -60,7 +60,7 @@ sealed class WorldReach(Compilation compilation)
                 ? default
                 : Call(known.Method, known.Receiver, arguments, captures);
         var label = EffectGraph.Name(method);
-        arguments = [.. arguments.Where(a => !Empty(a))];
+        arguments = [.. arguments.Where(a => !Empty(a)).Select(Unconverted)];
         if (arguments.Any(a => a.Type is { TypeKind: TypeKind.Delegate }))
             return new Move(
                 Effects.Moves,
@@ -69,17 +69,18 @@ sealed class WorldReach(Compilation compilation)
             );
         if (Effects.Declared(method) is { } declared)
             return new Move(declared & Effects.Moves, label);
+        var receiver = instance is null ? null : Unconverted(instance);
         var why = Symbols.InRuntime(method)
             ? method.MethodKind is MethodKind.Ordinary or MethodKind.Constructor
-            && (Foreign(instance?.Type) || arguments.Any(a => Foreign(a.Type)))
-                ? Reaches(method, instance, arguments)
+            && (Foreign(receiver?.Type) || arguments.Any(a => Foreign(a.Type)))
+                ? Reaches(method, receiver, arguments)
                 : null
             : Trivial(method, arguments)
                 ? null
                 : Dispatched(method, instance)
                     ?? (
                         Sees(method.ContainingAssembly)
-                            ? Reaches(method, instance, arguments)
+                            ? Reaches(method, receiver, arguments)
                             : null
                     );
         return why is null ? default : new Move(Effects.Moves, label, why);
@@ -135,6 +136,13 @@ sealed class WorldReach(Compilation compilation)
         while (argument is IConversionOperation conversion)
             argument = conversion.Operand;
         return argument is ILiteralOperation or IDefaultValueOperation;
+    }
+
+    static IOperation Unconverted(IOperation operation)
+    {
+        while (operation is IConversionOperation { OperatorMethod: null } conversion)
+            operation = conversion.Operand;
+        return operation;
     }
 
     string? Dispatched(IMethodSymbol method, IOperation? instance)
@@ -268,31 +276,56 @@ sealed class WorldReach(Compilation compilation)
             )
         );
 
-    string? Captures(IMethodSymbol local) =>
-        captures.GetOrAdd(
-            local,
-            l =>
-                (
-                    from reference in l.DeclaringSyntaxReferences
-                    let syntax = reference.GetSyntax() as LocalFunctionStatementSyntax
-                    where syntax is not null
-                    let flow = compilation
-                        .GetSemanticModel(syntax.SyntaxTree)
-                        .AnalyzeDataFlow(syntax)
-                    where flow is { Succeeded: true }
-                    from captured in flow.CapturedInside
-                    let route = Route(
-                        captured switch
+    string? Captures(IMethodSymbol local) => captures.GetOrAdd(local, Closure);
+
+    string? Closure(IMethodSymbol local)
+    {
+        var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default) { local };
+        var pending = new Queue<(IMethodSymbol Function, string Via)>([(local, "")]);
+        while (pending.Count > 0)
+        {
+            var (function, via) = pending.Dequeue();
+            foreach (var reference in function.DeclaringSyntaxReferences)
+            {
+                if (reference.GetSyntax() is not LocalFunctionStatementSyntax syntax)
+                    continue;
+                var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+                if (model.AnalyzeDataFlow(syntax) is { Succeeded: true } flow)
+                {
+                    foreach (var captured in flow.CapturedInside)
+                    {
+                        if (
+                            Route(
+                                captured switch
+                                {
+                                    ILocalSymbol variable => variable.Type,
+                                    IParameterSymbol parameter => parameter.Type,
+                                    _ => null,
+                                }
+                            ) is
+                            { } route
+                        )
+                            return via + captured.Name + " → " + route;
+                    }
+                }
+                foreach (var operation in model.GetOperation(syntax)?.Descendants() ?? [])
+                {
+                    if (
+                        operation switch
                         {
-                            ILocalSymbol variable => variable.Type,
-                            IParameterSymbol parameter => parameter.Type,
+                            IInvocationOperation invocation => invocation.TargetMethod,
+                            IMethodReferenceOperation named => named.Method,
                             _ => null,
                         }
+                            is { MethodKind: MethodKind.LocalFunction } next
+                        && seen.Add(next.OriginalDefinition)
                     )
-                    where route is not null
-                    select captured.Name + " → " + route
-                ).FirstOrDefault()
-        );
+                        pending.Enqueue((next.OriginalDefinition, via + next.Name + " → "));
+                }
+            }
+        }
+        return null;
+    }
 
     /// <summary>How a value of <paramref name="type"/> may reach a world, as a chain of the members it is held through; null when it
     /// cannot.</summary>
@@ -393,6 +426,11 @@ sealed class WorldReach(Compilation compilation)
                             or IEventSymbol
                         )
                     || closed.Contains(member.OriginalDefinition)
+                    || current.IsRecord
+                        && (
+                            member.IsImplicitlyDeclared
+                            || Symbols.Has(member, Symbols.CompilerGenerated)
+                        )
                 )
                     continue;
                 if (member.IsSealed)

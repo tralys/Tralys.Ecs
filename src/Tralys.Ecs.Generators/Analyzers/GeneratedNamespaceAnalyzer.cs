@@ -45,7 +45,10 @@ public sealed class GeneratedNamespaceAnalyzer : DiagnosticAnalyzer
     static void Analyze(SyntaxNodeAnalysisContext context, Names names)
     {
         var name = (SimpleNameSyntax)context.Node;
-        if (!names.MayName(name, context.SemanticModel, context.CancellationToken))
+        if (
+            name.IsPartOfStructuredTrivia()
+            || !names.MayName(name, context.SemanticModel, context.CancellationToken)
+        )
             return;
         if (name.IsVar || name.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null)
             return;

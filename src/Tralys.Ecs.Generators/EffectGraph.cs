@@ -293,7 +293,7 @@ sealed class EffectGraph
                 {
                     if (
                         invocation.Instance is not { } instance
-                        || Unwrap(instance) is not IParameterReferenceOperation
+                        || Unwrap(Accessed(instance)) is not IParameterReferenceOperation
                     )
                         foreach (var created in Created(target.ContainingType))
                             yield return created;
@@ -331,7 +331,8 @@ sealed class EffectGraph
                     );
                 break;
             case IForEachLoopOperation { Syntax: CommonForEachStatementSyntax syntax } loop
-                when loop.SemanticModel is { } model:
+                when loop.SemanticModel is { } model
+                    && Unwrap(loop.Collection).Type is not IArrayTypeSymbol:
                 var info = model.GetForEachStatementInfo(syntax);
                 if (info.GetEnumeratorMethod is { } start)
                     yield return Call(start, true, Unwrap(loop.Collection).Type);
@@ -511,6 +512,18 @@ sealed class EffectGraph
         while (operation is IConversionOperation conversion)
             operation = conversion.Operand;
         return operation;
+    }
+
+    static IOperation Accessed(IOperation instance)
+    {
+        if (instance is not IConditionalAccessInstanceOperation)
+            return instance;
+        for (var inner = instance; inner.Parent is { } outer; inner = outer)
+        {
+            if (outer is IConditionalAccessOperation access && access.WhenNotNull == inner)
+                return access.Operation;
+        }
+        return instance;
     }
 
     // A delegate made at the call is charged where it is made, and a parameter where its caller makes it.

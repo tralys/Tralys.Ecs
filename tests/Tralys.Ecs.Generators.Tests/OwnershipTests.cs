@@ -214,6 +214,11 @@ public sealed class OwnershipTests
 
                 public sealed class Pattern { [Writes(typeof(Health))] public void Deconstruct(out int a) => a = 0; }
 
+                public sealed class Meter(WorldEntity e)
+                {
+                    public int Level { get => 0; [Writes(typeof(Health))] set => e.Set(new Health { Value = value }); }
+                }
+
                 [Owns<Health>] public static class Healer;
                 """,
             []
@@ -231,6 +236,7 @@ public sealed class OwnershipTests
                 "TECS0056 Lambdas.Make",
                 "TECS0056 Op.op_Addition",
                 "TECS0056 Pattern.Deconstruct",
+                "TECS0056 Meter.Level",
             ]);
         await Assert.That(flagged).Contains("TECS0051 Constructed.Bypass");
         await Assert.That(flagged).DoesNotContain("TECS0051 Constructed.Hurt");
@@ -378,6 +384,107 @@ public sealed class OwnershipTests
                 "TECS0051 Outsider.Local",
                 "TECS0051 Outsider.Hold",
             ]);
+    }
+
+    [Test]
+    public async Task A_collection_expression_is_checked_as_the_construction_Add_and_builder_calls_it_makes()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + """
+                [Owns<Health>]
+                public static class Healer
+                {
+                    public static Batch Fill(WorldEntity a) => [a];
+                    public static Marked Mark() => [1];
+                    public static Built Build(WorldEntity a) => [a];
+                }
+
+                public sealed class Batch : System.Collections.Generic.IEnumerable<object>
+                {
+                    readonly System.Collections.Generic.List<object> entities = [];
+                    [Writes(typeof(Health))] public void Add(WorldEntity e) { e.Set(new Health()); entities.Add(e); }
+                    public void Add(int count) { }
+                    public System.Collections.Generic.IEnumerator<object> GetEnumerator() => entities.GetEnumerator();
+                    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+                }
+
+                [Writes(typeof(Health))]
+                public sealed class Marked : System.Collections.Generic.IEnumerable<int>
+                {
+                    public void Add(int count) { }
+                    public System.Collections.Generic.IEnumerator<int> GetEnumerator() => new System.Collections.Generic.List<int>().GetEnumerator();
+                    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+                }
+
+                [System.Runtime.CompilerServices.CollectionBuilder(typeof(Built), "Create")]
+                public sealed class Built : System.Collections.Generic.IEnumerable<WorldEntity>
+                {
+                    [Writes(typeof(Health))]
+                    public static Built Create(System.ReadOnlySpan<WorldEntity> items)
+                    {
+                        foreach (var e in items)
+                            e.Set(new Health());
+                        return new Built();
+                    }
+
+                    public System.Collections.Generic.IEnumerator<WorldEntity> GetEnumerator() => new System.Collections.Generic.List<WorldEntity>().GetEnumerator();
+                    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+                }
+
+                public static class Outsider
+                {
+                    public static Batch Fill(WorldEntity a) => [a, .. new[] { a }];
+                    public static Batch Count() => [1];
+                    public static Batch Initialize(WorldEntity a) => new() { a };
+                    public static Marked Mark() => [1];
+                    public static Built Build(WorldEntity a) => [a];
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0051 Outsider.Fill",
+                "TECS0051 Outsider.Fill",
+                "TECS0051 Outsider.Initialize",
+                "TECS0051 Outsider.Mark",
+                "TECS0051 Outsider.Build",
+            ]);
+    }
+
+    [Test]
+    public async Task A_Writes_class_holds_a_lookup_only_of_what_its_mark_names()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + """
+                [Owns<Health>] public static class Healer;
+                [Owns<Gold>] public static class Banker;
+
+                [Writes(typeof(Health))]
+                public sealed class HealthWriter(World w)
+                {
+                    readonly RefLookup<Health> lookup = new(w);
+                    RefLookup<Gold> gold;
+                    public void Bump(Entity e) => lookup.Replace(e, new Health());
+                }
+
+                [Writes]
+                public sealed class Writer<T>(World w) where T : struct, IComponent
+                {
+                    readonly RefLookup<T> lookup = new(w);
+                    public void Put(Entity e, in T value) => lookup.Replace(e, value);
+                }
+                """,
+            []
+        );
+
+        await Assert.That(flagged).IsEquivalentTo(["TECS0051 HealthWriter.gold"]);
     }
 
     [Test]

@@ -22,11 +22,11 @@ public sealed partial class RowEditTests
     static bool WriteAcrossPlayback(World world, Entity owner)
     {
         var edit = world.TallyRows(owner).Edit(0);
-        return WriteAfterPlayback(world, ref edit);
+        return WriteAfterPlayback(world, edit);
     }
 
 #pragma warning disable TECS0019
-    static bool WriteAfterPlayback(World world, ref RowEdit<int, Tally> edit)
+    static bool WriteAfterPlayback(World world, RowEdit<int, Tally> edit)
     {
         world.Playback();
         try
@@ -92,11 +92,11 @@ public sealed partial class RowEditTests
     static bool WriteAcrossReset(World world, Entity entity, WorldSnapshot baseline)
     {
         var edit = world.EffectRows(entity).Edit(2);
-        return WriteAfterReset(world, baseline, ref edit);
+        return WriteAfterReset(world, baseline, edit);
     }
 
 #pragma warning disable TECS0019
-    static bool WriteAfterReset(World world, WorldSnapshot baseline, ref RowEdit<int, Effect> edit)
+    static bool WriteAfterReset(World world, WorldSnapshot baseline, RowEdit<int, Effect> edit)
     {
         world.Reset(baseline);
         try
@@ -122,11 +122,11 @@ public sealed partial class RowEditTests
     static bool RemoveFirstWhileEditingSecond(World world, Entity entity)
     {
         var edit = world.EffectRows(entity).EditOrAdd(2, out _);
-        return RemoveFirstWhileEditing(world, entity, ref edit);
+        return RemoveFirstWhileEditing(world, entity, edit);
     }
 
 #pragma warning disable TECS0019
-    static bool RemoveFirstWhileEditing(World world, Entity entity, ref RowEdit<int, Effect> edit)
+    static bool RemoveFirstWhileEditing(World world, Entity entity, RowEdit<int, Effect> edit)
     {
         try
         {

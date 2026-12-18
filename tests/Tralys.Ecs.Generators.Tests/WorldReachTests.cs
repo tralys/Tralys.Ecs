@@ -17,26 +17,56 @@ public sealed class WorldReachTests
         """;
 
     [Test]
-    public async Task A_call_through_an_unsealed_class_with_nothing_to_override_is_not_a_move()
+    public async Task A_call_through_an_unsealed_class_or_record_with_nothing_written_to_override_is_not_a_move()
     {
+        var library = await Reference(
+            "WoundLib",
+            """
+            namespace Lib;
+            public record Wound(int Amount) { public Tralys.Ecs.Entity Source; }
+            """,
+            new EmitOptions()
+        );
+
         var stale = await Stale(
             """
             public class Record { public string Name = ""; public void Touch() => Name += "."; }
             public sealed class Archive(Record record) { public void Save() => record.Touch(); }
+            public record Damage(int Amount);
+            public record Blow(int Amount) { public virtual int Land() => Amount; }
 
             public static class Uses
             {
+                static int Deal(Damage damage, Lib.Wound wound) => damage.Amount + wound.Amount;
+
+                static int Strike(Blow blow) => blow.Amount;
+
                 public static int Archived(World world, Entity entity, Archive archive)
                 {
                     ref readonly var archived = ref world.Get<Score>(entity);
                     archive.Save();
                     return archived.Value;
                 }
+
+                public static int Damaged(World world, Entity entity)
+                {
+                    ref readonly var damaged = ref world.Get<Score>(entity);
+                    var dealt = Deal(new Damage(3), new Lib.Wound(2));
+                    return damaged.Value + dealt;
+                }
+
+                public static int Struck(World world, Entity entity)
+                {
+                    ref readonly var struck = ref world.Get<Score>(entity);
+                    var dealt = Strike(new Blow(3));
+                    return struck.Value + dealt;
+                }
             }
-            """
+            """,
+            library
         );
 
-        await Assert.That(stale).IsEmpty();
+        await Assert.That(stale).IsEquivalentTo(["struck"]);
     }
 
     [Test]
@@ -178,7 +208,63 @@ public sealed class WorldReachTests
     }
 
     [Test]
-    public async Task Hand_written_code_naming_the_generated_plumbing_is_an_error_once_per_use_and_generated_code_is_not()
+    public async Task A_local_function_reaching_a_world_through_other_local_functions_is_a_move_named_by_its_path()
+    {
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
+            "Reach",
+            Prelude
+                + """
+                public static class Uses
+                {
+                    public static int Nested(World world, Entity entity, Entity other)
+                    {
+                        ref readonly var nested = ref world.Get<Score>(entity);
+                        Outer();
+                        return nested.Value;
+
+                        void Outer() => Middle();
+                        void Middle() => Inner();
+                        void Inner() => world.Remove<Score>(other);
+                    }
+                }
+                """,
+            [],
+            new RefAcrossStructuralCallAnalyzer()
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => d.GetMessage()))
+            .HasSingleItem()
+            .And.Contains(message =>
+                message.StartsWith("'nested'", StringComparison.Ordinal)
+                && message.Contains("through Middle → Inner → world", StringComparison.Ordinal)
+            );
+    }
+
+    [Test]
+    public async Task A_world_handed_on_as_an_object_is_a_move()
+    {
+        var stale = await Stale(
+            """
+            public static class Uses
+            {
+                static void Kill(object context, Entity entity) => ((World)context).Remove<Score>(entity);
+
+                public static int Boxed(World world, Entity entity, Entity other)
+                {
+                    ref readonly var boxed = ref world.Get<Score>(entity);
+                    Kill(world, other);
+                    return boxed.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["boxed"]);
+    }
+
+    [Test]
+    public async Task Hand_written_code_naming_the_generated_plumbing_is_an_error_once_per_use_and_generated_code_or_a_doc_comment_is_not()
     {
         var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "Plumbed",
@@ -189,6 +275,7 @@ public sealed class WorldReachTests
                     [Query]
                     internal static void Bump(ref Score score, OptionalRef<Score> other) => score.Value++;
 
+                    /// <summary>Made as <see cref="Tralys.Ecs.Generated.Plumbing"/> would.</summary>
                     public static OptionalRef<Score> Forged(ref Score score) =>
                         Tralys.Ecs.Generated.Plumbing.OptionalRef(ref score);
                 }
