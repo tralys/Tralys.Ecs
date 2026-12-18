@@ -19,8 +19,7 @@ partial class GatherSystem
         internal static readonly global::Tralys.Ecs.SystemDescriptor Value = new(
             "GatherSystem",
             typeof(global::GatherSystem),
-            new global::Tralys.Ecs.SystemOrder([new global::Tralys.Ecs.SetOrder(typeof(global::Gathering), [], []), new global::Tralys.Ecs.SetOrder(typeof(global::Ordered), [], [])], [], []),
-            false
+            new global::Tralys.Ecs.SystemOrder(typeof(global::Gathering))
         );
     }
 }

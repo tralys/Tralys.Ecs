@@ -173,13 +173,8 @@ public abstract class SystemBase
     protected abstract void OnRun(in RunContext context);
 }
 
-/// <summary>A system's identity, declared set and ordering, generated from its queries and attributes.</summary>
-public sealed class SystemDescriptor(
-    string name,
-    Type? type = null,
-    SystemOrder? order = null,
-    bool parallel = false
-)
+/// <summary>A system's identity, declared set and ordering, generated from its attributes.</summary>
+public sealed class SystemDescriptor(string name, Type? type = null, SystemOrder? order = null)
 {
     /// <summary>A process-wide id issued when the descriptor is created.</summary>
     public SystemId Id { get; } = SystemId.Next();
@@ -192,10 +187,6 @@ public sealed class SystemDescriptor(
 
     /// <summary>The set the system's attributes put it in and the edges they declare; <see cref="SystemOrder.None"/> for neither.</summary>
     public SystemOrder Order { get; } = order ?? SystemOrder.None;
-
-    /// <summary>At least one of the system's queries runs its chunks through the world's executor, so a run's duration spans work on other
-    /// threads.</summary>
-    public bool Parallel { get; } = parallel;
 
     /// <inheritdoc/>
     public override string ToString() => Name;

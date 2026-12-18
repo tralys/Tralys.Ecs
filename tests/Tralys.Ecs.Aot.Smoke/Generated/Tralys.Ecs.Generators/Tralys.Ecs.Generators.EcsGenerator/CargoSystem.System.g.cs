@@ -21,8 +21,7 @@ partial class CargoSystem
         internal static readonly global::Tralys.Ecs.SystemDescriptor Value = new(
             "CargoSystem",
             typeof(global::CargoSystem),
-            new global::Tralys.Ecs.SystemOrder(null),
-            false
+            new global::Tralys.Ecs.SystemOrder(null)
         );
     }
 }

@@ -277,6 +277,56 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task A_lookup_auto_property_binds_through_its_setter_and_a_get_only_one_is_readonly()
+    {
+        var bound = GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            [System] public sealed partial class Healer : SystemBase
+            {
+                Lookup<Hp> Healths { get; set; }
+                protected override void OnRun(in RunContext context) { }
+            }
+            public sealed partial class Medic
+            {
+                RefLookup<Hp> Wounds { get; set; }
+                [Query] void Heal(ref Hp hp) { }
+            }
+            """,
+            []
+        );
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            [System] public sealed partial class Healer : SystemBase
+            {
+                Lookup<Hp> Healths { get; }
+                protected override void OnRun(in RunContext context) { }
+            }
+            """,
+            [],
+            out var diagnostics
+        );
+        var generated = string.Concat(bound.SyntaxTrees.Skip(1).Select(t => t.ToString()));
+        var refused = diagnostics
+            .Where(d => d.Id == "TECS0023")
+            .Select(d => d.GetMessage())
+            .ToList();
+
+        GeneratorHarness.Compiles(bound);
+        await Assert.That(generated).Contains("this.Healths = new(");
+        await Assert.That(generated).Contains("this.Wounds = new(");
+        await Assert.That(refused.Count).IsEqualTo(1);
+        await Assert.That(refused[0]).Contains("'Healths'");
+    }
+
+    [Test]
     public async Task A_category_bit_outside_0_to_63_is_an_error()
     {
         var diagnostics = await Analyze(

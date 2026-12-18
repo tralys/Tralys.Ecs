@@ -19,8 +19,7 @@ partial class LightenSystem
         internal static readonly global::Tralys.Ecs.SystemDescriptor Value = new(
             "LightenSystem",
             typeof(global::LightenSystem),
-            new global::Tralys.Ecs.SystemOrder(typeof(global::Work)),
-            true
+            new global::Tralys.Ecs.SystemOrder(typeof(global::Work))
         );
     }
 }

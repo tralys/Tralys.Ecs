@@ -2,10 +2,11 @@ using System.Runtime.CompilerServices;
 
 namespace Tralys.Ecs;
 
-/// <summary>The descriptors one assembly declares; the generator emits one per assembly.</summary>
+/// <summary>The descriptors and system sets one assembly declares; the generator emits one per assembly.</summary>
 public sealed class ComponentModule(
     string assembly,
     ComponentDescriptor[] descriptors,
+    SetOrder[] sets,
     bool optimized
 )
 {
@@ -14,6 +15,9 @@ public sealed class ComponentModule(
 
     /// <summary>The descriptors the assembly declares.</summary>
     public IReadOnlyList<ComponentDescriptor> Descriptors { get; } = descriptors;
+
+    /// <summary>The <see cref="SystemSetAttribute"/> sets the assembly declares, each with the set holding it and its edges.</summary>
+    public IReadOnlyList<SetOrder> Sets { get; } = sets;
 
     /// <summary>Whether the declaring assembly was compiled without the <c>DEBUG</c> symbol; a registry with a module compiled with it turns
     /// <see cref="WorldOptions.CheckBorrows"/> on by default.</summary>
@@ -30,31 +34,40 @@ public sealed class Registry
     readonly ComponentDescriptor[] sorted;
     readonly Dictionary<string, ComponentDescriptor> byName;
     readonly Dictionary<string, ComponentDescriptor> byAlias;
+    readonly Dictionary<Type, SetOrder> sets;
 
     Registry(
         ComponentDescriptor?[] byIndex,
         ComponentDescriptor[] sorted,
         Dictionary<string, ComponentDescriptor> byAlias,
+        Dictionary<Type, SetOrder> sets,
         bool optimized
     )
     {
         this.byIndex = byIndex;
         this.sorted = sorted;
         this.byAlias = byAlias;
+        this.sets = sets;
         byName = sorted.ToDictionary(d => d.Name, StringComparer.Ordinal);
         Optimized = optimized;
         Layout = new RegistryLayout(this);
     }
 
-    /// <summary>A registry of every descriptor in <paramref name="modules"/>, counting a repeated descriptor once; throws <see cref="InvalidOperationException"/> for a type name two modules declare, an alias two types take or that names another type, or a missing required type, <see cref="NotSupportedException"/> for a sparse enableable type, an indexed tag, or more than 65535 sparse types.</summary>
+    /// <summary>A registry of every descriptor in <paramref name="modules"/>, counting a repeated descriptor once; throws <see cref="InvalidOperationException"/> for a type name two modules declare, an alias two types take or that names another type, a system set two modules describe, or a missing required type, <see cref="NotSupportedException"/> for a sparse enableable type, an indexed tag, or more than 65535 sparse types.</summary>
     public static Registry Build(params ReadOnlySpan<ComponentModule> modules)
     {
         var seen = new HashSet<ComponentDescriptor>(ReferenceEqualityComparer.Instance);
         var byName = new Dictionary<string, ComponentDescriptor>(StringComparer.Ordinal);
+        var sets = new Dictionary<Type, SetOrder>();
         var optimized = true;
         foreach (var module in modules)
         {
             optimized &= module.Optimized;
+            foreach (var set in module.Sets)
+            {
+                if (!sets.TryAdd(set.Set, set) && sets[set.Set] != set)
+                    throw new InvalidOperationException($"{set.Set} is described by two modules.");
+            }
             foreach (var descriptor in module.Descriptors)
             {
                 if (!seen.Add(descriptor))
@@ -99,7 +112,7 @@ public sealed class Registry
             descriptor.requires = resolved;
         }
 
-        return new Registry(byIndex, sorted, byAlias, optimized);
+        return new Registry(byIndex, sorted, byAlias, sets, optimized);
     }
 
     // A capture image finds a type by its name or an alias, so each must name one type.
@@ -169,6 +182,10 @@ public sealed class Registry
 
     internal ComponentDescriptor? FindByNameOrAlias(string name) =>
         byName.GetValueOrDefault(name) ?? byAlias.GetValueOrDefault(name);
+
+    /// <summary>The order the module declaring the <see cref="SystemSetAttribute"/> set <paramref name="set"/> publishes for it, or null
+    /// when no module in this registry declares it.</summary>
+    public SetOrder? FindSet(Type set) => sets.GetValueOrDefault(set);
 
     internal RegistryLayout Layout { get; }
     QueryShape?[] shapes = [];

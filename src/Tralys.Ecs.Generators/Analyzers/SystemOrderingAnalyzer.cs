@@ -45,7 +45,10 @@ public sealed class SystemOrderingAnalyzer : DiagnosticAnalyzer
         {
             if (!Ordering.IsSet(parent))
                 Report(inSet, Diagnostics.InvalidSet, name, Symbols.Name(parent));
-            else if (Ordering.Chain(type, out var cyclic) is var chain && cyclic)
+            else if (
+                Ordering.Chain(type, out var repeated) is var chain
+                && SymbolEqualityComparer.Default.Equals(repeated, type)
+            )
                 Report(
                     inSet,
                     Diagnostics.InvalidOrdering,

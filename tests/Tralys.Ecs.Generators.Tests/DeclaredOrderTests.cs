@@ -1,3 +1,6 @@
+using System.Runtime.Loader;
+using Microsoft.CodeAnalysis;
+
 namespace Tralys.Ecs.Generators.Tests;
 
 public sealed class DeclaredOrderTests
@@ -121,5 +124,74 @@ public sealed class DeclaredOrderTests
         await Assert
             .That((text.Contains("typeof(global::Remote.Drift)"), text.Contains("Remote.Hidden")))
             .IsEqualTo((true, false));
+    }
+
+    [Test]
+    public async Task A_library_set_held_in_an_internal_set_is_listed_and_joined_by_a_consumer_and_ordered_by_that_set()
+    {
+        var library = GeneratorHarness.Compile(
+            "Remote",
+            """
+            using Tralys.Ecs;
+            namespace Remote;
+            public static class Log { public static readonly System.Collections.Generic.List<string> Ran = []; }
+            [SystemSet] internal sealed class Core;
+            [SystemSet, InSet<Core>] public sealed class Play;
+            [SystemSet, InSet<Play>, After<Drift>] internal sealed class Trailing;
+            [SystemSet, InSet<Trailing>] public sealed class Steering;
+            [System, InSet<Play>]
+            public sealed partial class Drift : SystemBase
+            {
+                protected override void OnRun(in RunContext context) => Log.Ran.Add(nameof(Drift));
+            }
+            """,
+            []
+        );
+        using var remote = new MemoryStream();
+        await Assert.That(library.Emit(remote).Success).IsTrue();
+        var (consumer, diagnostics) = await GeneratorHarness.Diagnose(
+            "Declared",
+            """
+            using Tralys.Ecs;
+            namespace App;
+            public readonly record struct Tick(double Seconds) : ITickContext;
+            [Schedule, Set<Remote.Play>] public sealed partial class Game;
+            [System, InSet<Remote.Steering>]
+            public sealed partial class Steer : SystemBase
+            {
+                protected override void OnRun(in RunContext context) => Remote.Log.Ran.Add(nameof(Steer));
+            }
+            public static class Probe
+            {
+                public static string[] Run()
+                {
+                    using var world = World.Create(Registry.Build(global::Declared.EcsModule.All));
+                    var builder = new ScheduleBuilder<Tick>(Game.Declaration);
+                    builder.Add(new Steer());
+                    builder.Add(new Remote.Drift());
+                    builder.Build(world).Run(new Tick(0));
+                    return [.. Remote.Log.Ran];
+                }
+            }
+            """,
+            [MetadataReference.CreateFromImage(remote.ToArray())]
+        );
+        using var app = new MemoryStream();
+        await Assert.That(consumer.Emit(app).Success).IsTrue();
+        var context = new AssemblyLoadContext(nameof(DeclaredOrderTests), isCollectible: true);
+        var loaded = context.LoadFromStream(new MemoryStream(remote.ToArray()));
+        context.Resolving += (_, name) => name.Name == "Remote" ? loaded : null;
+        var run = context
+            .LoadFromStream(new MemoryStream(app.ToArray()))
+            .GetExportedTypes()
+            .Single(t => t.Name == "Probe")
+            .GetMethods()
+            .Single(m => m.Name == "Run")
+            .CreateDelegate<Func<string[]>>();
+
+        await Assert.That(diagnostics).IsEmpty();
+        await Assert
+            .That(run())
+            .IsEquivalentTo(["Drift", "Steer"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     }
 }

@@ -36,16 +36,16 @@ static class Ordering
     public static bool IsSet(ITypeSymbol type) => Symbols.Has(type, Symbols.SystemSet);
 
     /// <summary><paramref name="set"/> and each set it sits in, innermost first, stopping before a set already listed, which
-    /// <paramref name="cyclic"/> reports.</summary>
-    public static List<INamedTypeSymbol> Chain(ITypeSymbol? set, out bool cyclic)
+    /// <paramref name="repeated"/> names.</summary>
+    public static List<INamedTypeSymbol> Chain(ITypeSymbol? set, out INamedTypeSymbol? repeated)
     {
         var chain = new List<INamedTypeSymbol>();
-        cyclic = false;
+        repeated = null;
         for (var current = set; current is INamedTypeSymbol named && IsSet(named); )
         {
             if (chain.Contains(named, SymbolEqualityComparer.Default))
             {
-                cyclic = true;
+                repeated = named;
                 break;
             }
             chain.Add(named);

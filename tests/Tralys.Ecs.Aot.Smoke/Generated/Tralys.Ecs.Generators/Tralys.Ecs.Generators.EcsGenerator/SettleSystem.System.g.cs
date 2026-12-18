@@ -19,8 +19,7 @@ partial class SettleSystem
         internal static readonly global::Tralys.Ecs.SystemDescriptor Value = new(
             "SettleSystem",
             typeof(global::SettleSystem),
-            new global::Tralys.Ecs.SystemOrder([new global::Tralys.Ecs.SetOrder(typeof(global::Settling), [typeof(global::Gathering)], []), new global::Tralys.Ecs.SetOrder(typeof(global::Ordered), [], [])], [], []),
-            false
+            new global::Tralys.Ecs.SystemOrder(typeof(global::Settling))
         );
     }
 }

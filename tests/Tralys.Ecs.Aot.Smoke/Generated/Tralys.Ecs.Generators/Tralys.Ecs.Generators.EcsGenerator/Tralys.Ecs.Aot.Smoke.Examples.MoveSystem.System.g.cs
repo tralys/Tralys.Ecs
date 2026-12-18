@@ -20,8 +20,7 @@ partial class MoveSystem
         internal static readonly global::Tralys.Ecs.SystemDescriptor Value = new(
             "Tralys.Ecs.Aot.Smoke.Examples.MoveSystem",
             typeof(global::Tralys.Ecs.Aot.Smoke.Examples.MoveSystem),
-            new global::Tralys.Ecs.SystemOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Simulation)),
-            true
+            new global::Tralys.Ecs.SystemOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Simulation))
         );
     }
 }

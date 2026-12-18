@@ -20,8 +20,7 @@ partial class CullSystem
         internal static readonly global::Tralys.Ecs.SystemDescriptor Value = new(
             "Tralys.Ecs.Aot.Smoke.Examples.CullSystem",
             typeof(global::Tralys.Ecs.Aot.Smoke.Examples.CullSystem),
-            new global::Tralys.Ecs.SystemOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Cleanup)),
-            false
+            new global::Tralys.Ecs.SystemOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Cleanup))
         );
     }
 }

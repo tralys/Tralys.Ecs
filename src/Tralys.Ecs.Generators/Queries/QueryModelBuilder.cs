@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tralys.Ecs.Generators.CodeGen;
+using Tralys.Ecs.Generators.Systems;
 
 namespace Tralys.Ecs.Generators.Queries;
 
@@ -206,8 +207,10 @@ static class QueryModelBuilder
                     ? []
                     : host.GetMembers()
                         .OfType<IFieldSymbol>()
-                        .Where(f => !f.IsReadOnly && IsLookup(f.Type))
-                        .Select(f => new HostLookup(f.Name, f.IsStatic)),
+                        .Where(f => IsLookup(f.Type))
+                        .Select(f => (Field: f, Bound: SystemModelBuilder.LookupMember(f)))
+                        .Where(f => f.Bound.Assignable)
+                        .Select(f => new HostLookup(f.Bound.Member.Name, f.Field.IsStatic)),
             ]),
             new([.. problems])
         );

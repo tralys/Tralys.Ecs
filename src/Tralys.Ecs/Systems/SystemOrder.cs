@@ -25,24 +25,29 @@ public sealed class AfterAttribute<T> : Attribute
 public sealed class BeforeAttribute<T> : Attribute
     where T : class;
 
-/// <summary>A set's own edges, as its <see cref="AfterAttribute{T}"/> and <see cref="BeforeAttribute{T}"/> attributes declare them for
-/// every member.</summary>
+/// <summary>Where a set's attributes place it, as the module of its assembly publishes it: the set its
+/// <see cref="InSetAttribute{TSet}"/> puts it in, and the edges its <see cref="AfterAttribute{T}"/> and
+/// <see cref="BeforeAttribute{T}"/> attributes declare for every member.</summary>
 public sealed class SetOrder
 {
-    /// <summary>The edges of <paramref name="set"/>: after each system or set of <paramref name="after"/> and before each of
-    /// <paramref name="before"/>.</summary>
-    public SetOrder(Type set, Type[] after, Type[] before)
+    /// <summary>The order of <paramref name="set"/>: in <paramref name="parent"/>, or in no set, after each system or set of
+    /// <paramref name="after"/> and before each of <paramref name="before"/>.</summary>
+    public SetOrder(Type set, Type? parent, Type[] after, Type[] before)
     {
         ArgumentNullException.ThrowIfNull(set);
         ArgumentNullException.ThrowIfNull(after);
         ArgumentNullException.ThrowIfNull(before);
         Set = set;
+        Parent = parent;
         After = after;
         Before = before;
     }
 
     /// <summary>The <see cref="SystemSetAttribute"/> type.</summary>
     public Type Set { get; }
+
+    /// <summary>The set holding this one, or null.</summary>
+    public Type? Parent { get; }
 
     /// <summary>The systems and sets every member of the set runs after.</summary>
     public IReadOnlyList<Type> After { get; }
@@ -51,8 +56,9 @@ public sealed class SetOrder
     public IReadOnlyList<Type> Before { get; }
 }
 
-/// <summary>Where a system's attributes place it in a schedule: the sets it is in and their edges, and the systems and sets it runs after
-/// and before. A schedule builder starts from it and may configure another set.</summary>
+/// <summary>Where a system's attributes place it in a schedule: its own set, and the systems and sets it runs after and before. The sets
+/// holding its own, and their edges, come from the modules of a world's registry. A schedule builder starts from it and may configure
+/// another set.</summary>
 public sealed class SystemOrder
 {
     /// <summary>No set and no edges.</summary>
@@ -60,26 +66,21 @@ public sealed class SystemOrder
 
     /// <summary>An order in <paramref name="set"/>, or in no set, with no edges.</summary>
     public SystemOrder(Type? set)
-        : this(set is null ? [] : [new SetOrder(set, [], [])], [], []) { }
+        : this(set, [], []) { }
 
-    /// <summary>An order in each set of <paramref name="sets"/>, the system's own set first and then each set the one before sits in,
-    /// after each system or set of <paramref name="after"/> and before each of <paramref name="before"/>.</summary>
-    public SystemOrder(SetOrder[] sets, Type[] after, Type[] before)
+    /// <summary>An order in <paramref name="set"/>, or in no set, after each system or set of <paramref name="after"/> and before each
+    /// of <paramref name="before"/>.</summary>
+    public SystemOrder(Type? set, Type[] after, Type[] before)
     {
-        ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(after);
         ArgumentNullException.ThrowIfNull(before);
-        Sets = sets;
-        Set = sets.Length > 0 ? sets[0].Set : null;
+        Set = set;
         After = after;
         Before = before;
     }
 
     /// <summary>The <see cref="SystemSetAttribute"/> type the system is in, or null.</summary>
     public Type? Set { get; }
-
-    /// <summary>The system's set, then each set the one before sits in, with the edges each declares; empty for no set.</summary>
-    public IReadOnlyList<SetOrder> Sets { get; }
 
     /// <summary>The systems and sets the system runs after, as its <see cref="AfterAttribute{T}"/> attributes name them.</summary>
     public IReadOnlyList<Type> After { get; }

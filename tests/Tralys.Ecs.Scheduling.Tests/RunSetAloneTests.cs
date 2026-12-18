@@ -43,4 +43,31 @@ public sealed partial class RunSetAloneTests
             .That((count[0], world.StateOf(reaper.Target)))
             .IsEqualTo((1, LifecycleState.Dead));
     }
+
+    [SystemSet]
+    sealed class Sowing;
+
+    [SystemSet]
+    sealed class Reaping;
+
+    [
+        Schedule,
+        Set<Sowing>,
+        Set<Reaping>,
+        PlaybackPoint("Reap", After = typeof(Reaping), FinalizesDestroys = true)
+    ]
+    sealed partial class Harvest;
+
+    [Test]
+    public async Task A_set_run_alone_finalises_its_destroys_when_the_finalising_point_lies_outside_it()
+    {
+        using var world = Worlds.Create();
+        var builder = new ScheduleBuilder<Tick>(Harvest.Declaration);
+        var reaper = new Reaper { Target = world.Create() };
+        builder.Add(reaper, c => c.InSet<Sowing>());
+
+        builder.Build(world).RunSet<Sowing>(new Tick(0));
+
+        await Assert.That(world.StateOf(reaper.Target)).IsEqualTo(LifecycleState.Dead);
+    }
 }

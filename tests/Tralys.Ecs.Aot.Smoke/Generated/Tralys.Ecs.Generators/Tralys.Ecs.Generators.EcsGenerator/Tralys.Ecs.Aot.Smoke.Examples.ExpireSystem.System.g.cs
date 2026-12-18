@@ -20,8 +20,7 @@ partial class ExpireSystem
         internal static readonly global::Tralys.Ecs.SystemDescriptor Value = new(
             "Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem",
             typeof(global::Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem),
-            new global::Tralys.Ecs.SystemOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Cleanup)),
-            true
+            new global::Tralys.Ecs.SystemOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Cleanup))
         );
     }
 }

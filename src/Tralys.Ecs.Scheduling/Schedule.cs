@@ -70,8 +70,8 @@ public sealed partial class Schedule<TTick> : IScheduleSteps
     }
 
     /// <summary>Runs only the members of <typeparamref name="TSet"/>, under the set's run conditions, with the playback points between
-    /// them, then plays back. Pending destroys are finalised as <see cref="Run"/> would, at the end unless a finalising point does it,
-    /// unless <paramref name="finalizeDestroys"/> says otherwise.</summary>
+    /// them, then plays back. Pending destroys are finalised at the end unless a finalising point between them does it, unless
+    /// <paramref name="finalizeDestroys"/> says otherwise.</summary>
     public void RunSet<TSet>(in TTick tick, bool? finalizeDestroys = null)
         where TSet : class
     {
@@ -84,7 +84,7 @@ public sealed partial class Schedule<TTick> : IScheduleSteps
             var (start, end) = plan.SetRanges[set];
             if (end > start)
                 RunSet(tick, set, start, end);
-            Play(tick, EndOfSet, finalizeDestroys ?? !plan.FinalizesAtPoint);
+            Play(tick, EndOfSet, finalizeDestroys ?? !plan.FinalizesWithin(start, end));
         }
         finally
         {

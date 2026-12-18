@@ -86,9 +86,9 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
 
     /// <summary>Builds the schedule for <paramref name="world"/>. A builder builds one schedule: its world, systems and their cadence,
     /// quarantine and timing state belong to it.</summary>
-    /// <exception cref="ScheduleBuildException">An unknown or repeated set, a misplaced playback point, a system of the declaration's
-    /// sets that was never added, or a declared edge to a system or set the schedule lacks, against its set order, or in a
-    /// cycle.</exception>
+    /// <exception cref="ScheduleBuildException">An unknown or repeated set, a listed set held by another, a set no module of the world's
+    /// registry describes, a misplaced playback point, a system of the declaration's sets that was never added, or a declared edge to a
+    /// system or set the schedule lacks, against its set order, or in a cycle.</exception>
     /// <exception cref="InvalidOperationException">This builder already built a schedule.</exception>
     public Schedule<TTick> Build(World world)
     {
@@ -105,7 +105,7 @@ public sealed class ScheduleBuilder<TTick>(ScheduleDeclaration declaration)
         if (missing.Count > 0)
             throw new ScheduleBuildException(declaration.Name, missing);
         var scheduled = new List<SystemSlot>(slots);
-        var plan = SchedulePlan.Build(declaration, scheduled, ordering);
+        var plan = SchedulePlan.Build(declaration, scheduled, ordering, world.Registry);
         foreach (var slot in scheduled)
             slot.Sealed = true;
         var gates = new RunCondition[declaration.Sets.Count][];

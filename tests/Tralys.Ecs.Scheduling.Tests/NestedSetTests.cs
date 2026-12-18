@@ -71,6 +71,40 @@ public sealed partial class NestedSetTests
         await Assert.That(rejected.Problems[0]).Contains(nameof(Motion));
     }
 
+    [System]
+    sealed partial class Idle(List<string> log) : Logged(log);
+
+    [Test]
+    public async Task Listing_a_set_and_the_set_holding_it_fails_the_build_for_members_configured_into_them()
+    {
+        using var world = Worlds.Create();
+        var builder = new ScheduleBuilder<Tick>(
+            new ScheduleDeclaration("Overlap", [typeof(Motion), typeof(Gameplay)], [])
+        );
+        builder.Add(new Idle([]), c => c.InSet<Motion>());
+
+        var rejected = Assert.Throws<ScheduleBuildException>(() => builder.Build(world));
+
+        await Assert.That(rejected.Problems.Count).IsEqualTo(1);
+        await Assert.That(rejected.Problems[0]).Contains($"set {nameof(Gameplay)}, which holds it");
+    }
+
+    [Test]
+    public async Task A_set_no_module_of_the_world_s_registry_describes_fails_the_build()
+    {
+        using var world = World.Create(Registry.Build());
+        var builder = new ScheduleBuilder<Tick>(
+            new ScheduleDeclaration("Unpublished", [typeof(Gameplay)], [])
+        );
+        builder.Add(new Walk([]));
+
+        var rejected = Assert.Throws<ScheduleBuildException>(() => builder.Build(world));
+
+        await Assert.That(rejected.Problems.Count).IsEqualTo(2);
+        await Assert.That(rejected.Problems[0]).StartsWith($"Set {nameof(Gameplay)} ");
+        await Assert.That(rejected.Problems[1]).StartsWith($"Set {nameof(Motion)} ");
+    }
+
     const TUnit.Assertions.Enums.CollectionOrdering Ordered = TUnit
         .Assertions
         .Enums

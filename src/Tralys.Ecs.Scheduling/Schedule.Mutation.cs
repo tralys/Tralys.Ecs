@@ -35,7 +35,7 @@ public sealed partial class Schedule<TTick>
 
     void Replan(List<SystemSlot> next)
     {
-        plan = SchedulePlan.Build(declaration, next, ordering);
+        plan = SchedulePlan.Build(declaration, next, ordering, world.Registry);
         slots.Clear();
         slots.AddRange(next);
         Timing.Track(slots, plan);

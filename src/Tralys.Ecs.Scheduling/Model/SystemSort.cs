@@ -18,6 +18,7 @@ internal static class SystemSort
         List<SystemSlot> slots,
         int[] setOf,
         Dictionary<Type, int> setIndex,
+        SetGraph graph,
         OrderPolicy policy,
         List<string> problems
     )
@@ -30,34 +31,17 @@ internal static class SystemSort
             groups[group] = [];
         var memberOf = new HashSet<Type>[count];
         var members = new Dictionary<Type, List<int>>();
-        var setEdges = new Dictionary<Type, List<(Type Target, bool After)>>();
-        var setsSeen = new List<Type>();
+        var setsSeen = new List<SetOrder>();
+        var seen = new HashSet<Type>();
         for (var i = 0; i < count; i++)
         {
             slotOf[slots[i].Type] = i;
             groups[setOf[i]].Add(i);
             memberOf[i] = [];
             if (setOf[i] < sets)
-                Join(i, declaration.Sets[setOf[i]]);
-            foreach (var set in slots[i].Descriptor.Order.Sets)
-            {
-                Join(i, set.Set);
-                if (!setEdges.TryGetValue(set.Set, out var declared))
-                {
-                    setEdges[set.Set] = declared = [];
-                    setsSeen.Add(set.Set);
-                }
-                foreach (var target in set.After)
-                {
-                    if (!declared.Contains((target, true)))
-                        declared.Add((target, true));
-                }
-                foreach (var target in set.Before)
-                {
-                    if (!declared.Contains((target, false)))
-                        declared.Add((target, false));
-                }
-            }
+                Learn(i, graph.Chain(declaration.Sets[setOf[i]]));
+            if (slots[i].Descriptor.Order.Set is { } own)
+                Learn(i, graph.Chain(own));
         }
 
         var edges = new List<Edge>();
@@ -74,8 +58,10 @@ internal static class SystemSort
         }
         foreach (var set in setsSeen)
         {
-            foreach (var (target, after) in setEdges[set])
-                Declare(new Edge(-1, set, target, after));
+            foreach (var target in set.After)
+                Declare(new Edge(-1, set.Set, target, true));
+            foreach (var target in set.Before)
+                Declare(new Edge(-1, set.Set, target, false));
         }
 
         var order = new int[count];
@@ -118,6 +104,16 @@ internal static class SystemSort
             if (!members.TryGetValue(set, out var list))
                 members[set] = list = [];
             list.Add(system);
+        }
+
+        void Learn(int system, SetOrder[] chain)
+        {
+            foreach (var set in chain)
+            {
+                Join(system, set.Set);
+                if (seen.Add(set.Set))
+                    setsSeen.Add(set);
+            }
         }
 
         void Declare(Edge edge)

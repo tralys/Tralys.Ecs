@@ -11,25 +11,19 @@ sealed record SystemModel(
     string TypeName,
     string TypeHint,
     string DisplayName,
-    bool Parallel,
     EquatableArray<string> Lookups,
     EquatableArray<Problem> Problems,
     string FullName,
-    EquatableArray<SetModel> Sets,
+    EquatableArray<string> Sets,
     EquatableArray<string> After,
     EquatableArray<string> Before,
     bool Reachable,
-    bool Public
+    EquatableArray<string> Published
 )
 {
     public SetMember? Member =>
-        !Sets.Items.IsEmpty && Reachable
-            ? new SetMember(FullName, DisplayName, new([.. Sets.Items.Select(s => s.Set)]))
-            : null;
+        !Sets.Items.IsEmpty && Reachable ? new SetMember(FullName, DisplayName, Sets) : null;
 }
-
-/// <summary>A set a system sits in, directly or through the sets that hold its own, with the edges it declares that can hold.</summary>
-sealed record SetModel(string Set, EquatableArray<string> After, EquatableArray<string> Before);
 
 /// <summary>A system and its set, then each set that holds the one before.</summary>
 sealed record SetMember(string FullName, string DisplayName, EquatableArray<string> Sets)
@@ -59,28 +53,27 @@ static class SystemModelBuilder
             );
 
         var lookups = new List<string>();
-        var parallel = false;
         for (
             var current = type;
             current is not null && !Symbols.Is(current, Symbols.SystemBase);
             current = current.BaseType
         )
         {
-            parallel |= RunsParallelHostQuery(current, context.SemanticModel);
             var own = SymbolEqualityComparer.Default.Equals(current, type);
             foreach (var member in current.GetMembers())
             {
                 switch (member)
                 {
                     case IFieldSymbol field when IsLookup(field.Type):
+                        var (bound, assignable) = LookupMember(field);
                         if (field.IsStatic)
                         {
                             problems.Add(
                                 new Problem(
                                     Diagnostics.InvalidDeclaration,
-                                    LocationInfo.From(field.Locations.FirstOrDefault()),
+                                    LocationInfo.From(bound.Locations.FirstOrDefault()),
                                     Symbols.Name(type),
-                                    $"holds the static lookup '{field.Name}', which every world running the system would share; make it an instance field"
+                                    $"holds the static lookup '{bound.Name}', which every world running the system would share; make it an instance field"
                                 )
                             );
                             break;
@@ -90,26 +83,23 @@ static class SystemModelBuilder
                                 new Problem(
                                     Diagnostics.UnboundLookupField,
                                     location,
-                                    field.Name,
+                                    bound.Name,
                                     Symbols.Name(current)
                                 )
                             );
                         if (!own)
                             break;
-                        if (field.IsReadOnly)
+                        if (!assignable)
                             problems.Add(
                                 new Problem(
                                     Diagnostics.ReadonlyLookupField,
-                                    LocationInfo.From(field.Locations.FirstOrDefault()),
-                                    field.Name,
+                                    LocationInfo.From(bound.Locations.FirstOrDefault()),
+                                    bound.Name,
                                     Symbols.Name(type)
                                 )
                             );
                         else
-                            lookups.Add(field.Name);
-                        break;
-                    case IMethodSymbol method when QueryAttribute(method) is { } query:
-                        parallel |= IsParallel(query);
+                            lookups.Add(bound.Name);
                         break;
                 }
             }
@@ -124,12 +114,12 @@ static class SystemModelBuilder
                     Symbols.Name(declared)
                 )
             );
-        var sets = new List<SetModel>();
-        foreach (var set in Ordering.Chain(Ordering.Parent(type), out _))
-        {
-            var (setAfter, setBefore) = EdgesThatHold(set);
-            sets.Add(new SetModel(Symbols.Full(set), setAfter, setBefore));
-        }
+        var compilation = context.SemanticModel.Compilation;
+        var chain = Ordering.Chain(Ordering.Parent(type), out _);
+        var sets = chain.Select(Symbols.Full).ToList();
+        var published = chain.FindIndex(set =>
+            compilation.IsSymbolAccessibleWithin(set, compilation.Assembly)
+        );
         var (after, before) = EdgesThatHold(type);
         return new SystemModel(
             Symbols.Namespace(type),
@@ -138,7 +128,6 @@ static class SystemModelBuilder
             Symbols.DeclarationName(type),
             Source.HintName(Symbols.Name(type)),
             Symbols.Name(type),
-            parallel,
             new([.. lookups]),
             new([.. problems]),
             Symbols.Full(type),
@@ -146,12 +135,20 @@ static class SystemModelBuilder
             after,
             before,
             Reachable(type),
-            Reachable(type) && Symbols.Visibility(type, "public") == "public"
+            Reachable(type) && Symbols.Visibility(type, "public") == "public" && published >= 0
+                ? new([.. sets.Skip(published)])
+                : default
         );
     }
 
-    static (EquatableArray<string> After, EquatableArray<string> Before) EdgesThatHold(
-        INamedTypeSymbol declarer
+    public static (ISymbol Member, bool Assignable) LookupMember(IFieldSymbol field) =>
+        field.AssociatedSymbol is IPropertySymbol property
+            ? (property, property.SetMethod is { IsInitOnly: false })
+            : (field, !field.IsReadOnly);
+
+    public static (EquatableArray<string> After, EquatableArray<string> Before) EdgesThatHold(
+        INamedTypeSymbol declarer,
+        List<ITypeSymbol>? targets = null
     )
     {
         var edges = Ordering.Edges(declarer);
@@ -162,100 +159,12 @@ static class SystemModelBuilder
             var target = Symbols.Full(edge.Target);
             var kept = edge.After ? after : before;
             if (Ordering.Problem(declarer, edge, edges) is null && !kept.Contains(target))
+            {
                 kept.Add(target);
+                targets?.Add(edge.Target);
+            }
         }
         return (new([.. after]), new([.. before]));
-    }
-
-    static readonly string[] RunScopes = ["ForSubtree", "ChildrenOf", "TargetsOf", "For", ""];
-
-    static (AttributeData Attribute, bool Collect)? QueryAttribute(IMethodSymbol method)
-    {
-        foreach (var attribute in method.GetAttributes())
-        {
-            if (Symbols.IsAttribute(attribute, Symbols.Query))
-                return (attribute, false);
-            if (Symbols.IsAttribute(attribute, Symbols.Collect))
-                return (attribute, true);
-        }
-        return null;
-    }
-
-    static bool IsParallel((AttributeData Attribute, bool Collect) query) =>
-        !query.Collect && Symbols.Named(query.Attribute, "Parallel", false);
-
-    static bool RunsParallelHostQuery(INamedTypeSymbol type, SemanticModel model)
-    {
-        foreach (var reference in type.DeclaringSyntaxReferences)
-        {
-            var node = reference.GetSyntax();
-            var semantic =
-                node.SyntaxTree == model.SyntaxTree
-                    ? model
-                    : model.Compilation.GetSemanticModel(node.SyntaxTree);
-            foreach (
-                var invocation in node.DescendantNodes(n =>
-                        n == node || n is not TypeDeclarationSyntax
-                    )
-                    .OfType<InvocationExpressionSyntax>()
-            )
-            {
-                if (
-                    semantic.GetSymbolInfo(invocation).Symbol is null
-                    && HostRun(invocation, semantic, type) is { } query
-                    && IsParallel(query)
-                )
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    // A generated run such as Host.RunMoveChildrenOf(world, e) is unbound here, so its query is found by name.
-    static (AttributeData Attribute, bool Collect)? HostRun(
-        InvocationExpressionSyntax invocation,
-        SemanticModel semantic,
-        INamedTypeSymbol self
-    )
-    {
-        var (receiver, called) = invocation.Expression switch
-        {
-            SimpleNameSyntax simple => (self, simple),
-            MemberAccessExpressionSyntax access => (
-                semantic.GetSymbolInfo(access.Expression).Symbol as ITypeSymbol
-                    ?? semantic.GetTypeInfo(access.Expression).Type,
-                access.Name
-            ),
-            _ => (null, null),
-        };
-        if (receiver is not INamedTypeSymbol host || called is null)
-            return null;
-        var name = called.Identifier.ValueText;
-        if (!name.StartsWith("Run", StringComparison.Ordinal))
-            return null;
-        for (INamedTypeSymbol? own = self; own is not null; own = own.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(own, host))
-                return null;
-        }
-        foreach (var scope in RunScopes)
-        {
-            if (
-                name.Length <= "Run".Length + scope.Length
-                || !name.EndsWith(scope, StringComparison.Ordinal)
-            )
-                continue;
-            var method = name.Substring("Run".Length, name.Length - "Run".Length - scope.Length);
-            for (INamedTypeSymbol? type = host; type is not null; type = type.BaseType)
-            {
-                foreach (var candidate in type.GetMembers(method).OfType<IMethodSymbol>())
-                {
-                    if (QueryAttribute(candidate) is { } query)
-                        return query;
-                }
-            }
-        }
-        return null;
     }
 
     static bool Reachable(INamedTypeSymbol type)

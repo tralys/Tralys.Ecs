@@ -6,7 +6,7 @@
 
 namespace Tralys.Ecs.Aot.Smoke;
 
-/// <summary>The components Tralys.Ecs.Aot.Smoke declares. Pass <c>All</c> to <c>Registry.Build</c>.</summary>
+/// <summary>The components and system sets Tralys.Ecs.Aot.Smoke declares. Pass <c>All</c> to <c>Registry.Build</c>.</summary>
 public static class EcsModule
 {
     #if DEBUG
@@ -14,10 +14,20 @@ public static class EcsModule
     #else
     const bool Optimized = true;
     #endif
-    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [D0(), D1(), D2(), D3(), D4(), D5(), D6(), D7(), D8(), D9()], optimized: Optimized);
+    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [D0(), D1(), D2(), D3(), D4(), D5(), D6(), D7(), D8(), D9()], Sets(), optimized: Optimized);
 
     /// <summary>This assembly's module and those of every assembly it references, for <c>Registry.Build(EcsModule.All)</c>.</summary>
     public static readonly global::Tralys.Ecs.ComponentModule[] All = [Module, .. global::Tralys.Ecs.Downstream.Fixture.EcsModule.All];
+
+    static global::Tralys.Ecs.SetOrder[] Sets() =>
+        [
+            new global::Tralys.Ecs.SetOrder(typeof(global::Gathering), typeof(global::Ordered), [], []),
+            new global::Tralys.Ecs.SetOrder(typeof(global::Ordered), null, [], []),
+            new global::Tralys.Ecs.SetOrder(typeof(global::Settling), typeof(global::Ordered), [typeof(global::Gathering)], []),
+            new global::Tralys.Ecs.SetOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Cleanup), null, [], []),
+            new global::Tralys.Ecs.SetOrder(typeof(global::Tralys.Ecs.Aot.Smoke.Examples.Simulation), null, [], []),
+            new global::Tralys.Ecs.SetOrder(typeof(global::Work), null, [], []),
+        ];
 
     static global::Tralys.Ecs.ComponentDescriptor D0() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Clock>(

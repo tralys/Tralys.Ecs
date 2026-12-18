@@ -133,6 +133,31 @@ public sealed partial class OrderingTests
         await Assert.That(rejected.Problems[0]).Contains(nameof(Eager));
     }
 
+    [SystemSet]
+    sealed class Settled;
+
+    [SystemSet, Before<Settled>]
+    sealed class Settling;
+
+    [Schedule, Set<Settled>, Set<Settling>]
+    sealed partial class Backwards;
+
+    [System]
+    sealed partial class Hasty(List<string> log) : Logged(log);
+
+    [Test]
+    public async Task A_listed_sets_own_edge_against_the_set_order_fails_the_build_for_members_configured_into_it()
+    {
+        using var world = Worlds.Create();
+        var builder = new ScheduleBuilder<Tick>(Backwards.Declaration);
+        builder.Add(new Hasty([]), c => c.InSet<Settling>());
+
+        var rejected = Assert.Throws<ScheduleBuildException>(() => builder.Build(world));
+
+        await Assert.That(rejected.Problems.Count).IsEqualTo(1);
+        await Assert.That(rejected.Problems[0]).Contains($"set {nameof(Settling)} declares");
+    }
+
     const TUnit.Assertions.Enums.CollectionOrdering Ordered = TUnit
         .Assertions
         .Enums

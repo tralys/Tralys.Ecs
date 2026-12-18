@@ -353,6 +353,7 @@ static class ModuleEmitter
         string assembly,
         IReadOnlyList<TypeModel> types,
         IReadOnlyList<InstanceModel> instances,
+        IReadOnlyList<string> sets,
         EquatableArray<string> referenced
     )
     {
@@ -366,7 +367,7 @@ static class ModuleEmitter
         writer.Line($"namespace {Namespace(assembly)};");
         writer.Line();
         writer.Line(
-            $"/// <summary>The components {assembly} declares. Pass <c>All</c> to <c>Registry.Build</c>.</summary>"
+            $"/// <summary>The components and system sets {assembly} declares. Pass <c>All</c> to <c>Registry.Build</c>.</summary>"
         );
         using (writer.Block("public static class EcsModule"))
         {
@@ -382,7 +383,7 @@ static class ModuleEmitter
             writer.Line("const bool Optimized = true;");
             writer.Line("#endif");
             writer.Line(
-                $"public static readonly global::Tralys.Ecs.ComponentModule Module = new(\"{assembly}\", [{string.Join(", ", calls)}], optimized: Optimized);"
+                $"public static readonly global::Tralys.Ecs.ComponentModule Module = new(\"{assembly}\", [{string.Join(", ", calls)}], {(sets.Count == 0 ? "[]" : "Sets()")}, optimized: Optimized);"
             );
             writer.Line();
             writer.Line(
@@ -391,6 +392,21 @@ static class ModuleEmitter
             writer.Line(
                 $"public static readonly global::Tralys.Ecs.ComponentModule[] All = [Module{string.Concat(referenced.Items.Select(r => $", .. global::{r}.EcsModule.All"))}];"
             );
+            if (sets.Count > 0)
+            {
+                writer.Line();
+                writer.Line("static global::Tralys.Ecs.SetOrder[] Sets() =>");
+                using (writer.Indented())
+                {
+                    writer.Line("[");
+                    using (writer.Indented())
+                    {
+                        foreach (var set in sets)
+                            writer.Line(set + ",");
+                    }
+                    writer.Line("];");
+                }
+            }
 
             n = 0;
             foreach (var type in types)

@@ -51,16 +51,38 @@ public sealed partial class ScheduleOwnershipTests
         protected override void OnRun(in RunContext context) => context.World.Destroy(Target);
     }
 
+    [System]
+    sealed partial class LateReaper : SystemBase
+    {
+        public Entity Target;
+
+        protected override void OnRun(in RunContext context) => context.World.Destroy(Target);
+    }
+
+    [SystemSet]
+    sealed class Reaping;
+
+    [
+        Schedule,
+        Set<Reaping>,
+        PlaybackPoint("Reap", After = typeof(Reaper), FinalizesDestroys = true)
+    ]
+    sealed partial class Midway;
+
     [Test]
-    public async Task Running_a_set_leaves_finalising_to_the_schedule_s_point()
+    public async Task Running_a_set_leaves_finalising_to_the_schedule_s_point_between_its_systems()
     {
         using var world = Worlds.Create();
         var reaper = new Reaper { Target = world.Create() };
-        var builder = new ScheduleBuilder<Tick>(SettlingSchedule.Declaration);
-        builder.Add(reaper, c => c.InSet<SettleLast>());
+        var late = new LateReaper { Target = world.Create() };
+        var builder = new ScheduleBuilder<Tick>(Midway.Declaration);
+        builder.Add(reaper, c => c.InSet<Reaping>());
+        builder.Add(late, c => c.InSet<Reaping>());
 
-        builder.Build(world).RunSet<SettleLast>(new Tick(0));
+        builder.Build(world).RunSet<Reaping>(new Tick(0));
 
-        await Assert.That(world.StateOf(reaper.Target)).IsEqualTo(LifecycleState.PendingDestroy);
+        await Assert
+            .That((world.StateOf(reaper.Target), world.StateOf(late.Target)))
+            .IsEqualTo((LifecycleState.Dead, LifecycleState.PendingDestroy));
     }
 }

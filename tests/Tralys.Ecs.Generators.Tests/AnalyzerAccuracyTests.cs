@@ -1695,6 +1695,54 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task Only_the_sets_on_a_nesting_cycle_are_reported_and_a_set_sitting_in_one_is_not()
+    {
+        var lines = await Lines(
+            new SystemOrderingAnalyzer(),
+            """
+            [SystemSet, InSet<Loop>] public sealed class Feeder;
+            [SystemSet, InSet<Back>] public sealed class Loop;
+            [SystemSet, InSet<Loop>] public sealed class Back;
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo([
+                "[SystemSet, InSet<Back>] public sealed class Loop;",
+                "[SystemSet, InSet<Loop>] public sealed class Back;",
+            ]);
+    }
+
+    [Test]
+    public async Task A_set_naming_what_its_module_cannot_is_described_by_the_types_holding_it()
+    {
+        var ids = await Generated(
+            """
+            public static partial class Phases
+            {
+                [SystemSet] sealed class Hidden;
+                [SystemSet] sealed class Quiet;
+                [SystemSet, InSet<Hidden>, After<Quiet>] public sealed class Late;
+                static partial class Depths
+                {
+                    [SystemSet, InSet<Hidden>] sealed class Deep;
+                }
+            }
+            [System, InSet<Phases.Late>]
+            public sealed partial class Mover : SystemBase
+            {
+                protected override void OnRun(in RunContext context) { }
+            }
+            [Schedule, Set<Phases.Late>]
+            public sealed partial class Game;
+            """
+        );
+
+        await Assert.That(ids).IsEmpty();
+    }
+
+    [Test]
     public async Task A_repeated_point_name_or_a_second_finalising_point_is_an_error()
     {
         var ids = await Generated(

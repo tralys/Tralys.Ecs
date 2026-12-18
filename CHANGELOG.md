@@ -5,6 +5,126 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Each assembly's generated module describes the sets it declares, with each one's parent set and its `[After]` and
+  `[Before]` edges (`ComponentModule.Sets`, `Registry.FindSet`). A system descriptor names only its own set, a schedule
+  only the sets it lists, and the plan follows each chain through the world's registry. A schedule or system can use a
+  library's public set nested in an internal one, and a set's edges reach members that joined it through
+  `SystemConfig.InSet`. A schedule build fails on a set no module of the world's registry describes, and
+  `Registry.Build` on a set two modules describe. A library built by an earlier generator must be rebuilt.
+- Listing a set and a set holding it fails the schedule build whatever its members declare. A generic or file-local set
+  is TECS0059, and a set the module cannot name requires its holding types to be partial (TECS0001).
+
+- `EntityWatch.Poll` advances `World.Version` as a change sample does, so a write after a poll always reads as a change,
+  and it throws inside a partitioned query run.
+- An `[OrderedIndex]` over a `string` key orders ordinally, never by the current culture.
+- A null reference key leaves its entity out of a `[UniqueIndex]` or `[MultiIndex]`, as a `KeyFrom` returning false does.
+- `Schedule.RunSet` finalises pending destroys at its end unless a finalising point inside the set's range does it.
+- The layout key reads a referenced struct's field offsets as compiled, explicit layout included, so a capture image of
+  a component that holds a struct from another assembly (`Vector3`, a `ValueTuple`, a library struct) written by an
+  earlier version is refused once.
+- TECS0042 reports `[Enableable]`, `[Singleton]`, `[ReplaceOnly]` or sparse storage on a relation or rows type, and
+  `[ReplaceOnly]` on a tag, where they do nothing.
+- TECS0034 reports any member a view part emits (`TryGet{Part}`, `Edit{Part}`, …) whose name the view, a type
+  parameter, a member every view has (`Entity`, `IsLive`) or an earlier part already takes; a required tag part emits
+  nothing, so it clashes with nothing. A view or type parameter named like a member every view has is TECS0042.
+- A `[ComponentInstance]` takes its definition's `SchemaVersion` unless it sets its own.
+- TECS0005 reports a component field of a class type whose fields, or its base classes' fields, hold an `Entity`.
+- `RunX` keeps a `[Arg]` parameter's default value and `params`.
+- TECS0032 requires a must-dispose passed by `ref` to be disposed by the caller after the call, and a handle written
+  through a `ref` local is owed by the storage it points at.
+- TECS0051 and TECS0054 check a collection expression as the construction, `Add` and builder calls it makes.
+- TECS0058 ignores doc-comment `cref`s, and TECS0019 names every local function on the path to the world.
+- A generic component's private `Entity` or `BufferHandle` field, at any depth, compiles instead of reporting TECS0008.
+- `Clear`, `Reset` and `Restore` run every attachment hook when one throws, then throw it, or an `AggregateException`
+  when several did.
+- Observer registration and removal throw inside a partitioned query body and, with `WorldOptions.CheckThread`, off the
+  owner thread, as `Scratch.Rent` now does too; `Rent` throws `ArgumentOutOfRangeException` for a negative length.
+- `RunParallelFor` and `ReduceParallelFor` run a fresh copy of the kernel for each listed entity, as `RunParallel` does
+  per chunk, and no longer write it back to the caller.
+- An ordered index compares strings inside tuple and nullable keys ordinally too; generated ordered keys implement
+  `IIndexOrder<TKey>`, which `IndexFactory.Ordered` requires. TECS0006 checks each item of an ordered tuple key.
+- A row with a null key is refused with `ArgumentException` before anything is stored, and a lookup by a null key
+  finds nothing.
+- An index or row key that throws, from its `KeyFrom` or from its own `Equals`, `GetHashCode` or order, leaves its
+  entity out of that index and every store whole. A playback, a walk's close or a batch's close applies the rest and
+  throws at the end; any other write throws once it has finished, with its conflicts; `Restore` and `Extract` report
+  it in `RestoreResult.KeyFailures` and `ExtractResult.KeyFailures`. A row whose key throws as it is added is refused
+  before anything is stored, and a `RowEdit` whose key comparison throws restores the row. An ordered key that throws
+  against itself is refused.
+- A batched `Destroy` no longer waits for playback because another entity has a row write waiting, and a batch whose
+  entity a walk changed while it was open waits for playback with the walk's records.
+- `Commands.Set`, `Add<T>` and `Create<TBundle>` document that a requirement is judged by the state the playback round
+  ends in, and `CancelDestroy` what its return means when it records.
+
+### Fixed
+
+- Disposing an `Edit` after a structural change threw before stamping and reindexing its write, leaving the index stale.
+  It now stamps and reindexes the entity's value, then throws.
+- A `ScratchBuffer` never disposed kept its rental in the world for good, and renting more than 2^30 elements
+  overflowed.
+- A parallel run whose reindex hit a key that threw from its own `Equals`, `GetHashCode` or `CompareTo` dropped its
+  recorded commands and the rest of its index edits. Every edit now joins, then the run throws.
+- A row with a null key could be counted and stamped before the store threw, leaving it half-added.
+- An ordered tuple key holding an item with no order, such as `Entity`, compiled and threw on a tie.
+- `ReduceParallel` kept its last accumulators, and whatever they referenced, alive in the query.
+- `WorkerPool` woke parked workers more often than it had work for them.
+- The layout key skipped a referenced struct's private field named like a reference-assembly placeholder (`_dummy`,
+  a backing field), so a change to it went unnoticed.
+- Disposing an `EntityBatch` applied what a walk run while it was open had recorded, instead of leaving it for the next
+  playback.
+- A key whose own `Equals`, `GetHashCode` or order threw could leave an index entry unlinked yet still held, or keep
+  an overwritten value's old key; a `Destroy` whose descendant's key threw stopped before marking the later siblings.
+- A `KeyFrom` that threw during a playback dropped the whole round, and a removed value's buffers were freed while the
+  round was still folding, so a round that stopped early lost them. A dropped round now restores singleton holders and
+  index entries from storage.
+
+- `CancelDestroy` of a child whose ancestor had a change waiting (an open `Batch`, or an observer's recorded write)
+  applied at once, so the child died with a parent destroy recorded before it, or was unparented by a reparent still
+  waiting. It now waits behind its ancestors' waiting destroys, cancels and reparents.
+- `EntityWatch.Poll` reported `Unchanged` for a second write made at the version it had already read.
+- A null `string` key in a `[UniqueIndex]` or `[MultiIndex]` threw after the write, leaving the index half-linked.
+- A restored `Entity?` field whose target was gone, or outside the captured subset, kept `HasValue` true with a null
+  handle.
+- A destroy observer that kept recording destroys looped the playback forever; it now counts toward
+  `MaxPlaybackRounds` and throws.
+- A nested `Collect` whose predicate recorded a destroy or detach of a collected entity still ran its act on it.
+- Disposing two copies of a `ScratchBuffer` pooled one array twice, so later rentals aliased.
+- `RunSet` never finalised destroys when the schedule's only finalising point lay outside the set.
+- A set's own `[After]`/`[Before]` edges were lost, along with the refusal of an edge against the set order, when its
+  members joined through `SystemConfig.InSet`.
+- A system holding a `Lookup<T>` in an auto-property generated code that did not compile.
+- A query or `[Collect]` act named with a keyword (`@checked`) generated code that did not compile.
+- A generic component holding an `Entity` through a `Link<T>` property got a false TECS0008.
+- The layout key missed offset changes in a referenced explicit-layout struct, so an image written before them was
+  read without refusal.
+- `IndexConflictException.Index` and `ChunkView.WriteUntracked` documented what they do not do.
+- Ownership: a `[Writes]` class holding a `RefLookup<T>` field got an unsuppressable TECS0051/TECS0054; `[Writes]` on a
+  property accessor was ignored instead of refused (TECS0056).
+- TECS0011 flagged a placeholder stored in a local span or array, and missed one escaping through a conditional, tuple,
+  constructor argument or initializer.
+- TECS0032 missed a must-dispose returned by a property or handed out through an `out` parameter, and counted one used
+  as a switch's governing value as disposed.
+- TECS0019 missed a borrow held in a ref struct or returned by a ref helper, a world reached through a chain of local
+  functions or passed as `object`, and a stale borrow read in a `catch` after a move inside the `try`.
+- TECS0059 reported every set upstream of a cycle as nested in itself.
+- TECS0011 missed a placeholder escaping through `??=`, a chained or deconstructing assignment, a property set in an
+  initializer, a later read of a tuple element or of a field of a value built around it, a `ref` local into outside
+  storage, or an external constructor or indexer.
+- TECS0019 reported a ref struct's other borrows as stale after one of them was taken again, and any call taking a
+  plain `record`.
+- The effect closure charged `a?.Invoke()` on a delegate parameter with every matching delegate in the assembly, and a
+  `foreach` over an array with every enumerator.
+
+### Removed
+
+- `SystemDescriptor.Parallel`: it missed parallel runs made through a helper or from another assembly, and counted
+  forms that never use the executor. `SystemOrder.Sets` and the constructors of `SystemOrder`, `SetOrder` and
+  `ComponentModule` that carried chains give way to the forms above.
+
 ## [0.6.2] - 2026-12-10
 
 ### Added

@@ -80,8 +80,33 @@ public sealed class EcsGenerator : IIncrementalGenerator
                         .OrderBy(n => n, StringComparer.Ordinal),
                 ])
         );
+        var sets = context
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                Symbols.SystemSet,
+                static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
+                static (ctx, _) => SetEmitter.Build(ctx)
+            )
+            .WhereNotNull();
         context.RegisterSourceOutput(
-            placeless.Combine(instances).Combine(assembly).Combine(referenced),
+            sets,
+            static (ctx, set) =>
+            {
+                foreach (var problem in set.Problems.Items)
+                    problem.Report(ctx);
+            }
+        );
+        var described = sets.Where(static set => set.Problems.Items.IsEmpty)
+            .Collect()
+            .Select(
+                static (all, _) =>
+                    new EquatableArray<SetModel>([
+                        .. all.OrderBy(set => set.FullName, StringComparer.Ordinal),
+                    ])
+            );
+        context.RegisterSourceOutput(described, SetEmitter.Emit);
+
+        context.RegisterSourceOutput(
+            placeless.Combine(instances).Combine(assembly).Combine(referenced).Combine(described),
             EmitModule
         );
 
@@ -124,9 +149,8 @@ public sealed class EcsGenerator : IIncrementalGenerator
                 static (all, _) =>
                     new EquatableArray<SetMember>([
                         .. all
-                            .Items.Where(s => s.Public)
-                            .Select(s => s.Member)
-                            .OfType<SetMember>()
+                            .Items.Where(s => !s.Published.Items.IsEmpty)
+                            .Select(s => new SetMember(s.FullName, s.DisplayName, s.Published))
                             .OrderBy(s => s.FullName, StringComparer.Ordinal),
                     ])
             ),
@@ -293,14 +317,22 @@ public sealed class EcsGenerator : IIncrementalGenerator
         SourceProductionContext context,
         (
             (
-                (EquatableArray<TypeModel> Types, EquatableArray<InstanceModel> Instances) Declared,
-                string Assembly
-            ) Own,
-            EquatableArray<string> Referenced
+                (
+                    (
+                        EquatableArray<TypeModel> Types,
+                        EquatableArray<InstanceModel> Instances
+                    ) Declared,
+                    string Assembly
+                ) Own,
+                EquatableArray<string> Referenced
+            ) Module,
+            EquatableArray<SetModel> Sets
         ) all
     )
     {
-        var input = all.Own;
+        var input = all.Module.Own;
+        var referenced = all.Module.Referenced;
+        var sets = SetEmitter.ModuleOrders(all.Sets);
         var types = input
             .Declared.Types.Items.Where(t => t.CanEmit && !t.IsGenericDefinition)
             .OrderBy(t => t.DisplayName, StringComparer.Ordinal)
@@ -322,11 +354,11 @@ public sealed class EcsGenerator : IIncrementalGenerator
             )
                 instances.Add(instance);
         }
-        if (types.Count == 0 && instances.Count == 0 && all.Referenced.Items.IsEmpty)
+        if (types.Count == 0 && instances.Count == 0 && referenced.Items.IsEmpty && sets.Count == 0)
             return;
         context.AddSource(
             "EcsModule.g.cs",
-            ModuleEmitter.Module(input.Assembly, types, instances, all.Referenced)
+            ModuleEmitter.Module(input.Assembly, types, instances, sets, referenced)
         );
     }
 
