@@ -48,7 +48,7 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         };
         if (type is null || by is null || Consequence(type) is not { } lost)
             return;
-        var followed = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var followed = new Dictionary<(ISymbol, IOperation), bool>();
         if (
             context.Operation is IArgumentOperation output
                 ? Stored(Declared(output.Value), [], output, followed)
@@ -66,8 +66,11 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
         );
     }
 
+    // An auto-property hands out what it holds, which is owed where it was stored.
     static bool Read(IPropertyReferenceOperation property) =>
-        property.Parent switch
+        property.Property.GetMethod is { } get
+        && !ValueFlow.IsAuto(get)
+        && property.Parent switch
         {
             IAssignmentOperation assignment => assignment.Target != property,
             INameOfOperation => false,
@@ -95,14 +98,18 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
     static bool HandedOn(
         IOperation operation,
         ImmutableArray<ISymbol> path,
-        HashSet<ISymbol> followed
+        Dictionary<(ISymbol, IOperation), bool> followed
     )
     {
-        while (operation.Parent is { } outer && Yields(outer, operation))
+        while (operation.Parent is { } outer && ValueFlow.Passes(outer, operation))
             operation = outer;
         switch (operation.Parent)
         {
-            case IArgumentOperation { Parameter.RefKind: RefKind.Out }:
+            // A callee cannot dispose what it takes by readonly reference.
+            case IArgumentOperation
+            {
+                Parameter.RefKind: RefKind.Out or RefKind.In or RefKind.RefReadOnlyParameter
+            }:
                 return false;
             case IUsingOperation or IReturnOperation or IArgumentOperation:
                 return true;
@@ -122,27 +129,100 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             case ISimpleAssignmentOperation { Target: var target } assignment
                 when assignment.Value == operation:
                 return Stored(target, path, assignment, followed);
+            case IIsPatternOperation match when match.Value == operation:
+                return Matched([(match.Pattern, null)], path, followed);
+            case ISwitchOperation switched when switched.Value == operation:
+                return Matched(
+                    switched
+                        .Cases.SelectMany(section => section.Clauses)
+                        .OfType<IPatternCaseClauseOperation>()
+                        .Select(clause => (clause.Pattern, clause.Guard)),
+                    path,
+                    followed
+                );
+            case ISwitchExpressionOperation switched when switched.Value == operation:
+                return Matched(
+                    switched.Arms.Select(arm => (arm.Pattern, arm.Guard)),
+                    path,
+                    followed
+                );
             default:
                 return false;
         }
     }
 
-    static bool Yields(IOperation outer, IOperation inner) =>
-        outer switch
+    static bool Matched(
+        IEnumerable<(IPatternOperation Pattern, IOperation? Guard)> cases,
+        ImmutableArray<ISymbol> path,
+        Dictionary<(ISymbol, IOperation), bool> followed
+    )
+    {
+        foreach (var (pattern, guard) in cases)
         {
-            IConversionOperation => true,
-            IConditionalOperation conditional => inner == conditional.WhenTrue
-                || inner == conditional.WhenFalse,
-            ISwitchExpressionArmOperation arm => inner == arm.Value,
-            ISwitchExpressionOperation => inner is ISwitchExpressionArmOperation,
+            if (Asks(pattern, hasValue: false))
+                continue;
+            if (!Bound(pattern, path).ToArray().Any(held => LaterHandedOn(held, pattern, followed)))
+                return false;
+            if (guard is null && Covers(pattern))
+                return true;
+        }
+        return false;
+    }
+
+    static IEnumerable<HeldValue> Bound(IPatternOperation pattern, ImmutableArray<ISymbol> path)
+    {
+        foreach (var (local, members) in ValueFlow.Declared(pattern))
+        {
+            if (
+                members.Length <= path.Length
+                && members
+                    .Zip(
+                        path,
+                        (member, held) => member is not null && HeldValue.SameMember(member, held)
+                    )
+                    .All(same => same)
+            )
+                yield return new HeldValue(local, path.RemoveRange(0, members.Length));
+        }
+    }
+
+    // A scope refused only for having no value needs no dispose.
+    static bool Covers(IPatternOperation pattern) =>
+        pattern switch
+        {
+            IDeclarationPatternOperation or IDiscardPatternOperation => true,
+            INegatedPatternOperation negated => Covers(negated.Pattern),
+            IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.And } both => Covers(
+                both.LeftPattern
+            ) && Covers(both.RightPattern),
+            IRecursivePatternOperation { DeconstructionSubpatterns.IsEmpty: true } recursive =>
+                Asks(recursive, hasValue: true)
+                    || recursive.PropertySubpatterns.All(part => Covers(part.Pattern)),
             _ => false,
         };
+
+    static bool Asks(IPatternOperation pattern, bool hasValue) =>
+        pattern
+            is IRecursivePatternOperation
+            {
+                DeconstructionSubpatterns.IsEmpty: true,
+                PropertySubpatterns: { Length: 1 } parts
+            }
+        && parts[0]
+            is {
+                Member: IPropertyReferenceOperation { Property.Name: "HasValue" },
+                Pattern: IConstantPatternOperation
+                {
+                    Value.ConstantValue: { HasValue: true, Value: bool asked }
+                }
+            }
+        && asked == hasValue;
 
     static bool Stored(
         IOperation target,
         ImmutableArray<ISymbol> path,
         IOperation at,
-        HashSet<ISymbol> followed
+        Dictionary<(ISymbol, IOperation), bool> followed
     ) =>
         HeldValue.Of(target, path) is { Variable: not ILocalSymbol { IsUsing: true } } held
             ? LaterHandedOn(held, at, followed)
@@ -153,10 +233,25 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                 or IFieldReferenceOperation
                 or IPropertyReferenceOperation;
 
-    static bool LaterHandedOn(HeldValue held, IOperation from, HashSet<ISymbol> followed)
+    static bool LaterHandedOn(
+        HeldValue held,
+        IOperation from,
+        Dictionary<(ISymbol, IOperation), bool> followed
+    )
     {
-        if (!followed.Add(held.Variable))
-            return false;
+        var key = (held.Variable, from);
+        if (followed.TryGetValue(key, out var known))
+            return known;
+        followed[key] = true;
+        return followed[key] = SettledFrom(held, from, followed);
+    }
+
+    static bool SettledFrom(
+        HeldValue held,
+        IOperation from,
+        Dictionary<(ISymbol, IOperation), bool> followed
+    )
+    {
         var root = from;
         while (root.Parent is not null)
             root = root.Parent;
@@ -197,6 +292,9 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
             IMethodBodyOperation body => ControlFlowGraph.Create(body),
             IConstructorBodyOperation body => ControlFlowGraph.Create(body),
             IBlockOperation block => ControlFlowGraph.Create(block),
+            IFieldInitializerOperation field => ControlFlowGraph.Create(field),
+            IPropertyInitializerOperation property => ControlFlowGraph.Create(property),
+            IParameterInitializerOperation parameter => ControlFlowGraph.Create(parameter),
             _ => null,
         };
 
@@ -266,29 +364,42 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                 Parameter.RefKind: RefKind.Out or RefKind.Ref,
                 Value: var value
             } => held.OverwrittenBy(Declared(value)),
+            IIsPatternOperation match => Declares(match, held),
             _ => false,
         };
+
+    static bool Declares(IIsPatternOperation match, HeldValue held) =>
+        ValueFlow
+            .Declared(match.Pattern)
+            .Any(d => SymbolEqualityComparer.Default.Equals(d.Local, held.Variable));
 
     static ControlFlowBranch? Refused(
         BasicBlock block,
         IOperation value,
         HeldValue held,
         TextSpan assigned
-    ) =>
-        EffectGraph.Unwrap(value)
-            is IInvocationOperation
+    )
+    {
+        bool? refusal = EffectGraph.Unwrap(value) switch
+        {
+            IInvocationOperation
             {
                 TargetMethod.ReturnType.SpecialType: SpecialType.System_Boolean
             } call
-        && call.Arguments.Any(a =>
-            a.Parameter?.RefKind == RefKind.Out
-            && Assigns(a, held)
-            && a.Syntax.Span.Contains(assigned)
-        )
-            ? block.ConditionKind == ControlFlowConditionKind.WhenFalse
+                when call.Arguments.Any(a =>
+                    a.Parameter?.RefKind == RefKind.Out
+                    && Assigns(a, held)
+                    && a.Syntax.Span.Contains(assigned)
+                ) => false,
+            IIsPatternOperation match when Declares(match, held) => match.Pattern
+                is INegatedPatternOperation,
+            _ => null,
+        };
+        return refusal is not { } refused ? null
+            : block.ConditionKind == ControlFlowConditionKind.WhenTrue == refused
                 ? block.ConditionalSuccessor
-                : block.FallThroughSuccessor
-            : null;
+            : block.FallThroughSuccessor;
+    }
 
     enum Step
     {
@@ -339,17 +450,14 @@ public sealed class UndisposedScopeAnalyzer : DiagnosticAnalyzer
                 return false;
             if (step == Step.HandedOn)
                 continue;
-            foreach (var branch in new[] { block.FallThroughSuccessor, block.ConditionalSuccessor })
+            foreach (var branch in ValueFlow.Taken(block))
             {
                 if (
-                    branch
-                        is null
-                            or {
-                                Semantics: ControlFlowBranchSemantics.Throw
-                                    or ControlFlowBranchSemantics.Rethrow
-                                    or ControlFlowBranchSemantics.StructuredExceptionHandling
-                                    or ControlFlowBranchSemantics.Error
-                            }
+                    branch.Semantics
+                        is ControlFlowBranchSemantics.Throw
+                            or ControlFlowBranchSemantics.Rethrow
+                            or ControlFlowBranchSemantics.StructuredExceptionHandling
+                            or ControlFlowBranchSemantics.Error
                     || branch == spared
                 )
                     continue;

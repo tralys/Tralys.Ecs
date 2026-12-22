@@ -36,11 +36,16 @@ public sealed class OwnershipTests
                     public static void Hurt(WorldEntity e) { using var h = e.Edit<Health>(); h.Value.Value--; }
                     public static System.Action<WorldEntity> Later => e => e.Set(new Health());
                     static class Nested { public static void Reset(WorldEntity e) => e.Set(new Health()); }
+                    static Health spare;
+                    [Writes(typeof(Health))] public static ref Health Spare => ref spare;
                 }
 
                 public sealed partial class Outsider
                 {
                     RefLookup<Health> lookup;
+                    RefLookup<Health> Auto { get; set; }
+                    RefLookup<Health> Computed => default;
+                    public static string Name() => nameof(Healer.Spare);
                     public static void Edit(WorldEntity e) { using var h = e.Edit<Health>(); }
                     public static void Replace(WorldEntity e) => e.Set(new Health());
                     public static void Drop(WorldEntity e) => e.Remove<Health>();
@@ -59,6 +64,7 @@ public sealed class OwnershipTests
             .That(flagged)
             .IsEquivalentTo([
                 "TECS0051 Outsider.lookup",
+                "TECS0051 Outsider.Auto",
                 "TECS0051 Outsider.Edit",
                 "TECS0051 Outsider.Replace",
                 "TECS0051 Outsider.Drop",
@@ -314,6 +320,10 @@ public sealed class OwnershipTests
                 public static void EndUnowned(WorldEntity e) => e.Destroy<Gold>();
                 public static void Pay(WorldEntity e) => e.Set(new Gold());
                 [Writes] public static void End<T>(WorldEntity e) where T : struct, IComponent => e.Destroy<T>();
+                [Writes]
+                public static void Give<TAny, T>(WorldEntity e, T value) where TAny : IComponent where T : struct, TAny =>
+                    e.Set(value);
+                public static void GiveHealth(WorldEntity e) => Give<IComponent, Health>(e, new Health());
                 [Writes(Lifetime = true)]
                 public static void EndLife<T>(WorldEntity e) where T : struct, IComponent => e.Destroy<T>();
                 public static void EndThrough(WorldEntity e) => EndLife<Gold>(e);
@@ -332,6 +342,7 @@ public sealed class OwnershipTests
                 "TECS0051 Fixture.EndHealth",
                 "TECS0051 Fixture.EndUnowned",
                 "TECS0054 Fixture.End",
+                "TECS0051 Fixture.GiveHealth",
                 "TECS0051 Fixture.EndThrough",
                 "TECS0051 Fixture.Stock",
                 "TECS0051 Fixture.Follow",
@@ -382,7 +393,13 @@ public sealed class OwnershipTests
 
                 public sealed class Op { [Writes(typeof(Health))] public static Op operator +(Op a, Op b) => a; }
 
-                public sealed class Pattern { [Writes(typeof(Health))] public void Deconstruct(out int a) => a = 0; }
+                public sealed class Pattern
+                {
+                    static int spare;
+                    [Writes(typeof(Health))] public void Deconstruct(out int a) => a = 0;
+                    [Writes(typeof(Health))] public ref int GetPinnableReference() => ref spare;
+                    [Writes(typeof(Health))] public void Dispose(World w, Entity e) => w.Set(e, new Health());
+                }
 
                 public sealed class Meter(WorldEntity e)
                 {
@@ -406,6 +423,7 @@ public sealed class OwnershipTests
                 "TECS0056 Lambdas.Make",
                 "TECS0056 Op.op_Addition",
                 "TECS0056 Pattern.Deconstruct",
+                "TECS0056 Pattern.GetPinnableReference",
                 "TECS0056 Meter.Level",
             ]);
         await Assert.That(flagged).Contains("TECS0051 Constructed.Bypass");
@@ -699,17 +717,247 @@ public sealed class OwnershipTests
                 [Component] public partial struct Inner { public int Value; }
             }
 
-            [Owns<Outer<int>.Inner>] public static class Healer;
+            [Component] public partial struct Cell<T> { public T Value; }
+
+            [Owns<Outer<int>.Inner>, Owns<Cell<int[]>>] public static class Healer;
 
             public static class Outsider
             {
                 public static void Stamp<T>(WorldEntity e) where T : struct => e.Set(new Outer<T>.Inner());
+                public static void StampArray<T>(WorldEntity e) => e.Set(new Cell<T[]>());
             }
             """,
             []
         );
 
-        await Assert.That(flagged).IsEquivalentTo(["TECS0054 Outsider.Stamp"]);
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo(["TECS0054 Outsider.Stamp", "TECS0054 Outsider.StampArray"]);
+    }
+
+    [Test]
+    public async Task Tuple_element_names_and_dynamic_do_not_make_another_type()
+    {
+        const string writes = """
+            public static class Outsider
+            {
+                public static void Named(WorldEntity e) => e.Set(new Cell<(int X, int Y)>());
+                public static void Nested(WorldEntity e) => e.Set(new Outer<(int X, int Y)[]>.Inner());
+                public static void Dynamic(WorldEntity e) => e.Set(new Cell<dynamic>());
+                [Writes(typeof(Cell<(int, int)>))]
+                public static void Marked(WorldEntity e) => e.Set(new Cell<(int X, int Y)>());
+            }
+            """;
+        var source = """
+            using Tralys.Ecs;
+            namespace App;
+            [Component] public partial struct Cell<T> { public T Value; }
+            public partial class Outer<T> { [Component] public partial struct Inner { public int Value; } }
+
+            [Owns<Cell<(int, int)>>, Owns<Outer<(int, int)[]>.Inner>, Owns<Cell<object>>]
+            public static class Owner;
+
+            """;
+        string[] expected =
+        [
+            "TECS0051 Outsider.Named",
+            "TECS0051 Outsider.Nested",
+            "TECS0051 Outsider.Dynamic",
+        ];
+
+        await Assert.That(await Flagged("Owned", source + writes, [])).IsEquivalentTo(expected);
+        await Assert
+            .That(
+                await Flagged(
+                    "Referencing",
+                    "using Tralys.Ecs;\nusing App;\n" + writes,
+                    [Reference("Owned", source)]
+                )
+            )
+            .IsEquivalentTo(expected);
+    }
+
+    [Test]
+    public async Task A_closed_generic_belongs_to_the_assembly_that_declares_it()
+    {
+        var generic = Reference(
+            "Generic",
+            """
+            using Tralys.Ecs;
+            namespace App;
+            [Component] public partial struct Hash<T> where T : struct { public int Value; }
+            """
+        );
+        var declarer = Reference(
+            "Declarer",
+            """
+            using Tralys.Ecs;
+            [assembly: ComponentAuthority("Library")]
+            [assembly: ComponentInstance<App.Hash<App.Theirs>>]
+            namespace App;
+            public struct Theirs;
+            """,
+            generic
+        );
+
+        var flagged = await Flagged(
+            "Library",
+            """
+            using Tralys.Ecs;
+            [assembly: ComponentInstance<App.Hash<App.Mine>>]
+            namespace App;
+            public struct Mine;
+            [Owns<Hash<Mine>>, Owns<Hash<Theirs>>] public static class Hasher;
+            [Owns<Entity>] public static class Lifetimes;
+            public static class Outsider
+            {
+                public static void Mine(WorldEntity e) => e.Set(new Hash<Mine>());
+                public static void Theirs(WorldEntity e) => e.Set(new Hash<Theirs>());
+            }
+            """,
+            [generic, declarer]
+        );
+        var unowned = await Flagged(
+            "Unowned",
+            """
+            using Tralys.Ecs;
+            [assembly: ComponentInstance<App.Hash<App.Mine>>]
+            namespace App;
+            public struct Mine;
+            [Owns<Entity>] public static class Lifetimes;
+            public static class Outsider { public static void End(WorldEntity e) => e.Destroy<Hash<Mine>>(); }
+            """,
+            [generic]
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo(["TECS0051 Outsider.Mine", "TECS0051 Outsider.Theirs"]);
+        await Assert.That(unowned).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_source_file_marked_generated_is_checked_as_any_other()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            "// <auto-generated/>\n"
+                + Components
+                + """
+                [Owns<Health>] public static class Healer;
+
+                public partial class Outsider
+                {
+                    RefLookup<Health> lookup;
+                    [Query] static void Walk(ref Health health) { }
+                    [Writes(typeof(Health))] public virtual void Hurt(WorldEntity e) => e.Set(new Health());
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0051 Outsider.lookup",
+                "TECS0051 Outsider.Walk",
+                "TECS0056 Outsider.Hurt",
+            ]);
+    }
+
+    [Test]
+    public async Task An_index_from_the_end_a_range_and_a_list_pattern_are_checked_as_the_members_they_call()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + """
+                [Owns<Health>] public static class Healer;
+
+                public sealed class Slots(WorldEntity e)
+                {
+                    public int Length => 3;
+                    [Writes(typeof(Health))] public int this[int i] { get => i; set => e.Set(new Health()); }
+                    [Writes(typeof(Health))] public int Slice(int start, int length) { e.Set(new Health()); return start; }
+                }
+
+                public static class Outsider
+                {
+                    public static void FromEnd(Slots s) => s[^1] = 2;
+                    public static int Range(Slots s) => s[..1];
+                    public static bool Listed(Slots s) => s is [1, ..];
+                    public static bool Sliced(Slots s) => s is [.. var rest];
+                    public static bool Counted(Slots s) => s is [_, ..];
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0051 Outsider.FromEnd",
+                "TECS0051 Outsider.Range",
+                "TECS0051 Outsider.Listed",
+                "TECS0051 Outsider.Sliced",
+            ]);
+    }
+
+    [Test]
+    public async Task A_generic_struct_holding_a_handle_of_its_type_parameter_is_checked_where_it_is_closed()
+    {
+        var flagged = await Flagged(
+            "Owned",
+            Components
+                + """
+                public readonly struct Table<T>(World w) where T : struct, IComponent
+                {
+                    readonly RefLookup<T> lookup = new(w);
+                    [Writes] public void Put(Entity e, in T value) => lookup.Replace(e, value);
+                    public void Leak(Entity e, in T value) => lookup.Replace(e, value);
+                }
+
+                public struct Pair<T>(World w) where T : struct, IComponent { Table<T> table = new(w); }
+
+                public struct Ambient<T> where T : struct, IComponent
+                {
+                    RefLookup<T> lookup;
+                    public static World World;
+                    public Ambient() => lookup = new(World);
+                }
+
+                public class Kept<T> where T : struct, IComponent { RefLookup<T> lookup; }
+
+                [Owns<Health>]
+                public sealed class Healer
+                {
+                    Table<Health> table;
+                    public static object Hold(World w) => new Pair<Health>(w);
+                }
+
+                public sealed class Outsider
+                {
+                    Table<Health> table;
+                    Table<Gold> gold;
+                    public static object Hold(World w) => new Pair<Health>(w);
+                    public static object Pay(World w) => new Pair<Gold>(w);
+                    public static object Open<T>(World w) where T : struct, IComponent => new Table<T>(w);
+                    [Writes] public static object Marked<T>(World w) where T : struct, IComponent => new Table<T>(w);
+                }
+                """,
+            []
+        );
+
+        await Assert
+            .That(flagged)
+            .IsEquivalentTo([
+                "TECS0054 Table.Leak",
+                "TECS0054 Ambient..ctor",
+                "TECS0054 Kept.lookup",
+                "TECS0051 Outsider.table",
+                "TECS0051 Outsider.Hold",
+                "TECS0054 Outsider.Open",
+            ]);
     }
 
     [Test]
@@ -909,9 +1157,13 @@ public sealed class OwnershipTests
         "VisitEntity",
     ];
 
-    static MetadataReference Reference(string name, string source)
+    static MetadataReference Reference(
+        string name,
+        string source,
+        params MetadataReference[] references
+    )
     {
-        var compilation = GeneratorHarness.Compile(name, source, []);
+        var compilation = GeneratorHarness.Compile(name, source, references);
         var errors = compilation
             .GetDiagnostics()
             .Where(d => d.Severity == DiagnosticSeverity.Error)

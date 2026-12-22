@@ -43,14 +43,14 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
 
         if (
             type.TypeKind != TypeKind.Interface
-            && type.AllInterfaces.Any(i => Symbols.Is(i, Symbols.IComponent))
+            && type.AllInterfaces.FirstOrDefault(IsMarker) is { } marker
         )
             context.ReportDiagnostic(
                 Diagnostic.Create(
                     Diagnostics.UndeclaredComponent,
                     location,
                     Symbols.Name(type),
-                    "IComponent",
+                    marker.Name,
                     "declare it [Component], [Tag], [Relation] or [Rows] and let the generator add the interface"
                 )
             );
@@ -71,11 +71,7 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
             if (
                 context.SemanticModel.GetTypeInfo(entry.Type, context.CancellationToken).Type
                     is INamedTypeSymbol { TypeKind: TypeKind.Interface } marker
-                && Symbols.InRuntime(marker)
-                && (
-                    Symbols.Is(marker, Symbols.IDeclared)
-                    || Symbols.Implements(marker, Symbols.IDeclared)
-                )
+                && IsMarker(marker)
             )
                 context.ReportDiagnostic(
                     Diagnostic.Create(
@@ -88,6 +84,13 @@ public sealed class ComponentShapeAnalyzer : DiagnosticAnalyzer
                 );
         }
     }
+
+    static bool IsMarker(INamedTypeSymbol contract) =>
+        Symbols.InRuntime(contract)
+        && (
+            Symbols.Is(contract, Symbols.IDeclared)
+            || Symbols.Implements(contract, Symbols.IDeclared)
+        );
 
     static void CheckCategory(
         SymbolAnalysisContext context,

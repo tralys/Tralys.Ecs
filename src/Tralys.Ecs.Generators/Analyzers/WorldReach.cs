@@ -38,7 +38,7 @@ sealed class WorldReach(Compilation compilation)
         if (operation is IFunctionPointerInvocationOperation pointer)
             return new Move(Effects.Moves, pointer.Target.Syntax.ToString(), Anything);
         var move = default(Move);
-        foreach (var callee in EffectGraph.Callees(operation))
+        foreach (var callee in EffectGraph.Callees(operation, compilation))
         {
             var call = Call(callee.Method, callee.Instance, callee.Arguments, captures);
             if (call.Storage != 0)
@@ -60,7 +60,8 @@ sealed class WorldReach(Compilation compilation)
                 ? default
                 : Call(known.Method, known.Receiver, arguments, captures);
         var label = EffectGraph.Name(method);
-        arguments = [.. arguments.Where(a => !Empty(a)).Select(Unconverted)];
+        IOperation[] handed = [.. arguments.Where(a => !Empty(a))];
+        arguments = [.. handed.Select(Unconverted)];
         if (arguments.Any(a => a.Type is { TypeKind: TypeKind.Delegate }))
             return new Move(
                 Effects.Moves,
@@ -77,11 +78,11 @@ sealed class WorldReach(Compilation compilation)
                 : null
             : Trivial(method, arguments)
                 ? null
-                : Dispatched(method, instance)
+                : (Harmless(instance, captures) ? null : Dispatched(method, instance))
                     ?? (
                         Sees(method.ContainingAssembly)
                             ? Reaches(method, receiver, arguments)
-                            : null
+                            : CallsBack(receiver, handed, captures)
                     );
         return why is null ? default : new Move(Effects.Moves, label, why);
     }
@@ -231,8 +232,107 @@ sealed class WorldReach(Compilation compilation)
         && !Symbols.InRuntime(named)
         && Sees(named.ContainingAssembly);
 
-    // Code built without the runtime can reach a world only by calling back through a delegate it is handed.
-    bool Sees(IAssemblySymbol? assembly) =>
+    // Code built without the runtime reaches a world only by calling back into a delegate, an interface or an override.
+    string? CallsBack(
+        IOperation? receiver,
+        IOperation[] handed,
+        IReadOnlyDictionary<CaptureId, IOperation> captures
+    )
+    {
+        if (receiver is not null && Overrides(receiver.Type) && Route(receiver.Type) is { } held)
+            return Through(Operand(receiver), held);
+        foreach (var argument in handed)
+        {
+            if (argument.Parent is not IArgumentOperation { Parameter: { } parameter })
+                continue;
+            var passed = Unconverted(argument);
+            var called = Implementable(parameter.OriginalDefinition.Type);
+            if (
+                (called ? Foreign(passed.Type) : Overrides(passed.Type))
+                && Route(passed.Type) is { } route
+            )
+                return Through(Operand(passed), route);
+            if (called && Unknown(passed, captures))
+                return "any implementation of what it is handed may reach a world";
+        }
+        return null;
+    }
+
+    static bool Implementable(ITypeSymbol type) =>
+        type.TypeKind == TypeKind.Interface
+        || type is ITypeParameterSymbol parameter && parameter.ConstraintTypes.Any(Implementable);
+
+    // What library code makes from inputs that cannot call back cannot either.
+    bool Harmless(IOperation? value, IReadOnlyDictionary<CaptureId, IOperation> captures) =>
+        value is not null
+        && Resolved(Unconverted(value), captures)
+            is IInvocationOperation { Type.TypeKind: TypeKind.Interface } made
+        && !Unknown(made, captures);
+
+    static IOperation Resolved(
+        IOperation value,
+        IReadOnlyDictionary<CaptureId, IOperation> captures
+    )
+    {
+        while (
+            value is IFlowCaptureReferenceOperation reference
+            && captures.TryGetValue(reference.Id, out var captured)
+        )
+            value = Unconverted(captured);
+        return value;
+    }
+
+    bool Unknown(IOperation value, IReadOnlyDictionary<CaptureId, IOperation> captures)
+    {
+        value = Resolved(value, captures);
+        if (value.Type is not { TypeKind: TypeKind.Interface })
+            return false;
+        return value switch
+        {
+            IInvocationOperation { TargetMethod: var method } call => Sees(
+                method.ContainingAssembly
+            )
+                || method.MethodKind == MethodKind.DelegateInvoke
+                || call.Instance is { } instance && Unknown(Unconverted(instance), captures)
+                || call.Arguments.Any(a =>
+                    Unconverted(a.Value) is var input
+                    && (
+                        input.Type is { TypeKind: TypeKind.Delegate }
+                        || Foreign(input.Type) && Route(input.Type) is not null
+                        || Unknown(input, captures)
+                    )
+                ),
+            IPropertyReferenceOperation { Instance: var owner, Property: var property } => Sees(
+                property.ContainingAssembly
+            )
+                || owner is not null && Unknown(Unconverted(owner), captures),
+            _ => true,
+        };
+    }
+
+    bool Overrides(ITypeSymbol? type)
+    {
+        for (
+            var current = type;
+            current is not null && Foreign(current);
+            current = current.BaseType
+        )
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (
+                    member.IsOverride
+                    && Root(member)
+                        is { ContainingType.SpecialType: not SpecialType.System_Object } root
+                    && !Sees(root.ContainingAssembly)
+                )
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    public bool Sees(IAssemblySymbol? assembly) =>
         assembly is not null
         && sees.GetOrAdd(
             assembly,
@@ -250,31 +350,12 @@ sealed class WorldReach(Compilation compilation)
                 && arguments.Any(a => Route(a.Type) is not null)
             )
         )
-        || (
-            method.AssociatedSymbol
-                is IPropertySymbol
-                {
-                    IsAbstract: false,
-                    IsVirtual: false,
-                    IsOverride: false,
-                    IsExtern: false,
-                    IsPartialDefinition: false,
-                    PartialImplementationPart: null,
-                }
-            && method.ContainingType.TypeKind != TypeKind.Interface
-            && (
-                method.IsImplicitlyDeclared
-                || (
-                    method.DeclaringSyntaxReferences.Length == 1
-                    && method.DeclaringSyntaxReferences[0].GetSyntax()
-                        is AccessorDeclarationSyntax { Body: null, ExpressionBody: null }
-                )
-                || (
-                    method.DeclaringSyntaxReferences.IsEmpty
-                    && Symbols.Has(method, Symbols.CompilerGenerated)
-                )
-            )
-        );
+        || ValueFlow.IsAuto(method)
+        || Synthesized(method);
+
+    static bool Synthesized(IMethodSymbol method) =>
+        method is { MethodKind: MethodKind.Ordinary, ContainingType.IsRecord: true }
+        && (method.IsImplicitlyDeclared || Symbols.Has(method, Symbols.CompilerGenerated));
 
     string? Captures(IMethodSymbol local) => captures.GetOrAdd(local, Closure);
 
@@ -356,46 +437,63 @@ sealed class WorldReach(Compilation compilation)
         );
     }
 
-    // A type seen again is already being followed; only whole searches are remembered, since one cut off by a cycle reads null.
-    string? Search(ITypeSymbol type, HashSet<ITypeSymbol> seen)
+    // Members come from the definition, its type parameters standing for arguments already searched, so no search expands for ever.
+    string? Search(ITypeSymbol type, HashSet<ITypeSymbol> seen, bool inside = false)
     {
-        if (holds.TryGetValue(type, out var known))
+        if ((!inside || !Generic(type)) && holds.TryGetValue(type, out var known))
             return known;
-        if (!seen.Add(type))
-            return null;
         switch (type)
         {
             case IArrayTypeSymbol array:
-                return Search(array.ElementType, seen);
+                return Search(array.ElementType, seen, inside);
+            case ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } when inside:
+                return null;
             case ITypeParameterSymbol parameter:
-                return parameter
-                    .ConstraintTypes.Select(c => Search(c, seen))
-                    .FirstOrDefault(route => route is not null);
+                return seen.Add(parameter)
+                    ? parameter
+                        .ConstraintTypes.Select(c => Search(c, seen, inside))
+                        .FirstOrDefault(route => route is not null)
+                    : null;
             case INamedTypeSymbol { TypeKind: TypeKind.Delegate } handler:
                 return Display(handler) + ", a delegate that may call anything";
             case INamedTypeSymbol named:
                 if (Symbols.Implements(named, Symbols.EntityView))
                     return Display(named);
-                foreach (var argument in named.TypeArguments)
+                for (var outer = named; outer is not null; outer = outer.ContainingType)
                 {
-                    if (Search(argument, seen) is { } inner)
-                        return inner;
+                    foreach (var argument in outer.TypeArguments)
+                    {
+                        if (Search(argument, seen, inside) is { } inner)
+                            return inner;
+                    }
                 }
+                if (!seen.Add(named.OriginalDefinition))
+                    return null;
                 if (Symbols.InRuntime(named))
-                    return Exposes(named, seen) ? Display(named) : null;
+                    return Exposes(named.OriginalDefinition, seen) ? Display(named) : null;
                 if (!Sees(named.ContainingAssembly))
                     return null;
                 if (Open(named) is { } open)
                     return open;
-                foreach (var held in Members(named, true))
+                foreach (var held in Members(named.OriginalDefinition, true))
                 {
-                    if (Search(held.Type, seen) is { } route)
+                    if (Search(held.Type, seen, inside: true) is { } route)
                         return Hop(named, held.Name, route);
                 }
                 return null;
             default:
                 return null;
         }
+    }
+
+    static bool Generic(ITypeSymbol type)
+    {
+        for (var outer = type; outer is not null; outer = outer.ContainingType)
+        {
+            if (outer is not INamedTypeSymbol { TypeArguments.IsEmpty: true })
+                return true;
+        }
+        return false;
     }
 
     static string Hop(INamedTypeSymbol type, string member, string route) =>
@@ -467,15 +565,16 @@ sealed class WorldReach(Compilation compilation)
                         || (
                             method.MethodKind == MethodKind.Ordinary
                             && (
-                                Search(method.ReturnType, seen) is not null
+                                Search(method.ReturnType, seen, inside: true) is not null
                                 || method.Parameters.Any(p =>
                                     p.RefKind is RefKind.Out or RefKind.Ref
-                                    && Search(p.Type, seen) is not null
+                                    && Search(p.Type, seen, inside: true) is not null
                                 )
                             )
                         ),
-                    IFieldSymbol field => Search(field.Type, seen) is not null,
-                    IPropertySymbol property => Search(property.Type, seen) is not null,
+                    IFieldSymbol field => Search(field.Type, seen, inside: true) is not null,
+                    IPropertySymbol property => Search(property.Type, seen, inside: true)
+                        is not null,
                     _ => false,
                 };
                 if (reaches)

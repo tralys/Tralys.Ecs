@@ -284,7 +284,7 @@ sealed class EffectGraph
 
     public IEnumerable<Site> Sites(IOperation operation)
     {
-        foreach (var callee in Callees(operation))
+        foreach (var callee in Callees(operation, Compilation))
             yield return Call(callee.Method, callee.Dispatch, callee.Instance?.Type);
         switch (operation)
         {
@@ -361,7 +361,7 @@ sealed class EffectGraph
         }
     }
 
-    public static IEnumerable<Callee> Callees(IOperation operation)
+    public static IEnumerable<Callee> Callees(IOperation operation, Compilation compilation)
     {
         switch (operation)
         {
@@ -377,7 +377,7 @@ sealed class EffectGraph
                 );
                 break;
             case IPropertyReferenceOperation property:
-                foreach (var accessor in Accessors(property))
+                foreach (var accessor in Accessors(property, property.Property))
                     yield return new Callee(
                         accessor,
                         property.Instance,
@@ -413,7 +413,179 @@ sealed class EffectGraph
             case ICompoundAssignmentOperation { OperatorMethod: { } compound } assigned:
                 yield return new Callee(compound, null, [assigned.Target, assigned.Value], false);
                 break;
+            // The handler is stored, not called; a field-like event's own accessors only store it.
+            case IEventAssignmentOperation
+            {
+                EventReference: IEventReferenceOperation { Event: var raised } reference
+            } subscribed
+                when (subscribed.Adds ? raised.AddMethod : raised.RemoveMethod)
+                    is { IsImplicitlyDeclared: false } accessor
+                    && !Symbols.Has(accessor, Symbols.CompilerGenerated):
+                yield return new Callee(accessor, reference.Instance, [], true);
+                break;
+            case IDeconstructionAssignmentOperation assigned:
+                foreach (var deconstruct in Deconstructions(assigned.Syntax, compilation))
+                    yield return Implicit(deconstruct, assigned.Value);
+                break;
+            case IForEachLoopOperation { Syntax: ForEachVariableStatementSyntax syntax }:
+                foreach (var deconstruct in Deconstructions(syntax, compilation))
+                    yield return Implicit(deconstruct, null);
+                break;
+            case IRecursivePatternOperation
+            {
+                DeconstructSymbol: IMethodSymbol deconstruct
+            } positional:
+                yield return Implicit(
+                    deconstruct,
+                    (positional.Parent as IIsPatternOperation)?.Value
+                );
+                break;
+            case IListPatternOperation list:
+                foreach (var read in Reads(list.LengthSymbol).Concat(Reads(list.IndexerSymbol)))
+                    yield return Implicit(read, null);
+                break;
+            case ISlicePatternOperation slice:
+                foreach (var read in Reads(slice.SliceSymbol))
+                    yield return Implicit(read, null);
+                break;
+            case IImplicitIndexerReferenceOperation indexed:
+                foreach (var length in Reads(indexed.LengthSymbol))
+                    yield return Implicit(length, indexed.Instance);
+                foreach (
+                    var accessor in indexed.IndexerSymbol is IPropertySymbol indexer
+                        ? Accessors(indexed, indexer)
+                        : Reads(indexed.IndexerSymbol)
+                )
+                    yield return Implicit(accessor, indexed.Instance);
+                break;
+            case ICollectionExpressionOperation { ConstructMethod: { } construct } collection:
+                yield return new Callee(
+                    construct,
+                    null,
+                    construct.MethodKind == MethodKind.Constructor ? [] : [.. collection.Elements],
+                    false
+                );
+                if (construct.MethodKind != MethodKind.Constructor)
+                    break;
+                var model = compilation.GetSemanticModel(collection.Syntax.SyntaxTree);
+                foreach (var element in collection.Elements)
+                {
+                    if (Added(model, construct.ContainingType, element) is { } add)
+                        yield return new Callee(
+                            add.ReducedFrom ?? add,
+                            null,
+                            [element],
+                            add.ReducedFrom is null
+                        );
+                }
+                break;
+            case ISpreadOperation { Operand: var spread }
+                when Unwrap(spread).Type is { } enumerated && Enumerates(enumerated) is { } start:
+                yield return new Callee(start, spread, [], true);
+                break;
         }
+    }
+
+    static Callee Implicit(IMethodSymbol method, IOperation? instance) =>
+        method.IsStatic && instance is not null
+            ? new(method, null, [instance], false)
+            : new(method, instance, [], true);
+
+    static IEnumerable<IMethodSymbol> Deconstructions(SyntaxNode syntax, Compilation compilation)
+    {
+        var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+        DeconstructionInfo? whole = syntax switch
+        {
+            AssignmentExpressionSyntax assignment => model.GetDeconstructionInfo(assignment),
+            ForEachVariableStatementSyntax loop => model.GetDeconstructionInfo(loop),
+            { Parent: ForEachVariableStatementSyntax loop } => model.GetDeconstructionInfo(loop),
+            _ => null,
+        };
+        var pending = new Stack<DeconstructionInfo>();
+        if (whole is { } outer)
+            pending.Push(outer);
+        while (pending.Count > 0)
+        {
+            var info = pending.Pop();
+            if (info.Method is { } method)
+                yield return method;
+            foreach (var nested in info.Nested)
+                pending.Push(nested);
+        }
+    }
+
+    static IEnumerable<IMethodSymbol> Reads(ISymbol? member) =>
+        member switch
+        {
+            IMethodSymbol method => [method],
+            IPropertySymbol { GetMethod: { } get } => [get],
+            _ => [],
+        };
+
+    /// <summary>The <c>Add</c>, an extension one included, a collection expression calls for one of its elements.</summary>
+    public static IMethodSymbol? Added(
+        SemanticModel model,
+        ITypeSymbol collection,
+        IOperation element
+    )
+    {
+        var item = element is ISpreadOperation spread
+            ? spread.ElementType is { } type
+                ? SyntaxFactory.DefaultExpression(Spelled(type))
+                : null
+            : Unwrap(element).Syntax as ExpressionSyntax;
+        if (item is null)
+            return null;
+        var call = SyntaxFactory.InvocationExpression(
+            SyntaxFactory.MemberAccessExpression(
+                SyntaxKind.SimpleMemberAccessExpression,
+                SyntaxFactory.ParenthesizedExpression(
+                    SyntaxFactory.DefaultExpression(Spelled(collection))
+                ),
+                SyntaxFactory.IdentifierName("Add")
+            ),
+            SyntaxFactory.ArgumentList(
+                SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(item))
+            )
+        );
+        return model
+                .GetSpeculativeSymbolInfo(
+                    element.Syntax.SpanStart,
+                    call,
+                    SpeculativeBindingOption.BindAsExpression
+                )
+                .Symbol as IMethodSymbol;
+    }
+
+    static TypeSyntax Spelled(ITypeSymbol type) =>
+        SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+
+    static IMethodSymbol? Enumerates(ITypeSymbol collection)
+    {
+        if (collection is IArrayTypeSymbol)
+            return null;
+        for (var type = collection; type is not null; type = type.BaseType)
+        {
+            foreach (var member in type.GetMembers(nameof(IEnumerable<int>.GetEnumerator)))
+            {
+                if (
+                    member is IMethodSymbol
+                    {
+                        IsStatic: false,
+                        Parameters.IsEmpty: true,
+                        DeclaredAccessibility: Accessibility.Public
+                    } start
+                )
+                    return start;
+            }
+        }
+        return collection
+            .AllInterfaces.Where(i =>
+                i.OriginalDefinition.SpecialType
+                == SpecialType.System_Collections_Generic_IEnumerable_T
+            )
+            .SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
+            .FirstOrDefault();
     }
 
     static Site Call(IMethodSymbol method, bool dispatch, ITypeSymbol? receiver = null) =>
@@ -460,9 +632,11 @@ sealed class EffectGraph
         }
     }
 
-    public static IEnumerable<IMethodSymbol> Accessors(IPropertyReferenceOperation reference)
+    public static IEnumerable<IMethodSymbol> Accessors(
+        IOperation reference,
+        IPropertySymbol property
+    )
     {
-        var property = reference.Property;
         if (property.ReturnsByRef || property.ReturnsByRefReadonly)
         {
             if (property.GetMethod is { } byRef)
@@ -483,7 +657,7 @@ sealed class EffectGraph
             yield return set;
     }
 
-    static bool DeconstructedInto(IOperation reference)
+    public static bool DeconstructedInto(IOperation reference)
     {
         var target = reference;
         while (target.Parent is ITupleOperation tuple)
@@ -514,7 +688,7 @@ sealed class EffectGraph
         return operation;
     }
 
-    static IOperation Accessed(IOperation instance)
+    public static IOperation Accessed(IOperation instance)
     {
         if (instance is not IConditionalAccessInstanceOperation)
             return instance;

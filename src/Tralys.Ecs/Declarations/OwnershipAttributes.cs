@@ -14,7 +14,8 @@ public sealed class OwnsAttribute<T> : Attribute
 
 /// <summary>Names the assemblies that may own this assembly's components, tags, rows and relation types, or, on one of them, that type
 /// alone, overriding its assembly's list; any other assembly only reads it, and a named one writes it only through its own owner of
-/// it.</summary>
+/// it. A list that reaches a generic type covers its closed instances wherever they are declared; without one, each belongs to the
+/// assembly that declares it with <see cref="ComponentInstanceAttribute{T}"/>.</summary>
 [AttributeUsage(AttributeTargets.Assembly | AttributeTargets.Struct, Inherited = false)]
 public sealed class ComponentAuthorityAttribute(params string[] assemblies) : Attribute
 {
@@ -27,9 +28,10 @@ public sealed class ComponentAuthorityAttribute(params string[] assemblies) : At
 /// each declared-type parameter of its type or an enclosing type names, or, naming none, of whatever the entity or world holds. Inside
 /// it, a write of those types is the caller's, so a generic wrapper is checked where it is closed over a concrete type. On a sealed
 /// class, each construction is checked as a write of what it names, and its instance members write on that construction's behalf. A
-/// mark no call or construction reaches is refused: on an override, an interface implementation, a virtual member, an operator, a
-/// member the language calls implicitly, a lambda, a struct, an unsealed or static class, or a class handed to a <c>new()</c>
-/// constraint.</summary>
+/// generic struct that holds a writable handle of its type parameter needs no mark: its construction, and a field that holds it, is
+/// checked as a write of what it is closed over. A mark no call or construction reaches is refused: on an override, an interface
+/// implementation, a virtual member, an operator, a member the language calls implicitly, a lambda, a struct, an unsealed or static
+/// class, or a class handed to a <c>new()</c> constraint.</summary>
 [AttributeUsage(
     AttributeTargets.Method
         | AttributeTargets.Property

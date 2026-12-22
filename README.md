@@ -55,6 +55,8 @@ the assemblies that may own them, one owner each; every other assembly only read
 declared type names its own, in place of its assembly's, and leaves the assembly's other types alone. A wrapper that writes on its callers' behalf, such
 as a generic `Set<T>` over your own entity type, carries `[Writes]`, so each call is checked with its concrete type; a
 sealed class marked `[Writes]` is checked wherever it is constructed (a mark no call or construction reaches fails, TECS0056).
+A generic struct that holds a writable handle of its type parameter needs no mark: it is checked wherever it is constructed, or held
+in a field, over a concrete type.
 
 ## Use
 

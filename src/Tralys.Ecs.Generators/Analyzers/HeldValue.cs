@@ -8,6 +8,7 @@ namespace Tralys.Ecs.Generators.Analyzers;
 readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
 {
     const string SpanType = "System.Span`1";
+    const string ReadOnlySpanType = "System.ReadOnlySpan`1";
 
     public ISymbol Variable { get; } = variable;
 
@@ -32,7 +33,7 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
                 }
                 : null;
         if (
-            Elements(current) is ILocalReferenceOperation { Local.RefKind: RefKind.None } buffer
+            Buffer(current) is ILocalReferenceOperation { Local.RefKind: RefKind.None } buffer
             && Made(buffer)
         )
             return new HeldValue(buffer.Local, path);
@@ -64,6 +65,7 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
     static IOperation Root(IOperation target, ref ImmutableArray<ISymbol> path)
     {
         var current = EffectGraph.Unwrap(target);
+        var before = int.MaxValue;
         while (true)
         {
             if (
@@ -81,27 +83,74 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
                 path = path.Insert(0, member);
                 current = EffectGraph.Unwrap(instance);
             }
-            else if (Bound(current) is { } referent)
+            else if (current is IInlineArrayAccessOperation { Instance: var array })
+                current = EffectGraph.Unwrap(array);
+            else if (Bound(current, ref before) is { } referent)
                 current = EffectGraph.Unwrap(referent);
             else
                 return current;
         }
     }
 
+    public static IOperation? Behind(IOperation target)
+    {
+        IOperation? behind = null;
+        var before = int.MaxValue;
+        while (Lent(behind ?? target, ref before) is { } lent)
+            behind = lent;
+        return behind;
+    }
+
+    static IOperation? Lent(IOperation target, ref int before)
+    {
+        if (
+            Referent(target)
+                is not IFieldReferenceOperation
+                {
+                    Field.RefKind: not RefKind.None,
+                    Instance: ILocalReferenceOperation holder,
+                }
+            || Declarator(holder)
+                is not { Initializer.Value: IObjectCreationOperation creation } declarator
+            || declarator.Syntax.SpanStart >= before
+        )
+            return null;
+        before = declarator.Syntax.SpanStart;
+        var lent = creation
+            .Arguments.Where(a => a.Parameter is { RefKind: not RefKind.None })
+            .ToArray();
+        return lent.Length == 1 ? lent[0].Value : null;
+    }
+
+    static IVariableDeclaratorOperation? Declarator(ILocalReferenceOperation reference)
+    {
+        IOperation root = reference;
+        while (root.Parent is not null)
+            root = root.Parent;
+        return root.Descendants()
+            .OfType<IVariableDeclaratorOperation>()
+            .FirstOrDefault(d => SymbolEqualityComparer.Default.Equals(d.Symbol, reference.Local));
+    }
+
     public static IOperation Referent(IOperation target)
     {
         var current = EffectGraph.Unwrap(target);
-        while (Bound(current) is { } referent)
+        var before = int.MaxValue;
+        while (Bound(current, ref before) is { } referent)
             current = EffectGraph.Unwrap(referent);
         return current;
     }
 
-    static IOperation? Bound(IOperation operation)
+    // Code that does not compile can bind refs in a circle, so each step must reach an earlier declaration.
+    static IOperation? Bound(IOperation operation, ref int before)
     {
         if (
             operation is not ILocalReferenceOperation { Local: { RefKind: not RefKind.None } alias }
+            || alias.Locations.Length == 0
+            || alias.Locations[0].SourceSpan.Start >= before
         )
             return null;
+        before = alias.Locations[0].SourceSpan.Start;
         var root = operation;
         while (root.Parent is not null)
             root = root.Parent;
@@ -134,7 +183,10 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
     static (IOperation? Instance, ISymbol Member)? Member(IOperation? operation) =>
         operation switch
         {
-            IFieldReferenceOperation field => (field.Instance, field.Field),
+            IFieldReferenceOperation { Field.RefKind: RefKind.None } field => (
+                field.Instance,
+                field.Field
+            ),
             IPropertyReferenceOperation
             {
                 Property: { IsIndexer: false, RefKind: RefKind.None } property
@@ -179,16 +231,32 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
         return null;
     }
 
-    static IOperation? Elements(IOperation element) =>
+    static IOperation? Buffer(IOperation element)
+    {
+        var buffer = Elements(element);
+        while (buffer is not null && Elements(buffer) is { } outer)
+            buffer = outer;
+        return buffer;
+    }
+
+    static IOperation? Elements(IOperation element) => EffectGraph.Unwrap(Whole(element));
+
+    public static IOperation? Whole(IOperation element) =>
         element switch
         {
-            IArrayElementReferenceOperation { ArrayReference: var array } => EffectGraph.Unwrap(
-                array
-            ),
+            IArrayElementReferenceOperation { ArrayReference: var array } => array,
+            IInlineArrayAccessOperation { Instance: var array } => array,
             IPropertyReferenceOperation { Property.IsIndexer: true, Instance: { } span }
-                when Symbols.Is(span.Type, SpanType) => EffectGraph.Unwrap(span),
+                when IsSpan(span.Type) => span,
+            IImplicitIndexerReferenceOperation { Instance: var span } when IsSpan(span.Type) =>
+                span,
+            IInvocationOperation { TargetMethod.Name: "Slice", Instance: { } span }
+                when IsSpan(span.Type) => span,
             _ => null,
         };
+
+    static bool IsSpan(ITypeSymbol? type) =>
+        Symbols.Is(type, SpanType) || Symbols.Is(type, ReadOnlySpanType);
 
     // A local that ever holds another buffer may alias one outside the method.
     static bool Made(ILocalReferenceOperation buffer)
@@ -260,13 +328,18 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
                 reference.Parameter,
                 Variable
             ),
+            IInvocationOperation call => SymbolEqualityComparer.Default.Equals(
+                call.TargetMethod.OriginalDefinition,
+                Variable
+            ),
             _ => false,
         };
 
     int? Past(ILocalReferenceOperation alias)
     {
+        var before = int.MaxValue;
         if (
-            Bound(alias) is null
+            Bound(alias, ref before) is null
             || Of(alias) is not { } at
             || !SymbolEqualityComparer.Default.Equals(at.Variable, Variable)
         )
@@ -283,7 +356,7 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
     public (IOperation Reached, ImmutableArray<ISymbol> Beyond) Reach(IOperation reference)
     {
         var current = reference;
-        if (current.Parent is { } element && Elements(element) == current)
+        while (current.Parent is { } element && Whole(element) == current)
             current = element;
         var reached =
             reference is ILocalReferenceOperation alias
@@ -304,8 +377,10 @@ readonly struct HeldValue(ISymbol variable, ImmutableArray<ISymbol> path)
         return (current, Path.RemoveRange(0, reached));
     }
 
-    public bool Same(HeldValue other) =>
-        other.Path.Length == Path.Length && OverwrittenBy(other.Variable, other.Path);
+    public bool Shares(HeldValue other) =>
+        SymbolEqualityComparer.Default.Equals(other.Variable, Variable);
+
+    public bool Within(HeldValue outer) => OverwrittenBy(outer.Variable, outer.Path);
 
     public bool OverwrittenBy(IOperation target) =>
         Of(target) is { } written && OverwrittenBy(written.Variable, written.Path);

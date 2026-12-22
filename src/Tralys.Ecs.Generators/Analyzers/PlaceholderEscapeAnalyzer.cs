@@ -48,6 +48,9 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         readonly List<HeldValue> followed = [];
         readonly HashSet<IOperation> reported = [];
 
+        // A value stored back into its own variable makes ever longer paths; past this many it is held whole.
+        const int Paths = 8;
+
         public void Run(IOperation created)
         {
             flows.Push((created, []));
@@ -60,13 +63,17 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
                 var variable = held.Pop();
-                if (followed.Any(variable.Same))
+                if (followed.Any(known => variable.Within(known)))
                     continue;
+                if (followed.Count(variable.Shares) >= Paths)
+                    variable = new HeldValue(variable.Variable, []);
                 followed.Add(variable);
                 foreach (var operation in body.Descendants())
                 {
                     if (variable.Is(operation))
                         flows.Push(variable.Reach(operation));
+                    if (Handed(operation, variable.Variable) is { } argument)
+                        Receive(argument.Value, variable.Path, argument);
                 }
             }
         }
@@ -95,6 +102,32 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                 case IForEachLoopOperation loop when loop.Collection == value:
                     Receive(loop.LoopControlVariable, path, loop);
                     return;
+                case IIsPatternOperation match when match.Value == value:
+                    Receive(match.Pattern, path);
+                    return;
+                case ISwitchOperation switched when switched.Value == value:
+                    foreach (
+                        var clause in switched
+                            .Cases.SelectMany(section => section.Clauses)
+                            .OfType<IPatternCaseClauseOperation>()
+                    )
+                        Receive(clause.Pattern, path);
+                    return;
+                case ISwitchExpressionOperation switched when switched.Value == value:
+                    foreach (var arm in switched.Arms)
+                        Receive(arm.Pattern, path);
+                    return;
+                case IConditionalAccessOperation access when access.Operation == value:
+                    foreach (
+                        var instance in access
+                            .WhenNotNull.DescendantsAndSelf()
+                            .OfType<IConditionalAccessInstanceOperation>()
+                    )
+                    {
+                        if (EffectGraph.Accessed(instance) == value)
+                            flows.Push((instance, path));
+                    }
+                    return;
                 case IVariableInitializerOperation
                 {
                     Parent: IVariableDeclaratorOperation declarator
@@ -102,7 +135,10 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                     held.Push(new HeldValue(declarator.Symbol, path));
                     return;
                 case IReturnOperation returned:
-                    Report(returned, "returned from the method");
+                    if (Returns(returned) is { } local)
+                        held.Push(new HeldValue(local, path));
+                    else
+                        Report(returned, "returned from the method");
                     return;
                 case IArgumentOperation
                 {
@@ -125,6 +161,73 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                         $"passed to the '{constructor.ContainingType.Name}' constructor"
                     );
                     return;
+            }
+        }
+
+        IMethodSymbol? Returns(IReturnOperation returned)
+        {
+            IOperation? function = returned.Parent;
+            while (function is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation))
+                function = function.Parent;
+            return function is ILocalFunctionOperation { Symbol: var local } && OnlyCalled(local)
+                ? local
+                : null;
+        }
+
+        // A delegate made of the local function may carry what it hands back anywhere.
+        bool OnlyCalled(IMethodSymbol local) =>
+            !body.Descendants()
+                .OfType<IMethodReferenceOperation>()
+                .Any(reference =>
+                    SymbolEqualityComparer.Default.Equals(
+                        reference.Method.OriginalDefinition,
+                        local
+                    )
+                );
+
+        // What a local function writes through a parameter lands in its caller's argument, which is still inside the method.
+        static IArgumentOperation? Handed(IOperation operation, ISymbol variable) =>
+            variable is IParameterSymbol { RefKind: RefKind.Out or RefKind.Ref }
+            && operation
+                is IArgumentOperation { Parameter.OriginalDefinition: var parameter } argument
+            && SymbolEqualityComparer.Default.Equals(parameter, variable)
+                ? argument
+                : null;
+
+        HeldValue? Lent(IOperation target, ImmutableArray<ISymbol> path) =>
+            HeldValue.Referent(target)
+                is IParameterReferenceOperation
+                {
+                    Parameter:
+                    {
+                        RefKind: RefKind.Out or RefKind.Ref,
+                        ContainingSymbol: IMethodSymbol
+                        {
+                            MethodKind: MethodKind.LocalFunction
+                        } local
+                    } parameter
+                }
+            && OnlyCalled(local)
+                ? new HeldValue(parameter, path)
+                : null;
+
+        void Receive(IPatternOperation pattern, ImmutableArray<ISymbol> path)
+        {
+            foreach (var (local, members) in ValueFlow.Declared(pattern))
+            {
+                var rest = path;
+                var reached = true;
+                foreach (var member in members)
+                {
+                    if (member is null)
+                        rest = [];
+                    else if (rest.IsEmpty || HeldValue.SameMember(member, rest[0]))
+                        rest = rest.IsEmpty ? rest : rest.RemoveAt(0);
+                    else
+                        reached = false;
+                }
+                if (reached && (!rest.IsEmpty || MayHold(local.Type)))
+                    held.Push(new HeldValue(local, rest));
             }
         }
 
@@ -165,7 +268,10 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
 
         void Store(IOperation target, ImmutableArray<ISymbol> path, IOperation at)
         {
-            if (HeldValue.Of(target, path) is { } local)
+            target = HeldValue.Behind(target) ?? target;
+            if (Lent(target, path) is { } lent)
+                held.Push(lent);
+            else if (HeldValue.Of(target, path) is { } local)
                 held.Push(local);
             else if (HeldValue.Creation(target, path) is ({ } creation, var inside))
                 flows.Push((creation, inside));
@@ -185,9 +291,8 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         {
             switch (parent)
             {
-                case IConversionOperation conversion:
-                    if (conversion.OperatorMethod is not null)
-                        path = [];
+                case IConversionOperation { OperatorMethod: not null }:
+                    path = [];
                     return true;
                 case ITupleOperation tuple:
                     var position = tuple.Elements.IndexOf(value);
@@ -213,26 +318,29 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                     return Into(property.Property, property.Type, ref path);
                 case IPropertyReferenceOperation { Property.IsIndexer: true } indexer:
                     return indexer.Instance == value && MayHold(indexer.Type);
-                case IArrayElementReferenceOperation element:
-                    return element.ArrayReference == value && MayHold(element.Type);
-                case ICoalesceOperation
-                or IArrayInitializerOperation
+                case IWithOperation copied:
+                    return copied.Operand == value && !Replaces(copied, path);
+                case IArrayInitializerOperation
                 or ICollectionExpressionOperation
                 or ISpreadOperation:
                     return true;
-                case IConditionalOperation conditional:
-                    return conditional.Condition != value;
-                case ISwitchExpressionArmOperation arm:
-                    return arm.Value == value;
-                case ISwitchExpressionOperation switched:
-                    return switched.Value != value;
                 case IArrayCreationOperation array:
                     return array.Initializer == value;
                 default:
-                    return false;
+                    return ValueFlow.Passes(parent, value)
+                        || HeldValue.Whole(parent) == value && MayHold(parent.Type);
             }
         }
     }
+
+    static bool Replaces(IWithOperation copied, ImmutableArray<ISymbol> path) =>
+        !path.IsEmpty
+        && copied
+            .Initializer.Initializers.OfType<ISimpleAssignmentOperation>()
+            .Any(assignment =>
+                assignment.Target is IMemberReferenceOperation { Member: var member }
+                && HeldValue.SameMember(member, path[0])
+            );
 
     static bool Into(ISymbol member, ITypeSymbol? type, ref ImmutableArray<ISymbol> path)
     {
@@ -244,23 +352,17 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    static bool MayHold(ITypeSymbol? type, HashSet<ITypeSymbol>? seen = null) =>
-        type switch
-        {
-            null => true,
-            { SpecialType: SpecialType.System_String } => false,
-            INamedTypeSymbol
-            {
-                OriginalDefinition.SpecialType: SpecialType.System_Nullable_T
-            } nullable => MayHold(nullable.TypeArguments[0], seen),
-            INamedTypeSymbol { IsValueType: true } value when !Symbols.Is(value, Symbols.Entity) =>
-                (seen ??= new(SymbolEqualityComparer.Default)).Add(value)
-                    && value
-                        .GetMembers()
-                        .OfType<IFieldSymbol>()
-                        .Any(field => !field.IsStatic && MayHold(field.Type, seen)),
-            _ => true,
-        };
+    static bool MayHold(ITypeSymbol? type) =>
+        type is INamedTypeSymbol value && Enters(value)
+            ? ValueFlow
+                .Layout(value, Enters)
+                .Any(part =>
+                    !(part.Type is INamedTypeSymbol nested && Enters(nested)) && MayHold(part.Type)
+                )
+            : type is not { SpecialType: SpecialType.System_String };
+
+    static bool Enters(INamedTypeSymbol type) =>
+        type.IsValueType && !Symbols.Is(type, Symbols.Entity);
 
     static int Position(ISymbol member)
     {
@@ -307,14 +409,21 @@ public sealed class PlaceholderEscapeAnalyzer : DiagnosticAnalyzer
                 followed ??= new(SymbolEqualityComparer.Default)
             ).Add(reference.Local)
                 && body.Descendants()
-                    .OfType<IVariableDeclaratorOperation>()
-                    .FirstOrDefault(d =>
-                        SymbolEqualityComparer.Default.Equals(d.Symbol, reference.Local)
-                    )
-                    ?.Initializer?.Value
-                    is { } value
-                && FromCommandsSource(EffectGraph.Unwrap(value), body, followed),
+                    .Any(operation =>
+                        Assigned(operation, reference.Local) is { } value
+                        && FromCommandsSource(EffectGraph.Unwrap(value), body, followed)
+                    ),
             _ => false,
+        };
+
+    static IOperation? Assigned(IOperation operation, ILocalSymbol local) =>
+        operation switch
+        {
+            IVariableDeclaratorOperation { Initializer.Value: var value, Symbol: var declared }
+                when SymbolEqualityComparer.Default.Equals(declared, local) => value,
+            ISimpleAssignmentOperation { Target: ILocalReferenceOperation target, Value: var value }
+                when SymbolEqualityComparer.Default.Equals(target.Local, local) => value,
+            _ => null,
         };
 
     static IOperation Body(IOperation operation)

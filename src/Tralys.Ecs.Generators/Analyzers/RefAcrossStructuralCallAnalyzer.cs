@@ -29,20 +29,30 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             if (Symbols.IsRuntime(start.Compilation.Assembly))
                 return;
             var reach = new WorldReach(start.Compilation);
-            var lending = new Lending(start.Compilation);
+            var lending = new Lending(start.Compilation, reach);
             start.RegisterOperationBlockAction(block => Analyze(block, reach, lending));
         });
     }
 
     readonly record struct Borrow(int MovedBy, string? StaleBy, string? Why);
 
-    readonly record struct Part(object Owner, IFieldSymbol Field);
+    readonly record struct Part(object Owner, ISymbol Member);
+
+    readonly record struct Made(
+        int Kinds,
+        ImmutableArray<(IOperation Value, ISymbol? Through)> From,
+        bool OwnOnlyIfUnheld = false
+    )
+    {
+        public static readonly Made Nothing = new(0, []);
+    }
 
     readonly record struct Pass(
         Findings? Findings,
         Func<IOperation, Move> Moves,
         Lending Lending,
-        Dictionary<object, Borrow>? Seen
+        Dictionary<object, Borrow>? Seen,
+        Flow Flow
     );
 
     sealed class Holders : IEqualityComparer<object>
@@ -58,7 +68,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             {
                 (ISymbol a, ISymbol b) => SymbolEqualityComparer.Default.Equals(a, b),
                 (Part a, Part b) => Same(a.Owner, b.Owner)
-                    && SymbolEqualityComparer.Default.Equals(a.Field, b.Field),
+                    && SymbolEqualityComparer.Default.Equals(a.Member, b.Member),
                 _ => object.Equals(x, y),
             };
 
@@ -67,7 +77,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             {
                 ISymbol symbol => SymbolEqualityComparer.Default.GetHashCode(symbol),
                 Part part => Hash(part.Owner) * 31
-                    + SymbolEqualityComparer.Default.GetHashCode(part.Field),
+                    + SymbolEqualityComparer.Default.GetHashCode(part.Member),
                 _ => obj.GetHashCode(),
             };
     }
@@ -95,13 +105,24 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         readonly Func<IOperation, Move> moves;
         readonly bool[]?[] walking;
         readonly Lending lending;
+        readonly Dictionary<CaptureId, IOperation> captures;
 
         public Flow(WorldReach reach, Lending lending, ImmutableArray<BasicBlock> blocks)
         {
-            var captures = Captures(blocks);
+            captures = Captures(blocks);
             moves = operation => reach.Of(operation, captures);
             walking = Walking(blocks);
             this.lending = lending;
+        }
+
+        public ISymbol? Named(IOperation value)
+        {
+            while (
+                value is IFlowCaptureReferenceOperation reference
+                && captures.TryGetValue(reference.Id, out var captured)
+            )
+                value = captured;
+            return Rooted(value);
         }
 
         public Pass In(
@@ -114,7 +135,8 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 findings,
                 walking[block.Ordinal] is { } open && open[operation] ? Still : moves,
                 lending,
-                seen
+                seen,
+                this
             );
 
         static Dictionary<CaptureId, IOperation> Captures(ImmutableArray<BasicBlock> blocks)
@@ -202,15 +224,9 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             }
             while (work.Count > 0)
             {
-                var block = blocks[work.Dequeue()];
-                foreach (
-                    var next in new[]
-                    {
-                        block.FallThroughSuccessor?.Destination,
-                        block.ConditionalSuccessor?.Destination,
-                    }
-                )
+                foreach (var branch in ValueFlow.Taken(blocks[work.Dequeue()]))
                 {
+                    var next = branch.Destination;
                     if (
                         next is null
                         || next.Ordinal < first
@@ -328,39 +344,7 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
     {
         var blocks = graph.Blocks;
         var flow = new Flow(reach, lending, blocks);
-        var entries = new Dictionary<object, Borrow>?[blocks.Length];
-        entries[0] = Passed(parameters);
-        var work = new Queue<int>();
-        var queued = new bool[blocks.Length];
-        work.Enqueue(0);
-        queued[0] = true;
-        while (work.Count > 0)
-        {
-            var index = work.Dequeue();
-            queued[index] = false;
-            if (entries[index] is not { } start)
-                continue;
-            var state = new Dictionary<object, Borrow>(start, Holders.Instance);
-            var successors = Successors(blocks[index]).ToArray();
-            var seen = successors.Any(s => s.Handler)
-                ? new Dictionary<object, Borrow>(start, Holders.Instance)
-                : null;
-            Transfer(blocks[index], state, null, flow, seen);
-            foreach (var (next, handler, through) in successors)
-            {
-                var changed = Merge(
-                    ref entries[next],
-                    through.IsDefaultOrEmpty ? state : AfterFinally(blocks, through, state, flow)
-                );
-                if (handler && seen is not null)
-                    changed |= Merge(ref entries[next], seen);
-                if (changed && !queued[next])
-                {
-                    queued[next] = true;
-                    work.Enqueue(next);
-                }
-            }
-        }
+        var entries = Settle(blocks, null, Passed(parameters), flow, out _);
         foreach (var block in blocks)
         {
             if (entries[block.Ordinal] is { } start)
@@ -402,6 +386,75 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    static Dictionary<object, Borrow>?[] Settle(
+        ImmutableArray<BasicBlock> blocks,
+        ControlFlowRegion? within,
+        Dictionary<object, Borrow> start,
+        Flow flow,
+        out Dictionary<object, Borrow>? left
+    )
+    {
+        left = null;
+        var first = within?.FirstBlockOrdinal ?? 0;
+        var last = within?.LastBlockOrdinal ?? blocks.Length - 1;
+        var entries = new Dictionary<object, Borrow>?[blocks.Length];
+        entries[first] = start;
+        var work = new Queue<int>();
+        var queued = new bool[blocks.Length];
+        work.Enqueue(first);
+        queued[first] = true;
+        while (work.Count > 0)
+        {
+            var index = work.Dequeue();
+            queued[index] = false;
+            if (entries[index] is not { } entry)
+                continue;
+            var state = new Dictionary<object, Borrow>(entry, Holders.Instance);
+            var successors = Successors(blocks[index]).ToArray();
+            var seen = successors.Any(s => s.Handler)
+                ? new Dictionary<object, Borrow>(entry, Holders.Instance)
+                : null;
+            Transfer(blocks[index], state, null, flow, seen);
+            if (Ends(blocks[index], within))
+                Merge(ref left, state);
+            foreach (var (next, handler, through) in successors)
+            {
+                if (next < first || next > last)
+                    continue;
+                var changed =
+                    (through.IsDefaultOrEmpty ? state : AfterFinally(blocks, through, state, flow))
+                        is { } arriving
+                    && Merge(ref entries[next], arriving);
+                if (handler && seen is not null)
+                    changed |= Merge(ref entries[next], seen);
+                if (changed && !queued[next])
+                {
+                    queued[next] = true;
+                    work.Enqueue(next);
+                }
+            }
+        }
+        return entries;
+    }
+
+    static bool Ends(BasicBlock block, ControlFlowRegion? within)
+    {
+        if (
+            within is null
+            || !ValueFlow
+                .Taken(block)
+                .Any(b =>
+                    b.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling
+                    && b.Destination is null
+                )
+        )
+            return false;
+        var region = block.EnclosingRegion;
+        while (region is not null && region.Kind != ControlFlowRegionKind.Finally)
+            region = region.EnclosingRegion;
+        return region == within;
+    }
+
     // A borrow handed in points into the caller's world; an 'in' or 'ref' of a component may point at a copy.
     static Dictionary<object, Borrow> Passed(ImmutableArray<IParameterSymbol> parameters)
     {
@@ -421,10 +474,8 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         ImmutableArray<ControlFlowRegion> Through
     )> Successors(BasicBlock block)
     {
-        foreach (var branch in new[] { block.FallThroughSuccessor, block.ConditionalSuccessor })
+        foreach (var branch in ValueFlow.Taken(block))
         {
-            if (branch is null)
-                continue;
             if (branch.Destination is { } destination)
                 yield return (destination.Ordinal, false, branch.FinallyRegions);
             foreach (var region in branch.FinallyRegions)
@@ -450,22 +501,20 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    static Dictionary<object, Borrow> AfterFinally(
+    static Dictionary<object, Borrow>? AfterFinally(
         ImmutableArray<BasicBlock> blocks,
         ImmutableArray<ControlFlowRegion> regions,
         Dictionary<object, Borrow> state,
         Flow flow
     )
     {
-        var after = new Dictionary<object, Borrow>(state, Holders.Instance);
+        var after = state;
         foreach (var region in regions)
         {
-            for (
-                var ordinal = region.FirstBlockOrdinal;
-                ordinal <= region.LastBlockOrdinal;
-                ordinal++
-            )
-                Transfer(blocks[ordinal], after, null, flow);
+            Settle(blocks, region, new(after, Holders.Instance), flow, out var left);
+            if (left is null)
+                return null;
+            after = left;
         }
         return after;
     }
@@ -512,74 +561,162 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             Visit(value, state, flow.In(block, operations.Length, findings, seen));
     }
 
-    // Children run before their parent, so an argument read before a structural call is not a use after it.
+    // Children run before their parent, so a value read before a move is no use after it; what is handed by reference is read by the callee.
     static void Visit(IOperation operation, Dictionary<object, Borrow> state, Pass pass)
     {
         switch (operation)
         {
             case IFlowAnonymousFunctionOperation:
                 return;
-            case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment
-                when HoldsBorrow(target.Local)
-                    && (assignment.IsRef || target.Local.RefKind == RefKind.None):
+            case ISimpleAssignmentOperation assignment
+                when Rebinds(assignment.Target, assignment.IsRef):
                 Visit(assignment.Value, state, pass);
-                Bind(target.Local, assignment.Value, state, pass);
-                return;
-            case ISimpleAssignmentOperation
-            {
-                Target: IParameterReferenceOperation target
-            } assignment when Borrows(target.Parameter.Type):
-                Visit(assignment.Value, state, pass);
-                Bind(target.Parameter, assignment.Value, state, pass);
-                return;
-            case ISimpleAssignmentOperation { Target: IFieldReferenceOperation target } assignment
-                when Rebinds(target, assignment) && Owner(target) is ({ } owner, var part):
-                Visit(assignment.Value, state, pass);
-                Store(owner, part, target, assignment.Value, state, pass);
+                if (Member(assignment.Target) is null)
+                    Bind(Holder(assignment.Target), assignment.Value, state, pass);
+                else
+                    Store(assignment.Target, Source(assignment.Value, state, pass), state, pass);
                 return;
             case IFlowCaptureOperation capture:
                 Visit(capture.Value, state, pass);
                 Bind(capture.Id, capture.Value, state, pass);
                 return;
-            case IIsPatternOperation { Pattern: var pattern } match
-                when Declared(pattern) is { } local && HoldsBorrow(local):
-                Visit(match.Value, state, pass);
-                Visit(pattern, state, pass);
-                Bind(local, match.Value, state, pass);
-                return;
             case ILocalReferenceOperation or IParameterReferenceOperation:
                 if (
                     Holder(operation) is { } holder
-                    && Held(
-                        holder,
-                        operation.Parent is IFieldReferenceOperation read
-                        && read.Instance == operation
-                            ? read.Field
-                            : null,
-                        state
-                    )
-                        is { StaleBy: { } by } held
+                    && Held(holder, Through(operation), state) is { StaleBy: { } by } held
                 )
                     pass.Findings?.Report(holder, operation, by, held.Why);
                 return;
         }
+        List<IOperation>? lent = null;
         foreach (var child in Children(operation))
+        {
+            if (
+                child is IArgumentOperation { Parameter.RefKind: RefKind.Out } output
+                && Rebinds(Declared(output.Value), false)
+            )
+                continue;
             Visit(child, state, pass);
-        if (state.Count == 0)
-            return;
-        var move = pass.Moves(operation);
-        if (move.Storage != 0)
+            if (
+                Lent(operation, child) is { } operand
+                && pass.Flow.Named(operand) is not null
+                && Source(operand, state, pass) is { } borrow
+            )
+            {
+                state[operand] = borrow;
+                (lent ??= []).Add(operand);
+            }
+        }
+        foreach (var operand in lent ?? [])
+        {
+            if (
+                state[operand] is { StaleBy: { } by } stale
+                && pass.Flow.Named(operand) is { } named
+            )
+                pass.Findings?.Report(named, operand, by, stale.Why);
+            state.Remove(operand);
+        }
+        // Dropped before the move its own dispose may make, which would leave it stale in a handler.
+        if (
+            operation
+                is IInvocationOperation { TargetMethod.Name: "Dispose", Instance: { } disposed }
+            && Effects.IsBorrow(disposed.Type)
+        )
+            Store(disposed, null, state, pass);
+        if (state.Count > 0 && pass.Moves(operation) is { Storage: not 0 } move)
         {
             Invalidate(state, move);
             Note(state, pass);
         }
+        Take(operation, state, pass);
     }
+
+    static void Take(IOperation operation, Dictionary<object, Borrow> state, Pass pass)
+    {
+        switch (operation)
+        {
+            case IIsPatternOperation match:
+                foreach (var (local, members) in ValueFlow.Declared(match.Pattern))
+                {
+                    if (!HoldsBorrow(local))
+                        continue;
+                    if (members.IsEmpty)
+                        Bind(local, match.Value, state, pass);
+                    else
+                        Keep(
+                            local,
+                            Source(EffectGraph.Unwrap(match.Value), members[0], state, pass)
+                                ?? Fresh(local.Type),
+                            state,
+                            pass
+                        );
+                }
+                break;
+            default:
+                foreach (var argument in Arguments(operation))
+                {
+                    if (
+                        argument.Parameter is { } parameter
+                        && Declared(argument.Value) is var target
+                        && Rebinds(target, false)
+                        && (
+                            parameter.RefKind == RefKind.Out
+                            || parameter.RefKind == RefKind.Ref && pass.Lending.Rebinds(parameter)
+                        )
+                    )
+                        Store(target, Fresh(parameter.Type), state, pass);
+                }
+                break;
+        }
+    }
+
+    static Borrow? Fresh(ITypeSymbol type) =>
+        MovedBy(type, RefKind.None) is var kinds and not 0 ? new Borrow(kinds, null, null) : null;
 
     // An assignment stores into its target after its value has run.
     static IEnumerable<IOperation> Children(IOperation operation) =>
         operation is IAssignmentOperation assignment
             ? [assignment.Value, assignment.Target]
             : operation.ChildOperations;
+
+    static ImmutableArray<IArgumentOperation> Arguments(IOperation operation) =>
+        operation switch
+        {
+            IInvocationOperation invocation => invocation.Arguments,
+            IObjectCreationOperation creation => creation.Arguments,
+            IPropertyReferenceOperation property => property.Arguments,
+            _ => [],
+        };
+
+    static IOperation Declared(IOperation target) =>
+        target is IDeclarationExpressionOperation declaration ? declaration.Expression : target;
+
+    static IOperation? Lent(IOperation call, IOperation operand) =>
+        operand switch
+        {
+            IArgumentOperation { Parameter: { } parameter, Value: var value } => parameter.RefKind
+                is RefKind.In
+                    or RefKind.Ref
+                    or RefKind.RefReadOnlyParameter
+            || Borrows(value.Type)
+                ? value
+                : null,
+            { Type: { IsValueType: true } type } => call switch
+            {
+                IInvocationOperation { Instance: var instance, TargetMethod: var method } =>
+                    instance == operand && ByReference(method, type) ? operand : null,
+                IPropertyReferenceOperation { Instance: var instance, Property: var property } =>
+                    instance == operand && Member(call) is null && ByReference(property, type)
+                        ? operand
+                        : null,
+                _ => null,
+            },
+            _ => null,
+        };
+
+    static bool ByReference(ISymbol member, ITypeSymbol receiver) =>
+        member.ContainingType is not { ExtensionParameter.RefKind: RefKind.None }
+        || Borrows(receiver);
 
     static ISymbol? Holder(IOperation? operation) =>
         operation switch
@@ -589,50 +726,99 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             _ => null,
         };
 
-    static (object Owner, IFieldSymbol Part)? Owner(IFieldReferenceOperation target)
+    static object? Holding(IOperation? operation) =>
+        operation is IFlowCaptureReferenceOperation capture ? capture.Id : Holder(operation);
+
+    static (IOperation Instance, ISymbol Member)? Member(IOperation? operation) =>
+        operation switch
+        {
+            IFieldReferenceOperation { Instance: { } instance, Field: var field } => (
+                instance,
+                field
+            ),
+            IPropertyReferenceOperation { Instance: { } instance, Property: var property }
+                when Borrows(property.Type) && Stores(property) => (instance, property),
+            _ => null,
+        };
+
+    static bool Stores(IPropertySymbol property) =>
+        (property.GetMethod ?? property.SetMethod) is { } accessor && ValueFlow.IsAuto(accessor);
+
+    static ISymbol? Through(IOperation operation) =>
+        Member(operation.Parent) is ({ } instance, var member) && instance == operation
+            ? member
+            : null;
+
+    static ISymbol? Rooted(IOperation? value)
     {
-        var part = target;
-        var instance = EffectGraph.Unwrap(target.Instance);
+        while (value is not null && Holder(value) is null)
+            value = value switch
+            {
+                IConversionOperation conversion => conversion.Operand,
+                IInlineArrayAccessOperation element => element.Instance,
+                IMemberReferenceOperation member => member.Instance,
+                _ => null,
+            };
+        return value switch
+        {
+            ILocalReferenceOperation { Local: var local } when HoldsBorrow(local) => local,
+            IParameterReferenceOperation { Parameter: var parameter } when Handed(parameter) =>
+                parameter,
+            _ => null,
+        };
+    }
+
+    static (object Owner, ISymbol Part)? Owner(IOperation target)
+    {
+        if (Member(target) is not var (instance, part))
+            return null;
+        instance = EffectGraph.Unwrap(instance);
         while (
-            instance
-                is IFieldReferenceOperation
-                {
-                    Field.RefKind: RefKind.None,
-                    Instance: { Type.IsValueType: true } inner
-                } outer
+            instance.Type is { IsValueType: true }
+            && Member(instance) is var (inner, outer)
+            && outer is not IFieldSymbol { RefKind: not RefKind.None }
         )
         {
             part = outer;
             instance = EffectGraph.Unwrap(inner);
         }
-        return Holding(instance) is { } owner ? (owner, part.Field) : null;
+        return Holding(instance) is { } owner ? (owner, part) : null;
     }
 
-    static object? Holding(IOperation? operation) =>
-        operation is IFlowCaptureReferenceOperation capture ? capture.Id : Holder(operation);
+    static bool Rebinds(IOperation target, bool byRef) =>
+        target switch
+        {
+            ILocalReferenceOperation { Local: var local } => HoldsBorrow(local)
+                && (byRef || local.RefKind == RefKind.None),
+            IParameterReferenceOperation { Parameter.Type: var type } => Borrows(type),
+            _ => Member(target) is (_, var member)
+                && (
+                    member is IFieldSymbol { RefKind: not RefKind.None }
+                        ? byRef
+                        : Borrows(target.Type)
+                )
+                && Owner(target) is not null,
+        };
 
-    static bool Rebinds(IFieldReferenceOperation target, ISimpleAssignmentOperation assignment) =>
-        target.Field.RefKind != RefKind.None ? assignment.IsRef : Borrows(target.Field.Type);
-
-    static bool Sole(IFieldReferenceOperation target) =>
-        EffectGraph.Unwrap(target.Instance)
-            is ILocalReferenceOperation
-                or IParameterReferenceOperation
-                or IFlowCaptureReferenceOperation
-        && target
-            .Field.ContainingType.GetMembers()
+    static bool Sole(IOperation target) =>
+        Member(target) is var (instance, member)
+        && Holding(EffectGraph.Unwrap(instance)) is not null
+        && member
+            .ContainingType.GetMembers()
             .OfType<IFieldSymbol>()
             .Count(field =>
                 !field.IsStatic && (field.RefKind != RefKind.None || Borrows(field.Type))
             ) == 1;
 
-    static void Bind(object holder, IOperation value, Dictionary<object, Borrow> state, Pass pass)
+    static void Bind(object? holder, IOperation value, Dictionary<object, Borrow> state, Pass pass)
     {
+        if (holder is null)
+            return;
         var copied = Holding(EffectGraph.Unwrap(value));
         Borrow? kept = null;
-        var parts = new List<(IFieldSymbol, Borrow)>();
+        var parts = new List<(ISymbol, Borrow)>();
         if (copied is null)
-            kept = Source(value, state, pass.Lending);
+            kept = Source(value, state, pass);
         else
         {
             if (state.TryGetValue(copied, out var whole))
@@ -640,25 +826,30 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             foreach (var pair in state)
             {
                 if (pair.Key is Part part && Holders.Same(part.Owner, copied))
-                    parts.Add((part.Field, pair.Value));
+                    parts.Add((part.Member, pair.Value));
             }
         }
         Forget(holder, state);
-        foreach (var (field, borrow) in parts)
-            state[new Part(holder, field)] = borrow;
+        foreach (var (member, borrow) in parts)
+            state[new Part(holder, member)] = borrow;
         Keep(holder, kept, state, pass);
     }
 
     static void Store(
-        object owner,
-        IFieldSymbol part,
-        IFieldReferenceOperation target,
-        IOperation value,
+        IOperation target,
+        Borrow? stored,
         Dictionary<object, Borrow> state,
         Pass pass
     )
     {
-        var stored = Source(value, state, pass.Lending);
+        if (Owner(target) is not var (owner, part))
+        {
+            if (Holding(EffectGraph.Unwrap(target)) is not { } holder)
+                return;
+            Forget(holder, state);
+            Keep(holder, stored, state, pass);
+            return;
+        }
         if (Sole(target))
         {
             Forget(owner, state);
@@ -667,7 +858,8 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         }
         var key = new Part(owner, part);
         if (
-            !SymbolEqualityComparer.Default.Equals(part, target.Field)
+            Member(target) is (_, var member)
+            && !SymbolEqualityComparer.Default.Equals(part, member)
             && state.TryGetValue(key, out var held)
         )
             stored = Join(held, stored);
@@ -683,11 +875,11 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    static Borrow? Held(object holder, IFieldSymbol? field, Dictionary<object, Borrow> state)
+    static Borrow? Held(object holder, ISymbol? member, Dictionary<object, Borrow> state)
     {
         Borrow? held = state.TryGetValue(holder, out var whole) ? whole : null;
-        if (field is not null)
-            return state.TryGetValue(new Part(holder, field), out var stored)
+        if (member is not null)
+            return state.TryGetValue(new Part(holder, member), out var stored)
                 ? Join(held, stored)
                 : held;
         foreach (var pair in state)
@@ -723,15 +915,6 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             a.StaleBy is null ? b.Why : a.Why
         );
 
-    // Only the pattern's own declaration binds the tested value; a nested one binds a member of it.
-    static ILocalSymbol? Declared(IPatternOperation pattern) =>
-        pattern switch
-        {
-            IDeclarationPatternOperation { DeclaredSymbol: ILocalSymbol local } => local,
-            IRecursivePatternOperation { DeclaredSymbol: ILocalSymbol local } => local,
-            _ => null,
-        };
-
     static void Invalidate(Dictionary<object, Borrow> state, Move move)
     {
         foreach (var holder in state.Keys.ToArray())
@@ -742,115 +925,177 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    static Borrow? Source(IOperation operation, Dictionary<object, Borrow> state, Lending lending)
-    {
-        IFieldSymbol? through = null;
-        while (true)
-        {
-            switch (operation)
-            {
-                case IConversionOperation conversion:
-                    operation = conversion.Operand;
-                    continue;
-                case IFieldReferenceOperation { Instance: { } instance } field:
-                    through = field.Field;
-                    operation = instance;
-                    continue;
-                case ILocalReferenceOperation or IParameterReferenceOperation:
-                    return Holder(operation) is { } holder ? Held(holder, through, state) : null;
-                case IFlowCaptureReferenceOperation capture:
-                    return Held(capture.Id, through, state);
-                case IInvocationOperation invocation
-                    when !Effects.WalkOnly(invocation.Instance?.Type):
-                    return
-                        MovedBy(invocation.TargetMethod.ReturnType, invocation.TargetMethod.RefKind)
-                            is var kinds
-                                and not 0
-                        ? new Borrow(kinds, null, null)
-                        : Lent(
-                            invocation.TargetMethod,
-                            invocation.Instance,
-                            invocation.Arguments,
-                            state,
-                            lending
-                        );
-                case IPropertyReferenceOperation property
-                    when !Effects.WalkOnly(property.Instance?.Type):
-                    if (
-                        MovedBy(property.Property.Type, property.Property.RefKind)
-                        is var moved
-                            and not 0
-                    )
-                        return
-                            Holder(EffectGraph.Unwrap(property.Instance)) is { } owner
-                            && Held(owner, null, state) is { } inner
-                            ? inner
-                            : new Borrow(moved, null, null);
-                    return property.Property.GetMethod is { } get
-                        ? Lent(get, property.Instance, property.Arguments, state, lending)
-                        : null;
-                case IObjectCreationOperation creation when Wraps(creation.Type):
-                    Borrow? made = null;
-                    foreach (var argument in creation.Arguments)
-                    {
-                        if (Captured(argument))
-                            made = Join(made, Source(argument.Value, state, lending));
-                    }
-                    return made;
-                default:
-                    return null;
-            }
-        }
-    }
+    static Borrow? Source(IOperation value, Dictionary<object, Borrow> state, Pass pass) =>
+        Source(value, null, state, pass);
 
-    static Borrow? Lent(
-        IMethodSymbol method,
-        IOperation? instance,
-        ImmutableArray<IArgumentOperation> arguments,
+    static Borrow? Source(
+        IOperation value,
+        ISymbol? through,
         Dictionary<object, Borrow> state,
-        Lending lending
+        Pass pass
     )
     {
-        if (!Lends(method))
-            return null;
-        var (kinds, passed) = lending.Of(method);
-        var lent = kinds == 0 ? (Borrow?)null : new Borrow(kinds, null, null);
-        foreach (var ordinal in passed)
-        {
-            if (Lending.Argument(ordinal, instance, arguments) is { } from)
-                lent = Join(lent, Source(from, state, lending));
-        }
-        return lent;
+        if (Holding(value) is { } holder)
+            return Held(holder, through, state);
+        var made = pass.Lending.Of(value, through);
+        Borrow? source = null;
+        foreach (var (from, member) in made.From)
+            source = Join(source, Source(from, member, state, pass));
+        return made.Kinds == 0 || made.OwnOnlyIfUnheld && source is not null
+            ? source
+            : Join(source, new Borrow(made.Kinds, null, null));
     }
 
     static bool Lends(IMethodSymbol method) =>
         method.RefKind != RefKind.None || Wraps(method.ReturnType);
 
-    static bool Captured(IArgumentOperation argument) =>
-        argument.Parameter is { } parameter
-        && (parameter.RefKind != RefKind.None || Borrows(parameter.Type));
+    static bool Captured(IParameterSymbol parameter) =>
+        parameter.RefKind != RefKind.None || Borrows(parameter.Type);
 
-    sealed class Lending(Compilation compilation)
+    sealed class Lending(Compilation compilation, WorldReach reach)
     {
         readonly ConcurrentDictionary<
             IMethodSymbol,
             (int Kinds, ImmutableArray<int> Passed)
         > known = new(SymbolEqualityComparer.Default);
+        readonly ConcurrentDictionary<IParameterSymbol, bool> rebound = new(
+            SymbolEqualityComparer.Default
+        );
 
-        public (int Kinds, ImmutableArray<int> Passed) Of(IMethodSymbol method) =>
-            Of(
-                method.OriginalDefinition,
-                new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)
+        public Made Of(IOperation value, ISymbol? through) =>
+            Of(value, through, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+        public bool Rebinds(IParameterSymbol parameter) =>
+            rebound.GetOrAdd(
+                parameter.OriginalDefinition,
+                p =>
+                    p.ContainingSymbol is IMethodSymbol method
+                    && Bodies(method)
+                        .SelectMany(body => body.Descendants())
+                        .Any(operation =>
+                            operation switch
+                            {
+                                ISimpleAssignmentOperation { Target: var target } => target,
+                                IArgumentOperation
+                                {
+                                    Parameter.RefKind: RefKind.Out or RefKind.Ref,
+                                    Value: var passed
+                                } => passed,
+                                _ => null,
+                            }
+                                is IParameterReferenceOperation written
+                            && SymbolEqualityComparer.Default.Equals(written.Parameter, p)
+                        )
             );
 
-        public static IOperation? Argument(
-            int ordinal,
-            IOperation? instance,
+        Made Of(IOperation value, ISymbol? through, HashSet<IMethodSymbol> active)
+        {
+            if (Member(value) is ({ } holder, var member))
+                return new(0, [(holder, member)]);
+            switch (value)
+            {
+                case IConversionOperation { OperatorMethod: { } convert } conversion:
+                    return Called(
+                        convert,
+                        null,
+                        [(convert.Parameters[0], conversion.Operand)],
+                        active
+                    );
+                case IConversionOperation conversion
+                    when !SymbolEqualityComparer.Default.Equals(
+                        conversion.Type,
+                        conversion.Operand.Type
+                    ):
+                    return Made.Nothing;
+                case IInlineArrayAccessOperation element:
+                    return new(0, [(element.Instance, through)]);
+                case IImplicitIndexerReferenceOperation indexed:
+                    return indexed.IndexerSymbol switch
+                    {
+                        IPropertySymbol { GetMethod: { } get } => Called(
+                            get,
+                            indexed.Instance,
+                            [],
+                            active
+                        ),
+                        IMethodSymbol slice => Called(slice, indexed.Instance, [], active),
+                        _ => Made.Nothing,
+                    };
+                case IInvocationOperation invocation:
+                    return Called(
+                        invocation.TargetMethod,
+                        invocation.Instance,
+                        Handed(invocation.Arguments),
+                        active
+                    );
+                case IPropertyReferenceOperation { Property.GetMethod: { } get } property:
+                    return Called(get, property.Instance, Handed(property.Arguments), active);
+                case IObjectCreationOperation creation when Wraps(creation.Type):
+                    return new(
+                        0,
+                        [
+                            .. Handed(creation.Arguments)
+                                .Where(a => Captured(a.Parameter))
+                                .Select(a => (a.Value, (ISymbol?)null)),
+                            .. (creation.Initializer?.Initializers ?? [])
+                                .OfType<ISimpleAssignmentOperation>()
+                                .Where(Binds)
+                                .Select(a => (a.Value, (ISymbol?)null)),
+                        ]
+                    );
+                default:
+                    return new(0, [.. ValueFlow.Passed(value).Select(v => (v, through))]);
+            }
+        }
+
+        static bool Binds(ISimpleAssignmentOperation assignment) =>
+            Member(assignment.Target) is (_, var member)
+            && (
+                member is IFieldSymbol { RefKind: not RefKind.None }
+                    ? assignment.IsRef
+                    : Borrows(assignment.Target.Type)
+            );
+
+        static IEnumerable<(IParameterSymbol Parameter, IOperation Value)> Handed(
             ImmutableArray<IArgumentOperation> arguments
-        ) =>
-            ordinal < 0
-                ? instance
-                : arguments.FirstOrDefault(a => a.Parameter?.Ordinal == ordinal)?.Value;
+        )
+        {
+            foreach (var argument in arguments)
+            {
+                if (argument.Parameter is { } parameter)
+                    yield return (parameter, argument.Value);
+            }
+        }
+
+        Made Called(
+            IMethodSymbol method,
+            IOperation? instance,
+            IEnumerable<(IParameterSymbol Parameter, IOperation Value)> arguments,
+            HashSet<IMethodSymbol> active
+        )
+        {
+            if (Effects.WalkOnly(instance?.Type))
+                return Made.Nothing;
+            var seen = reach.Sees(method.ContainingAssembly);
+            if (seen && MovedBy(method.ReturnType, method.RefKind) is var own and not 0)
+                return method.MethodKind == MethodKind.PropertyGet && instance is not null
+                    ? new(own, [(instance, null)], OwnOnlyIfUnheld: true)
+                    : new(own, []);
+            if (!Lends(method) && (seen || !method.ReturnType.IsRefLikeType))
+                return Made.Nothing;
+            var (kinds, passed) = Of(method.OriginalDefinition, active);
+            var from = ImmutableArray.CreateBuilder<(IOperation, ISymbol?)>();
+            foreach (var ordinal in passed)
+            {
+                var value =
+                    ordinal < 0
+                        ? instance
+                        : arguments.FirstOrDefault(a => a.Parameter.Ordinal == ordinal).Value;
+                if (value is not null)
+                    from.Add((value, null));
+            }
+            return new(kinds, from.ToImmutable());
+        }
 
         // A search cut off by recursion may be incomplete, so only an outermost one is cached.
         (int Kinds, ImmutableArray<int> Passed) Of(
@@ -864,20 +1109,15 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                 return (0, []);
             var kinds = 0;
             var passed = new SortedSet<int>();
-            var locals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            foreach (var reference in method.DeclaringSyntaxReferences)
+            var bodies = Bodies(method).ToArray();
+            foreach (var body in bodies)
             {
-                if (
-                    !compilation.ContainsSyntaxTree(reference.SyntaxTree)
-                    || compilation
-                        .GetSemanticModel(reference.SyntaxTree)
-                        .GetOperation(reference.GetSyntax())
-                        is not { } body
-                )
-                    continue;
+                var locals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
                 foreach (var returned in Returned(body))
-                    kinds |= Origin(returned, body, passed, active, locals);
+                    kinds |= Origin(returned, method, body, passed, active, locals);
             }
+            if (bodies.Length == 0)
+                passed = [.. Reachable(method)];
             active.Remove(method);
             (int Kinds, ImmutableArray<int> Passed) result = (kinds, [.. passed]);
             if (active.Count == 0)
@@ -885,8 +1125,39 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
             return result;
         }
 
+        // A scoped parameter counts too: Unsafe.AsRef takes one.
+        static IEnumerable<int> Reachable(IMethodSymbol method)
+        {
+            if (!method.IsStatic && method.ContainingType.IsValueType)
+                yield return -1;
+            foreach (var parameter in method.Parameters)
+            {
+                if (
+                    parameter.RefKind is RefKind.In or RefKind.Ref or RefKind.RefReadOnlyParameter
+                    || parameter.Type.IsRefLikeType
+                )
+                    yield return parameter.Ordinal;
+            }
+        }
+
+        IEnumerable<IOperation> Bodies(IMethodSymbol method)
+        {
+            foreach (var reference in method.DeclaringSyntaxReferences)
+            {
+                if (
+                    compilation.ContainsSyntaxTree(reference.SyntaxTree)
+                    && compilation
+                        .GetSemanticModel(reference.SyntaxTree)
+                        .GetOperation(reference.GetSyntax())
+                        is { } body
+                )
+                    yield return body;
+            }
+        }
+
         int Origin(
             IOperation value,
+            IMethodSymbol method,
             IOperation body,
             SortedSet<int> passed,
             HashSet<IMethodSymbol> active,
@@ -895,93 +1166,43 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         {
             switch (value)
             {
-                case IConversionOperation conversion:
-                    return Origin(conversion.Operand, body, passed, active, locals);
-                case IFieldReferenceOperation { Instance: { } instance }:
-                    return Origin(instance, body, passed, active, locals);
                 case IInstanceReferenceOperation:
                     passed.Add(-1);
                     return 0;
                 case IParameterReferenceOperation reference:
-                    passed.Add(reference.Parameter.Ordinal);
+                    passed.Add(Ordinal(reference.Parameter, method));
                     return 0;
-                case ILocalReferenceOperation { Local: var local }
-                    when HoldsBorrow(local) && locals.Add(local):
+                case ILocalReferenceOperation { Local: var local }:
+                    if (!HoldsBorrow(local) || !locals.Add(local))
+                        return 0;
                     var bound = 0;
                     foreach (var assigned in Bound(local, body))
-                        bound |= Origin(assigned, body, passed, active, locals);
+                        bound |= Origin(assigned, method, body, passed, active, locals);
                     return bound;
-                case IConditionalOperation { IsRef: true, WhenFalse: { } otherwise } conditional:
-                    return Origin(conditional.WhenTrue, body, passed, active, locals)
-                        | Origin(otherwise, body, passed, active, locals);
-                case IInvocationOperation invocation
-                    when !Effects.WalkOnly(invocation.Instance?.Type):
-                    return Called(
-                        invocation.TargetMethod,
-                        invocation.Instance,
-                        invocation.Arguments,
-                        body,
-                        passed,
-                        active,
-                        locals
-                    );
-                case IPropertyReferenceOperation { Property.GetMethod: { } get } property
-                    when !Effects.WalkOnly(property.Instance?.Type):
-                    return Called(
-                        get,
-                        property.Instance,
-                        property.Arguments,
-                        body,
-                        passed,
-                        active,
-                        locals
-                    );
-                case IObjectCreationOperation creation when Wraps(creation.Type):
-                    var made = 0;
-                    foreach (var argument in creation.Arguments)
-                    {
-                        if (Captured(argument))
-                            made |= Origin(argument.Value, body, passed, active, locals);
-                    }
-                    foreach (var member in creation.Initializer?.Initializers ?? [])
-                    {
-                        if (
-                            member
-                                is ISimpleAssignmentOperation
-                                {
-                                    Target: IFieldReferenceOperation target
-                                } assignment
-                            && Rebinds(target, assignment)
-                        )
-                            made |= Origin(assignment.Value, body, passed, active, locals);
-                    }
-                    return made;
-                default:
-                    return 0;
             }
+            var made = Of(value, null, active);
+            var kinds = made.Kinds;
+            if (!made.OwnOnlyIfUnheld)
+            {
+                foreach (var (from, _) in made.From)
+                    kinds |= Origin(from, method, body, passed, active, locals);
+            }
+            return kinds;
         }
 
-        int Called(
-            IMethodSymbol method,
-            IOperation? instance,
-            ImmutableArray<IArgumentOperation> arguments,
-            IOperation body,
-            SortedSet<int> passed,
-            HashSet<IMethodSymbol> active,
-            HashSet<ISymbol> locals
-        )
+        // The static form of an extension member takes the receiver as its first argument.
+        static int Ordinal(IParameterSymbol parameter, IMethodSymbol method)
         {
-            if (MovedBy(method.ReturnType, method.RefKind) is var kinds and not 0)
-                return kinds;
-            if (!Lends(method))
-                return 0;
-            var (lent, through) = Of(method.OriginalDefinition, active);
-            foreach (var ordinal in through)
-            {
-                if (Argument(ordinal, instance, arguments) is { } from)
-                    lent |= Origin(from, body, passed, active, locals);
-            }
-            return lent;
+            var asStatic = !method.ContainingType.IsExtension;
+            return parameter.ContainingSymbol is INamedTypeSymbol { IsExtension: true }
+                ? asStatic
+                    ? 0
+                    : -1
+                : asStatic
+                && parameter.ContainingSymbol
+                    is IMethodSymbol { IsStatic: false, ContainingType.IsExtension: true }
+                    ? parameter.Ordinal + 1
+                    : parameter.Ordinal;
         }
 
         static IEnumerable<IOperation> Returned(IOperation body)
@@ -1017,16 +1238,22 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
                         when SymbolEqualityComparer.Default.Equals(declarator.Symbol, local):
                         yield return value;
                         break;
-                    case ISimpleAssignmentOperation
-                    {
-                        Target: ILocalReferenceOperation target
-                    } assignment
-                        when (assignment.IsRef || local.RefKind == RefKind.None)
-                            && SymbolEqualityComparer.Default.Equals(target.Local, local):
+                    case ISimpleAssignmentOperation assignment
+                        when Target(assignment) is { } target
+                            && SymbolEqualityComparer.Default.Equals(target, local):
                         yield return assignment.Value;
                         break;
                 }
             }
+        }
+
+        static ISymbol? Target(ISimpleAssignmentOperation assignment)
+        {
+            if (!RefAcrossStructuralCallAnalyzer.Rebinds(assignment.Target, assignment.IsRef))
+                return null;
+            return Owner(assignment.Target) is var (owner, _)
+                ? owner as ISymbol
+                : Holder(assignment.Target);
         }
     }
 
@@ -1060,36 +1287,28 @@ public sealed class RefAcrossStructuralCallAnalyzer : DiagnosticAnalyzer
         return 0;
     }
 
-    static bool Borrows(ITypeSymbol type) => Effects.IsBorrow(type) || Wraps(type);
+    static bool Borrows(ITypeSymbol? type) => Effects.IsBorrow(type) || Wraps(type);
 
     static bool Wraps(ITypeSymbol? type) => Wrapped(type) is not null;
 
-    static int? Wrapped(ITypeSymbol? type) =>
-        Wrapped(type, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default));
-
-    static int? Wrapped(ITypeSymbol? type, HashSet<ITypeSymbol> seen)
+    static int? Wrapped(ITypeSymbol? type)
     {
-        if (
-            type is not INamedTypeSymbol { IsRefLikeType: true } named
-            || Symbols.InRuntime(named)
-            || !seen.Add(named)
-        )
+        if (type is not INamedTypeSymbol named || !Enters(named))
             return null;
         int? kinds = null;
-        foreach (var field in named.GetMembers().OfType<IFieldSymbol>())
+        foreach (var (part, byRef) in ValueFlow.Layout(named, Enters))
         {
-            if (field.IsStatic)
-                continue;
             // A ref field may point at a copy, so it lends only what the value was built from.
-            if (field.RefKind != RefKind.None)
+            if (byRef != RefKind.None)
                 kinds ??= 0;
-            else if (Effects.IsBorrow(field.Type))
-                kinds = (kinds ?? 0) | MovedBy(field.Type, RefKind.None);
-            else if (Wrapped(field.Type, seen) is { } inner)
-                kinds = (kinds ?? 0) | inner;
+            else if (Effects.IsBorrow(part))
+                kinds = (kinds ?? 0) | MovedBy(part, RefKind.None);
         }
-        return kinds is null || !Program(named.ContainingAssembly) ? null : kinds;
+        return kinds;
     }
+
+    static bool Enters(INamedTypeSymbol type) =>
+        type.IsRefLikeType && !Symbols.InRuntime(type) && Program(type.ContainingAssembly);
 
     static bool Program(IAssemblySymbol? assembly) =>
         assembly is not null

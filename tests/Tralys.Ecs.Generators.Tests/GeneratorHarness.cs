@@ -20,17 +20,19 @@ static class GeneratorHarness
         string name,
         string source,
         MetadataReference[] extra,
-        out ImmutableArray<Diagnostic> diagnostics
+        out ImmutableArray<Diagnostic> diagnostics,
+        LanguageVersion version = LanguageVersion.Default
     )
     {
+        var options = new CSharpParseOptions(version);
         var compilation = CSharpCompilation.Create(
             name,
-            [CSharpSyntaxTree.ParseText(source)],
+            [CSharpSyntaxTree.ParseText(source, options)],
             [.. References, .. extra],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true)
         );
         CSharpGeneratorDriver
-            .Create(new EcsGenerator())
+            .Create([new EcsGenerator().AsSourceGenerator()], parseOptions: options)
             .RunGeneratorsAndUpdateCompilation(compilation, out var generated, out diagnostics);
         return generated;
     }

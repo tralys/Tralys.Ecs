@@ -18,7 +18,7 @@ public sealed class DuplicateDeclarationAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            var referenced = Referenced(start.Compilation);
+            var (referenced, repeated) = Referenced(start.Compilation);
             var local = new ConcurrentBag<(string Name, Location Location)>();
 
             start.RegisterSymbolAction(
@@ -36,6 +36,10 @@ public sealed class DuplicateDeclarationAnalyzer : DiagnosticAnalyzer
 
             start.RegisterCompilationEndAction(end =>
             {
+                foreach (var (name, by) in repeated)
+                    end.ReportDiagnostic(
+                        Diagnostic.Create(Diagnostics.DuplicateDeclaration, Location.None, name, by)
+                    );
                 foreach (var attribute in end.Compilation.Assembly.GetAttributes())
                 {
                     if (
@@ -76,9 +80,12 @@ public sealed class DuplicateDeclarationAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    static Dictionary<string, string> Referenced(Compilation compilation)
+    static (Dictionary<string, string> Names, List<(string Name, string By)> Repeated) Referenced(
+        Compilation compilation
+    )
     {
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var repeated = new List<(string, string)>();
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             foreach (var attribute in assembly.GetAttributes())
@@ -90,11 +97,15 @@ public sealed class DuplicateDeclarationAnalyzer : DiagnosticAnalyzer
                     continue;
                 foreach (var value in attribute.ConstructorArguments[0].Values)
                 {
-                    if (value.Value is string name && !names.ContainsKey(name))
+                    if (value.Value is not string name)
+                        continue;
+                    if (names.TryGetValue(name, out var first))
+                        repeated.Add((name, $"both {first} and {assembly.Name}"));
+                    else
                         names[name] = assembly.Name;
                 }
             }
         }
-        return names;
+        return (names, repeated);
     }
 }

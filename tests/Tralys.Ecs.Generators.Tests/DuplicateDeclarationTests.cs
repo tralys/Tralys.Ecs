@@ -27,4 +27,25 @@ public sealed class DuplicateDeclarationTests
         await Assert.That(emitted.Success).IsTrue();
         await Assert.That(diagnostics.Select(d => d.Id)).Contains("TECS0002");
     }
+
+    [Test]
+    public async Task A_closed_generic_two_referenced_assemblies_declare_is_an_error()
+    {
+        MetadataReference Compiled(string name, string source, params MetadataReference[] uses) =>
+            GeneratorHarness.Compile(name, source, uses).ToMetadataReference();
+        const string closing = "[assembly: Tralys.Ecs.ComponentInstance<Shared.Cell<int>>]";
+        var generic = Compiled(
+            "Generic",
+            "namespace Shared; [Tralys.Ecs.Component] public partial struct Cell<T> { public T V; }"
+        );
+
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
+            "Consumer",
+            "",
+            [generic, Compiled("Left", closing, generic), Compiled("Right", closing, generic)],
+            new DuplicateDeclarationAnalyzer()
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).IsEquivalentTo(["TECS0002"]);
+    }
 }

@@ -1328,6 +1328,749 @@ public sealed class AnalyzerAccuracyTests
     }
 
     [Test]
+    public async Task A_placeholder_linked_into_a_chain_of_its_own_type_is_followed_to_where_the_chain_goes()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public sealed class Node { public Entity Value; public Node Next; }
+
+            public static class Uses
+            {
+                static Node Kept;
+
+                public static void Used(Commands commands)
+                {
+                    Node head = null;
+                    for (var i = 0; i < 3; i++)
+                        head = new Node { Value = commands.Create(), Next = head };
+                    for (; head != null; head = head.Next)
+                        commands.Set(head.Value, new Score());
+                }
+
+                public static void Lost(Commands commands)
+                {
+                    Node head = null;
+                    for (var i = 0; i < 3; i++)
+                        head = new Node { Value = commands.Create(), Next = head };
+                    Kept = head;
+                }
+            }
+            """
+        );
+
+        await Assert.That(lines).IsEquivalentTo(["Kept = head;"]);
+    }
+
+    [Test]
+    public async Task A_ref_bound_to_itself_in_code_that_does_not_compile_is_not_followed_in_a_circle()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Circle",
+            Prelude
+                + """
+                public static class Uses
+                {
+                    public static void Aliased(World world)
+                    {
+                        var scope = world.Untracked();
+                        ref UntrackedScope first = ref second;
+                        ref UntrackedScope second = ref first;
+                        first = world.Untracked();
+                        scope.Dispose();
+                    }
+                }
+                """,
+            []
+        );
+
+        var diagnostics = await compilation
+            .WithAnalyzers([new UndisposedScopeAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync()
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        await Assert.That(diagnostics.Where(d => d.Id == "AD0001")).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_loop_on_a_constant_is_left_only_by_its_own_exits()
+    {
+        const string source = """
+            public static class Uses
+            {
+                public static int Retaken(World world, Entity entity, int left)
+                {
+                    ref readonly var retaken = ref world.Get<Score>(entity);
+                    while (true)
+                    {
+                        retaken = ref world.Get<Score>(entity);
+                        if (left-- == 0)
+                            break;
+                        world.Create();
+                    }
+                    return retaken.Value;
+                }
+
+                public static void Closed(World world, Entity entity, int left)
+                {
+                    var closed = world.Edit<Score>(entity);
+                    do
+                    {
+                        if (left-- == 0)
+                        {
+                            closed.Dispose();
+                            return;
+                        }
+                        closed.Value.Value++;
+                    } while (true);
+                }
+            }
+            """;
+
+        await Assert.That(await Stale(source)).IsEmpty();
+        await Assert.That(await Lines(new UndisposedScopeAnalyzer(), source)).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_borrow_bound_by_a_negated_a_combined_or_a_nested_pattern_is_flagged_after_a_move()
+    {
+        var stale = await Stale(
+            """
+            public ref struct Pair { public Optional<Score> A; public Optional<Score> B; }
+
+            public static class Uses
+            {
+                public static int Negated(World world, Entity entity)
+                {
+                    if (world.Find<Score>(entity) is not { HasValue: true } negated)
+                        return 0;
+                    world.Create();
+                    return negated.Value.Value;
+                }
+
+                public static int Combined(World world, Entity entity)
+                {
+                    if (world.Find<Score>(entity) is { HasValue: true } and var combined)
+                    {
+                        world.Create();
+                        return combined.Value.Value;
+                    }
+                    return 0;
+                }
+
+                public static int Nested(World world, Entity entity)
+                {
+                    var pair = new Pair { A = world.Find<Score>(entity), B = world.Find<Score>(entity) };
+                    world.Create();
+                    pair.B = world.Find<Score>(entity);
+                    return pair is { B: { HasValue: true } fresh } ? fresh.Value.Value : 0;
+                }
+
+                public static int Inner(World world, Entity entity)
+                {
+                    if (new Pair { A = world.Find<Score>(entity) } is { A: { HasValue: true } inner })
+                    {
+                        world.Create();
+                        return inner.Value.Value;
+                    }
+                    return 0;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["negated", "combined", "inner", "pair"]);
+    }
+
+    [Test]
+    public async Task A_borrow_the_callee_reads_after_a_later_operand_moves_storage_is_flagged_and_a_copy_is_not()
+    {
+        var stale = await Stale(
+            """
+            public struct Total { public int Sum; public readonly int With(int more) => Sum + more; }
+            [Component] public partial struct Account { public Total Total; }
+
+            public static class Uses
+            {
+                static int Move(World world) { world.Create(); return 1; }
+                static int Read(in Score score, int more) => score.Value + more;
+                static int Open(Optional<Score> score, int more) => score.Value.Value + more;
+                static int Widened(in long value, int more) => (int)value + more;
+
+                public static int Lent(World world, Entity entity)
+                {
+                    ref readonly var lent = ref world.Get<Score>(entity);
+                    return Read(in lent, Move(world));
+                }
+
+                public static int Branched(World world, Entity entity, bool moves)
+                {
+                    ref readonly var branched = ref world.Get<Score>(entity);
+                    return Read(in branched, moves ? Move(world) : 0);
+                }
+
+                public static int Receiver(World world, Entity entity)
+                {
+                    ref readonly var receiver = ref world.Get<Account>(entity);
+                    return receiver.Total.With(Move(world));
+                }
+
+                public static int Handed(World world, Entity entity)
+                {
+                    var handed = world.Find<Score>(entity);
+                    return Open(handed, Move(world));
+                }
+
+                public static int Copied(World world, Entity entity)
+                {
+                    ref readonly var copied = ref world.Get<Score>(entity);
+                    return Widened(copied.Value, Move(world)) + System.Math.Max(1, 2);
+                }
+
+                public static int Still(World world, Entity entity)
+                {
+                    ref readonly var still = ref world.Get<Score>(entity);
+                    return Read(in still, still.Value) + Read(in still, 3);
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["lent", "branched", "receiver", "handed"]);
+    }
+
+    [Test]
+    public async Task A_ref_into_a_span_of_the_callers_own_copies_is_not_a_borrow_and_one_a_library_makes_of_a_borrow_is()
+    {
+        var stale = await Stale(
+            """
+            public static class Uses
+            {
+                public static void Spawned(World world, System.ReadOnlySpan<Score> prefabs)
+                {
+                    foreach (ref readonly var prefab in prefabs)
+                    {
+                        var made = world.Create();
+                        world.Set(made, prefab);
+                    }
+                }
+
+                public static int Passed(World world, Entity entity)
+                {
+                    ref var passed = ref Unsafe.AsRef(in world.Get<Score>(entity));
+                    world.Create();
+                    return passed.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["passed"]);
+    }
+
+    [Test]
+    public async Task A_borrow_kept_in_an_auto_property_or_read_from_an_inline_array_is_flagged_after_a_move()
+    {
+        var stale = await Stale(
+            """
+            [InlineArray(4)] public struct Slots { int first; }
+            [Component] public partial struct Bag { public Slots Slots; }
+            public ref struct Pair
+            {
+                public Optional<Score> A { get; set; }
+                public Optional<Score> B { get; set; }
+            }
+
+            public static class Uses
+            {
+                public static int Kept(World world, Entity entity)
+                {
+                    var kept = new Pair { A = world.Find<Score>(entity) };
+                    world.Create();
+                    return kept.A.Value.Value;
+                }
+
+                public static int Retaken(World world, Entity entity)
+                {
+                    var retaken = new Pair { A = world.Find<Score>(entity), B = world.Find<Score>(entity) };
+                    world.Create();
+                    retaken.A = world.Find<Score>(entity);
+                    return retaken.A.Value.Value;
+                }
+
+                public static int Slot(World world, Entity entity)
+                {
+                    ref readonly var slot = ref world.Get<Bag>(entity).Slots[1];
+                    world.Create();
+                    return slot;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["kept", "slot"]);
+    }
+
+    [Test]
+    public async Task A_borrow_an_out_argument_hands_out_is_flagged_after_a_later_move_and_a_ref_one_the_callee_takes_again_is_fresh()
+    {
+        var stale = await Stale(
+            """
+            public static class Uses
+            {
+                static bool TryFind(World world, Entity entity, out Optional<Score> found)
+                {
+                    found = world.Find<Score>(entity);
+                    return found.HasValue;
+                }
+
+                static void Refresh(World world, Entity entity, ref Optional<Score> found)
+                {
+                    world.Create();
+                    found = world.Find<Score>(entity);
+                }
+
+                static void Grow(World world, ref Optional<Score> found) => world.Create();
+
+                public static int Handed(World world, Entity entity)
+                {
+                    TryFind(world, entity, out var handed);
+                    world.Create();
+                    return handed.Value.Value;
+                }
+
+                public static int Again(World world, Entity entity)
+                {
+                    var again = world.Find<Score>(entity);
+                    world.Create();
+                    TryFind(world, entity, out again);
+                    Refresh(world, entity, ref again);
+                    return again.Value.Value;
+                }
+
+                public static int Grown(World world, Entity entity)
+                {
+                    var grown = world.Find<Score>(entity);
+                    Grow(world, ref grown);
+                    return grown.Value.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["handed", "grown"]);
+    }
+
+    [Test]
+    public async Task A_ref_struct_a_helper_returns_from_a_switch_or_fills_field_by_field_carries_its_borrow()
+    {
+        var stale = await Stale(
+            """
+            public ref struct View { public ref readonly Score At; }
+
+            public static class Uses
+            {
+                static View Chosen(int kind, in Score a, in Score b) =>
+                    kind switch { 0 => new View { At = ref a }, _ => new View { At = ref b } };
+
+                static View Filled(World world, Entity entity)
+                {
+                    var view = new View();
+                    view.At = ref world.Get<Score>(entity);
+                    return view;
+                }
+
+                public static int Switched(World world, Entity entity)
+                {
+                    ref readonly var score = ref world.Get<Score>(entity);
+                    var switched = Chosen(0, in score, in score);
+                    world.Create();
+                    return switched.At.Value;
+                }
+
+                public static int Stored(World world, Entity entity)
+                {
+                    var stored = Filled(world, entity);
+                    world.Create();
+                    return stored.At.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["switched", "stored"]);
+    }
+
+    [Test]
+    public async Task A_ref_an_extension_member_returns_into_its_receiver_is_flagged_after_a_move()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Extended",
+            Prelude
+                + """
+                public static class Scores
+                {
+                    extension(in Score score)
+                    {
+                        public ref readonly int At(int index) => ref score.Value;
+                    }
+                }
+
+                public static class Uses
+                {
+                    public static int Extended(World world, Entity entity)
+                    {
+                        ref readonly var extended = ref world.Get<Score>(entity).At(3);
+                        world.Create();
+                        return extended;
+                    }
+
+                    public static int Static(World world, Entity entity)
+                    {
+                        ref readonly var direct = ref Scores.At(in world.Get<Score>(entity), 3);
+                        world.Create();
+                        return direct;
+                    }
+                }
+                """,
+            [],
+            out _,
+            LanguageVersion.Preview
+        );
+        GeneratorHarness.Compiles(compilation);
+
+        var diagnostics = await compilation
+            .WithAnalyzers([new RefAcrossStructuralCallAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+
+        await Assert
+            .That(diagnostics.Select(d => d.GetMessage().Split('\'')[1]))
+            .IsEquivalentTo(["extended", "direct"]);
+    }
+
+    [Test]
+    public async Task A_borrow_taken_again_on_one_way_through_a_finally_is_flagged_and_on_every_way_is_not()
+    {
+        var stale = await Stale(
+            """
+            public static class Uses
+            {
+                public static int Once(World world, Entity entity, bool again)
+                {
+                    ref readonly var once = ref world.Get<Score>(entity);
+                    try { world.Create(); }
+                    finally { if (again) once = ref world.Get<Score>(entity); }
+                    return once.Value;
+                }
+
+                public static int Always(World world, Entity entity, bool first)
+                {
+                    ref readonly var always = ref world.Get<Score>(entity);
+                    try { world.Create(); }
+                    finally
+                    {
+                        if (first) always = ref world.Get<Score>(entity);
+                        else always = ref world.Get<Score>(entity);
+                    }
+                    return always.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["once"]);
+    }
+
+    [Test]
+    public async Task A_borrow_disposed_before_a_move_is_done_with_unless_one_path_skipped_the_dispose()
+    {
+        var stale = await Stale(
+            """
+            public static class Uses
+            {
+                public static void Early(World world, Entity entity)
+                {
+                    using var early = world.Edit<Score>(entity);
+                    early.Value.Value = 1;
+                    early.Dispose();
+                    world.Create();
+                }
+
+                public static void Sometimes(World world, Entity entity, bool done)
+                {
+                    using var sometimes = world.Edit<Score>(entity);
+                    if (done)
+                        sometimes.Dispose();
+                    world.Create();
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["sometimes"]);
+    }
+
+    [Test]
+    public async Task A_scope_lent_by_readonly_reference_is_still_the_callers_to_dispose()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            public static class Uses
+            {
+                static void Bump(in ComponentEdit<Score> edit) => edit.Value.Value++;
+
+                public static void Lost(World world, Entity entity)
+                {
+                    var lost = world.Edit<Score>(entity);
+                    Bump(in lost);
+                }
+
+                public static void Kept(World world, Entity entity)
+                {
+                    var kept = world.Edit<Score>(entity);
+                    Bump(in kept);
+                    kept.Dispose();
+                }
+            }
+            """
+        );
+
+        await Assert.That(lines).IsEquivalentTo(["var lost = world.Edit<Score>(entity);"]);
+    }
+
+    [Test]
+    public async Task A_scope_a_pattern_binds_is_owed_by_the_variable_it_binds()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            public static class Uses
+            {
+                static int End(ComponentEdit<Score> edit) { edit.Dispose(); return 1; }
+
+                public static void Bound(World world, Entity entity)
+                {
+                    if (world.FindEdit<Score>(entity) is { HasValue: true } bound)
+                        bound.Dispose();
+                }
+
+                public static void Negated(World world, Entity entity)
+                {
+                    if (world.FindEdit<Score>(entity) is not { HasValue: true } negated)
+                        return;
+                    negated.Dispose();
+                }
+
+                public static void Cased(World world, Entity entity)
+                {
+                    switch (world.FindEdit<Score>(entity))
+                    {
+                        case var cased:
+                            cased.Dispose();
+                            break;
+                    }
+                }
+
+                public static int Armed(World world, Entity entity) =>
+                    world.FindEdit<Score>(entity) switch { { HasValue: true } armed => End(armed), _ => 0 };
+
+                public static void Skipped(World world, Entity entity, bool skip)
+                {
+                    if (world.FindEdit<Score>(entity) is { HasValue: true } skipped)
+                    {
+                        if (skip)
+                            return;
+                        skipped.Dispose();
+                    }
+                }
+
+                public static void Refused(World world, Entity entity)
+                {
+                    if (world.Edit<Score>(entity) is { Value.Value: > 3 } refused)
+                        refused.Dispose();
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo([
+                "if (world.FindEdit<Score>(entity) is { HasValue: true } skipped)",
+                "if (world.Edit<Score>(entity) is { Value.Value: > 3 } refused)",
+            ]);
+    }
+
+    [Test]
+    public async Task A_scope_read_from_an_auto_property_or_copied_on_two_branches_is_one_scope()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            public ref struct Session
+            {
+                public ComponentEdit<Score> Edit { get; init; }
+                public void Dispose() => Edit.Dispose();
+            }
+
+            public static class Uses
+            {
+                public static void Read(World world, Entity entity)
+                {
+                    using var session = new Session { Edit = world.Edit<Score>(entity) };
+                    session.Edit.Value.Value = 5;
+                }
+
+                public static void Copied(World world, Entity entity, bool first)
+                {
+                    var edit = world.Edit<Score>(entity);
+                    ComponentEdit<Score> copy;
+                    if (first)
+                        copy = edit;
+                    else
+                        copy = edit;
+                    copy.Dispose();
+                }
+            }
+            """
+        );
+
+        await Assert.That(lines).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_scope_skipped_on_one_path_of_a_lambda_in_an_initializer_is_an_error()
+    {
+        var lines = await Lines(
+            new UndisposedScopeAnalyzer(),
+            """
+            public static class Uses
+            {
+                static readonly System.Action<World, bool> Field = (world, skip) =>
+                {
+                    var field = world.Untracked();
+                    if (skip)
+                        return;
+                    field.Dispose();
+                };
+
+                static System.Action<World, bool> Property { get; } = (world, skip) =>
+                {
+                    var property = world.Untracked();
+                    if (skip)
+                        return;
+                    property.Dispose();
+                };
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo([
+                "var field = world.Untracked();",
+                "var property = world.Untracked();",
+            ]);
+    }
+
+    [Test]
+    public async Task A_placeholder_copied_matched_sliced_or_read_past_a_null_check_is_followed()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Order { public Entity Target; public int Count; }
+            public sealed class Box { public Entity Target; }
+            public ref struct Slot { public ref Entity Target; public Slot(ref Entity target) => Target = ref target; }
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity Last;
+                public static Order Kept;
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    Commands commands;
+                    commands = chunk.Commands;
+                    var order = new Order { Target = commands.Create(), Count = 1 };
+                    Kept = order with { Count = 2 };
+                    Kept = order with { Target = default };
+                    if (order is { Target: var matched, Count: var count })
+                        Last = matched;
+                    switch (commands.Create())
+                    {
+                        case var cased:
+                            Last = cased;
+                            break;
+                    }
+                    var box = new Box { Target = commands.Create() };
+                    Last = box?.Target ?? default;
+                    System.Span<Entity> made = stackalloc Entity[2];
+                    made[^1] = commands.Create();
+                    Last = made[..1][0];
+                    var outside = new Slot(ref Last);
+                    outside.Target = commands.Create();
+                    Entity own = default;
+                    var inside = new Slot(ref own);
+                    inside.Target = commands.Create();
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo([
+                "Kept = order with { Count = 2 };",
+                "Last = matched;",
+                "Last = cased;",
+                "Last = box?.Target ?? default;",
+                "Last = made[..1][0];",
+                "outside.Target = commands.Create();",
+            ]);
+    }
+
+    [Test]
+    public async Task A_placeholder_a_local_function_hands_back_escapes_only_where_its_caller_lets_it()
+    {
+        var lines = await Lines(
+            new PlaceholderEscapeAnalyzer(),
+            """
+            public struct Spawner : IChunkKernel
+            {
+                public static Entity Last;
+
+                public void Execute(ref ChunkView chunk)
+                {
+                    var commands = chunk.Commands;
+                    var used = Made(commands, 2);
+                    commands.Set(used, new Score());
+                    Last = Made(commands, 1);
+                    Make(commands, 2, out var lent);
+                    commands.Set(lent, new Score());
+                    Make(commands, 1, out Last);
+
+                    static void Make(Commands commands, int tries, out Entity made)
+                    {
+                        if (tries == 0)
+                            made = commands.Create();
+                        else
+                            Make(commands, tries - 1, out made);
+                    }
+
+                    static Entity Made(Commands commands, int tries) =>
+                        tries == 0 ? commands.Create() : Made(commands, tries - 1);
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(lines)
+            .IsEquivalentTo(["Last = Made(commands, 1);", "Make(commands, 1, out Last);"]);
+    }
+
+    [Test]
     public async Task On_the_runtime_a_wrong_or_missing_effect_declaration_is_an_error()
     {
         var flagged = await RuntimeClosure(

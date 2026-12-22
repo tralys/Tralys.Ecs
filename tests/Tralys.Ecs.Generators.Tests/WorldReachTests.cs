@@ -264,6 +264,212 @@ public sealed class WorldReachTests
     }
 
     [Test]
+    public async Task A_type_that_nests_itself_ever_wider_is_searched_once_and_its_arguments_are_not_skipped()
+    {
+        var stale = await Stale(
+            """
+            public sealed class Tree<T>
+            {
+                public T Head;
+                public Tree<System.Collections.Generic.List<T>> Rest;
+                public void Prune() { }
+            }
+            public sealed class Slot<T> { public T Value; }
+            public sealed class Both { public Slot<int> Count; public Slot<World> Owner; public void Clear() { } }
+
+            public static class Uses
+            {
+                public static int Pruned(World world, Entity entity, Tree<int> tree)
+                {
+                    ref readonly var pruned = ref world.Get<Score>(entity);
+                    tree.Prune();
+                    return pruned.Value;
+                }
+
+                public static int Cleared(World world, Entity entity, Both both)
+                {
+                    ref readonly var cleared = ref world.Get<Score>(entity);
+                    both.Clear();
+                    return cleared.Value;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["cleared"]);
+    }
+
+    [Test]
+    public async Task Library_code_handed_an_interface_or_an_override_that_may_reach_a_world_is_a_move()
+    {
+        var stale = await Stale(
+            """
+            public sealed class Spawner(World world) : System.Collections.ObjectModel.Collection<int>
+            {
+                protected override void InsertItem(int index, int item) => world.Create();
+            }
+            public sealed class Enemy(World world) { public World World => world; }
+
+            public static class Uses
+            {
+                static System.Collections.Generic.IEnumerable<Entity> Spawn(World world)
+                {
+                    yield return world.Create();
+                }
+
+                public static int Listed(World world, Entity entity, System.Collections.Generic.List<Entity> all)
+                {
+                    var spawns = Spawn(world);
+                    ref readonly var listed = ref world.Get<Score>(entity);
+                    all.AddRange(spawns);
+                    return listed.Value;
+                }
+
+                public static int Overridden(World world, Entity entity, Spawner spawner)
+                {
+                    ref readonly var overridden = ref world.Get<Score>(entity);
+                    spawner.Add(1);
+                    return overridden.Value;
+                }
+
+                public static int Plain(
+                    World world,
+                    Entity entity,
+                    System.Collections.Generic.List<int> ids,
+                    System.Collections.Generic.List<Enemy> enemies,
+                    Enemy enemy
+                )
+                {
+                    ref readonly var plain = ref world.Get<Score>(entity);
+                    enemies.Add(enemy);
+                    ids.AddRange(System.Linq.Enumerable.Distinct(ids));
+                    foreach (var id in System.Linq.Enumerable.Range(0, 3))
+                        ids.Add(id);
+                    return plain.Value + string.Join(",", ids).Length;
+                }
+            }
+            """
+        );
+
+        await Assert.That(stale).IsEquivalentTo(["listed", "overridden"]);
+    }
+
+    [Test]
+    public async Task A_call_the_syntax_only_implies_is_a_move_and_a_records_own_deconstruct_is_not()
+    {
+        var stale = await Stale(
+            """
+            public sealed class Spawner(World world)
+            {
+                public int Count => 1;
+                public int this[int index] { get => index; set => world.Create(); }
+                public int Slice(int start, int length) { world.Create(); return start; }
+                public void Deconstruct(out int a, out int b) { world.Create(); a = b = 0; }
+            }
+            public sealed class Batch : System.Collections.Generic.IEnumerable<World>
+            {
+                public void Add(World world) => world.Create();
+                public System.Collections.Generic.IEnumerator<World> GetEnumerator() => null;
+                System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null;
+            }
+            public sealed class Crew : System.Collections.IEnumerable
+            {
+                public System.Collections.IEnumerator GetEnumerator() => null;
+            }
+            public static class CrewExtensions
+            {
+                public static void Add(this Crew crew, World world) => world.Create();
+            }
+            public sealed class Clock(World world)
+            {
+                public event System.Action Ticked { add => world.Create(); remove { } }
+                public event System.Action Stopped;
+            }
+            public record Owned(World World, int Count);
+
+            public static class Uses
+            {
+                public static int Deconstructed(World world, Entity entity, Spawner spawner)
+                {
+                    ref readonly var deconstructed = ref world.Get<Score>(entity);
+                    var (a, b) = spawner;
+                    return deconstructed.Value + a + b;
+                }
+
+                public static int Matched(World world, Entity entity, Spawner spawner)
+                {
+                    ref readonly var matched = ref world.Get<Score>(entity);
+                    return (spawner is (1, _) ? 1 : 0) + matched.Value;
+                }
+
+                public static int Indexed(World world, Entity entity, Spawner spawner)
+                {
+                    ref readonly var indexed = ref world.Get<Score>(entity);
+                    spawner[^1] = 2;
+                    return indexed.Value;
+                }
+
+                public static int Sliced(World world, Entity entity, Spawner spawner)
+                {
+                    ref readonly var sliced = ref world.Get<Score>(entity);
+                    var slice = spawner[0..1];
+                    return sliced.Value + slice;
+                }
+
+                public static int Collected(World world, Entity entity)
+                {
+                    ref readonly var collected = ref world.Get<Score>(entity);
+                    Batch batch = [world];
+                    return collected.Value;
+                }
+
+                public static int Extended(World world, Entity entity)
+                {
+                    ref readonly var extended = ref world.Get<Score>(entity);
+                    Crew crew = [world];
+                    return extended.Value;
+                }
+
+                static void Nothing() { }
+
+                public static int Subscribed(World world, Entity entity, Clock clock)
+                {
+                    ref readonly var subscribed = ref world.Get<Score>(entity);
+                    clock.Ticked += Nothing;
+                    return subscribed.Value;
+                }
+
+                public static int Stored(World world, Entity entity, Clock clock)
+                {
+                    ref readonly var stored = ref world.Get<Score>(entity);
+                    clock.Stopped += Nothing;
+                    return stored.Value;
+                }
+
+                public static int Read(World world, Entity entity, Owned owned)
+                {
+                    ref readonly var read = ref world.Get<Score>(entity);
+                    var (_, count) = owned;
+                    return read.Value + count;
+                }
+            }
+            """
+        );
+
+        await Assert
+            .That(stale)
+            .IsEquivalentTo([
+                "deconstructed",
+                "matched",
+                "indexed",
+                "sliced",
+                "collected",
+                "extended",
+                "subscribed",
+            ]);
+    }
+
+    [Test]
     public async Task Hand_written_code_naming_the_generated_plumbing_is_an_error_once_per_use_and_generated_code_or_a_doc_comment_is_not()
     {
         var (_, diagnostics) = await GeneratorHarness.Diagnose(

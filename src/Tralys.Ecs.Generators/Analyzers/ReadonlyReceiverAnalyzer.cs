@@ -104,6 +104,18 @@ public sealed class ReadonlyReceiverAnalyzer : DiagnosticAnalyzer
             } => true,
             IInvocationOperation { TargetMethod.RefKind: RefKind.RefReadOnly } => true,
             IPropertyReferenceOperation { Property.RefKind: RefKind.RefReadOnly } => true,
+            IImplicitIndexerReferenceOperation
+            {
+                IndexerSymbol: IPropertySymbol { RefKind: RefKind.RefReadOnly }
+            } => true,
+            IInlineArrayAccessOperation element => IsReadonly(element.Instance, containing),
+            IConditionalOperation { IsRef: true, WhenFalse: { } otherwise } either => IsReadonly(
+                either.WhenTrue,
+                containing
+            ) || IsReadonly(otherwise, containing),
+            IFieldReferenceOperation { Field.RefKind: not RefKind.None } alias => alias
+                .Field
+                .RefKind == RefKind.RefReadOnly,
             IFieldReferenceOperation field => field.Field.IsReadOnly
                 && !Initializing(field.Field, containing)
                 || field.Field.ContainingType.IsValueType
