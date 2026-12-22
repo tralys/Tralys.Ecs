@@ -105,6 +105,7 @@ internal struct CommandRecord
     public bool TrackedEdit;
 
     public bool InWalk;
+    public bool Extracted;
 
     public readonly int Operands => Kind == CommandKind.Retarget ? 3 : 2;
 
@@ -138,6 +139,8 @@ internal sealed class CommandBuffer
     readonly List<PayloadStore> usedPayloads = [];
     internal IndexEdit[] indexEdits = [];
     internal int indexEditCount;
+    internal readonly List<(Entity Entity, int Type)> trackedEdits = [];
+    internal readonly HashSet<(int HandleType, ulong Handle)> refusedHandles = [];
     internal WriteTag[] tags = [];
     internal CallSite site;
     internal long chunksVisited;
@@ -318,6 +321,9 @@ internal sealed class CommandBuffer
         where T : struct =>
         ref Unsafe.As<PayloadStore<T>>(Payload(records[record].Type))[records[record].Payload];
 
+    // The serial stage holds the value a parallel body wrote, and only the join may touch the stage.
+    internal void RecordTrackedEdit(Entity entity, int type) => trackedEdits.Add((entity, type));
+
     internal void RecordIndexEdit(Entity entity, int type)
     {
         if (indexEditCount == indexEdits.Length)
@@ -339,7 +345,11 @@ internal sealed class CommandBuffer
         for (var i = 0; i < count; i++)
         {
             if (records[i].Entity == entity)
+            {
+                if (records[i].Kind == CommandKind.Set && records[i].Payload >= 0)
+                    Payload(records[i].Type).Resets++;
                 continue;
+            }
             if (records[i].Untracked)
                 untracked++;
             if (kept != i)
@@ -364,6 +374,8 @@ internal sealed class CommandBuffer
     internal void Clear()
     {
         indexEditCount = 0;
+        trackedEdits.Clear();
+        refusedHandles.Clear();
         count = 0;
         untracked = 0;
         sequence = 0;

@@ -16,10 +16,9 @@ public sealed class CachedQuery
     ulong[] matchedBits = [];
     internal Dictionary<SystemId, ulong> watermarks = [];
 
-    Entity[] snapshot = [];
-    int snapshotCount;
-    bool collecting;
-    bool collectOpen;
+    // Each open collect run fills a list of its own, so one may run inside another's predicate or act.
+    List<Entity>? collecting;
+    readonly Stack<List<Entity>> idle = [];
 
     int[] workMatched = [];
     int[] workStart = [];
@@ -327,11 +326,9 @@ public sealed class CachedQuery
 
     internal void AddToSnapshot(Entity entity)
     {
-        if (!collecting)
+        if (collecting is not { } collected)
             throw new InvalidOperationException("Collect is only valid inside a collect run.");
-        if (snapshotCount == snapshot.Length)
-            Array.Resize(ref snapshot, Math.Max(16, snapshotCount * 2));
-        snapshot[snapshotCount++] = entity;
+        collected.Add(entity);
     }
 
     /// <summary>Runs <paramref name="kernel"/> over every matched chunk on the calling thread, in archetype then row order; a run driven by
@@ -356,7 +353,7 @@ public sealed class CachedQuery
     {
         world.CheckWritable();
         var since = Since;
-        var runVersion = world.version;
+        var runVersion = OpenRun();
         var completed = false;
         var cursor = new ChunkCursor(this, since);
         try
@@ -403,7 +400,7 @@ public sealed class CachedQuery
     {
         world.CheckWritable();
         var since = Since;
-        var runVersion = world.version;
+        var runVersion = OpenRun();
         var completed = false;
         var capacity = MatchedRowCount;
         var entities = world.Scratch.Rent<Entity>(capacity);
@@ -574,17 +571,22 @@ public sealed class CachedQuery
         where TAction : IEntityAction, allows ref struct
     {
         world.CheckWritable();
-        if (collectOpen)
-            throw new InvalidOperationException("A collect run of this query is already open.");
-        collectOpen = collecting = true;
+        var collected = idle.TryPop(out var pooled) ? pooled : [];
         try
         {
-            Run(ref kernel);
-            collecting = false;
-            var faults = world.Faults;
-            for (var i = 0; i < snapshotCount; i++)
+            var outer = collecting;
+            collecting = collected;
+            try
             {
-                var entity = snapshot[i];
+                Run(ref kernel);
+            }
+            finally
+            {
+                collecting = outer;
+            }
+            var faults = world.Faults;
+            foreach (var entity in collected)
+            {
                 if (!Admits(entity))
                     continue;
                 if (faults is null)
@@ -604,9 +606,8 @@ public sealed class CachedQuery
         }
         finally
         {
-            Array.Clear(snapshot, 0, snapshotCount);
-            snapshotCount = 0;
-            collectOpen = collecting = false;
+            collected.Clear();
+            idle.Push(collected);
         }
     }
 
@@ -614,7 +615,8 @@ public sealed class CachedQuery
 
     /// <summary>Runs <paramref name="kernel"/> over every matched chunk through the world's executor. The body may not change the world
     /// directly: structural changes go through <see cref="ChunkView.Commands"/>, value writes through the chunk's columns. When a chunk
-    /// throws, every command the run recorded is dropped; column writes already made stay, and indexes follow them.</summary>
+    /// throws, every command the run recorded is dropped; column writes already made stay, and indexes follow them, except that a write
+    /// refused for dropping or taking in a buffer handle leaves its row the value it had.</summary>
     [Effect(
         Effects.Structural
             | Effects.MovesEntities
@@ -633,7 +635,7 @@ public sealed class CachedQuery
         where TKernel : struct, IChunkKernel
     {
         var since = Since;
-        var runVersion = world.version;
+        var runVersion = OpenRun();
         var executor = world.executor;
         var partition = world.BeginPartition(Workers(executor.WorkerCount), executor.WorkerCount);
         var job = new PartitionJob<TKernel>
@@ -893,13 +895,20 @@ public sealed class CachedQuery
         return true;
     }
 
+    // The version a run consumes up to; the run's own writes land past it, so the next run visits them.
+    ulong OpenRun()
+    {
+        var version = world.version;
+        if (shape.HasChanged)
+            world.CloseReadWindow();
+        return version;
+    }
+
+    // A run of this query nested in the body may have consumed further already.
     void Finish(bool completed, ulong runVersion)
     {
-        if (!shape.HasChanged)
-            return;
-        if (completed)
-            watermarks[world.currentSystem] = runVersion;
-        world.CloseReadWindow();
+        if (completed && shape.HasChanged)
+            watermarks[world.currentSystem] = Math.Max(Since, runVersion);
     }
 
     void CheckStructural(int structural)
@@ -926,13 +935,15 @@ public sealed class CachedQuery
         ChunkCursor cursor;
         ChunkView current;
         bool completed;
+        readonly long id;
 
         internal ChunkEnumerator(CachedQuery query)
         {
             query.world.CheckWritable();
             this.query = query;
-            runVersion = query.world.version;
+            runVersion = query.OpenRun();
             cursor = new ChunkCursor(query, query.Since);
+            id = query.world.context.OpenWalk();
         }
 
         /// <summary>The chunk at the current position.</summary>
@@ -954,7 +965,7 @@ public sealed class CachedQuery
         /// <summary>Closes the iteration, advancing <c>Changed</c> watermarks only if the walk completed, applies what the outermost walk
         /// recorded, and throws <see cref="IndexConflictException"/> for a unique-key conflict it left, or what applying the records threw, as
         /// <see cref="World.Playback"/> does. A <c>foreach</c> cannot tell it the body threw, so that throw replaces the body's exception;
-        /// <see cref="Run{TKernel}"/> throws both.</summary>
+        /// <see cref="Run{TKernel}"/> throws both. A second dispose, of this enumerator or any copy of it, does nothing.</summary>
         [Effect(
             Effects.Structural
                 | Effects.MovesEntities
@@ -964,6 +975,8 @@ public sealed class CachedQuery
         )]
         public void Dispose()
         {
+            if (!query.world.context.CloseWalk(id))
+                return;
             query.Finish(completed, runVersion);
             cursor.Dispose();
             query.world.ThrowIndexFailures();

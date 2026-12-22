@@ -13,8 +13,8 @@ partial class ExpireSystem
 
     private static void RunExpire(global::Tralys.Ecs.World world)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Expire_Kernel();
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem.Descriptor.Id);
+        __Expire_Kernel __kernel = new();
         world.Query(__Expire_Query).RunParallel(ref __kernel);
     }
 
@@ -23,33 +23,33 @@ partial class ExpireSystem
 
     private static void RunExpireFor(global::Tralys.Ecs.World world, global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> entities)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Expire_Kernel();
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem.Descriptor.Id);
+        __Expire_Kernel __kernel = new();
         world.Query(__Expire_Query).RunParallelFor(ref __kernel, entities);
     }
 
     private static void RunExpireForSubtree(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity root)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Expire_Kernel();
-        using var __scope = world.SnapshotSubtree(root);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem.Descriptor.Id);
+        __Expire_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotSubtree(root);
         world.Query(__Expire_Query).RunParallelFor(ref __kernel, __scope.Span);
     }
 
     private static void RunExpireChildrenOf(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity parent)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Expire_Kernel();
-        using var __scope = world.SnapshotChildren(parent);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem.Descriptor.Id);
+        __Expire_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotChildren(parent);
         world.Query(__Expire_Query).RunParallelFor(ref __kernel, __scope.Span);
     }
 
     private static void RunExpireTargetsOf<TRelation>(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity source)
         where TRelation : struct, global::Tralys.Ecs.IRelation
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Expire_Kernel();
-        using var __scope = world.SnapshotTargets<TRelation>(source);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem.Descriptor.Id);
+        __Expire_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotTargets<TRelation>(source);
         world.Query(__Expire_Query).RunParallelFor(ref __kernel, __scope.Span);
     }
 
@@ -57,16 +57,16 @@ partial class ExpireSystem
     {
         public void Execute(ref global::Tralys.Ecs.ChunkView __chunk)
         {
-            var __entities = __chunk.Entities;
-            var __c1 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Aot.Smoke.Examples.Unit>(in __chunk, 0);
-            var __commands = __chunk.Commands;
-            for (var __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
+            global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> __entities = __chunk.Entities;
+            global::System.Span<global::Tralys.Ecs.Aot.Smoke.Examples.Unit> __c1 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Aot.Smoke.Examples.Unit>(in __chunk, 0);
+            global::Tralys.Ecs.Commands __commands = __chunk.Commands;
+            for (ulong __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
             {
-                var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
+                int __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
                 if (!global::Tralys.Ecs.Generated.Plumbing.Visits(in __chunk, __i)) continue;
-                var __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
-                ref readonly var __v1 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c1, 0, __i, __p);
-                ExpireSystem.Expire(__entities[__i], in __v1, __commands);
+                bool __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
+                ref readonly global::Tralys.Ecs.Aot.Smoke.Examples.Unit __v1 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c1, 0, __i, __p);
+                global::Tralys.Ecs.Aot.Smoke.Examples.ExpireSystem.Expire(__entities[__i], in __v1, __commands);
             }
         }
     }

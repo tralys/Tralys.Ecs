@@ -147,7 +147,7 @@ public sealed partial class IndexConflictTests
     }
 
     [Test]
-    public async Task A_write_in_a_walk_throws_its_key_failure_with_its_conflict_once_it_has_finished()
+    public async Task A_write_in_a_walk_throws_its_key_failure_and_the_walk_s_close_its_conflict()
     {
         using var world = TestWorlds.Create();
         world.Set(world.Create(), new Fuse { Code = 1 });
@@ -155,6 +155,7 @@ public sealed partial class IndexConflictTests
         world.Set(rival, new Position());
 
         Exception? thrown = null;
+        Exception? closing = null;
         try
         {
             foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
@@ -169,13 +170,102 @@ public sealed partial class IndexConflictTests
                 }
             }
         }
-        catch (ApplicationException) { }
+        catch (Exception error)
+        {
+            closing = error;
+        }
 
+        await Assert.That(thrown).IsTypeOf<ApplicationException>();
         await Assert
             .That(
-                (thrown as AggregateException)?.InnerExceptions.Select(e => e.GetType()).ToArray()
+                (closing as AggregateException)?.InnerExceptions.Select(e => e.GetType()).ToArray()
             )
             .IsEquivalentTo([typeof(ApplicationException), typeof(IndexConflictException)]);
+    }
+
+    [Query]
+    static void ShiftCode(World world, ref Serial serial, [Arg] Entity beside)
+    {
+        serial.Code++;
+        world.Set(beside, new Velocity { X = serial.Code });
+    }
+
+    [Test]
+    public async Task A_write_in_a_walk_does_not_throw_the_conflict_a_later_row_clears()
+    {
+        using var world = TestWorlds.Create();
+        var first = world.Create();
+        world.Set(first, new Serial { Code = 1 });
+        world.Set(world.Create(), new Serial { Code = 2 });
+
+        RunShiftCode(world, world.Create());
+        world.SerialByCode().TryGet(2, out var holder);
+
+        await Assert.That(holder).IsEqualTo(first);
+    }
+
+    [Query]
+    static void LightFuse(World world, ref Fuse fuse, [Arg] Entity beside, [Arg] List<bool> wrote)
+    {
+        if (!fuse.Lit)
+            world.Set(beside, new Velocity { X = 1 });
+        wrote.Add(true);
+        fuse.Lit = true;
+    }
+
+    [Test]
+    public async Task A_write_in_a_walk_does_not_throw_the_key_failure_another_row_s_ref_left()
+    {
+        using var world = TestWorlds.Create();
+        world.Set(world.Create(), new Fuse { Code = 1 });
+        world.Set(world.Create(), new Fuse { Code = 2 });
+        var wrote = new List<bool>();
+
+        await Assert
+            .That(() => RunLightFuse(world, world.Create(), wrote))
+            .Throws<AggregateException>();
+        await Assert.That(wrote.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task A_key_passes_to_an_heir_while_its_holder_s_destroy_waits()
+    {
+        using var world = TestWorlds.Create();
+        var original = world.Create();
+        world.Set(original, new Serial { Code = 42 });
+        var heir = world.Create();
+
+        using (world.Batch(original))
+        {
+            world.Destroy(original);
+            world.Set(heir, new Serial { Code = 42 });
+        }
+        world.SerialByCode().TryGet(42, out var holder);
+
+        await Assert.That(holder).IsEqualTo(heir);
+    }
+
+    struct TakesSerial(World world, Entity entity, int code) : IComponentVisitor
+    {
+        public void Visit<T>(ComponentDescriptor descriptor, in T value)
+            where T : struct => world.Set(entity, new Serial { Code = code });
+    }
+
+    [Test]
+    public async Task A_visitor_s_conflict_is_thrown_as_the_visit_ends()
+    {
+        using var world = TestWorlds.Create();
+        world.Set(world.Create(), new Serial { Code = 1 });
+        var entity = world.Create();
+        world.Set(entity, new Serial { Code = 2 });
+
+        await Assert
+            .That(() =>
+            {
+                var visitor = new TakesSerial(world, entity, 1);
+                world.Introspection.VisitEntity(entity, ref visitor);
+            })
+            .Throws<IndexConflictException>();
     }
 }
 

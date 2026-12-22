@@ -19,7 +19,7 @@ static class CollectActEmitter
                 .ActArgs.Items.Where(a => a.Kind == ActArgKind.Arg)
                 .Select(a => $"__arg_{a.Name} = {Symbols.Identifier(a.Name)}")
         );
-        writer.Line($"var __act = new {ActName(model)} {{ {string.Join(", ", fields)} }};");
+        writer.Line($"{ActName(model)} __act = new() {{ {string.Join(", ", fields)} }};");
     }
 
     public static void Act(CodeWriter writer, QueryModel model)
@@ -27,7 +27,7 @@ static class CollectActEmitter
         using (writer.Block($"ref struct {ActName(model)} : {Ecs}IEntityAction"))
         {
             if (!model.ActStatic)
-                writer.Line($"public {model.TypeName} __self;");
+                writer.Line($"public {model.FullName} __self;");
             writer.Line($"public {Ecs}World __world;");
             foreach (var arg in model.ActArgs.Items.Where(a => a.Kind == ActArgKind.Arg))
             {
@@ -46,7 +46,7 @@ static class CollectActEmitter
                     _ => (a.Modifier.Length > 0 ? a.Modifier + " " : "") + $"__arg_{a.Name}",
                 }
             );
-            var target = model.ActStatic ? model.TypeName : "__self";
+            var target = model.ActStatic ? model.FullName : "__self";
             writer.Line(
                 $"public void Act({Ecs}Entity __entity) => {target}.{Symbols.Identifier(model.Act)}({string.Join(", ", args)});"
             );

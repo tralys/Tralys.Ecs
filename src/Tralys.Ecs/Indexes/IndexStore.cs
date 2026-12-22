@@ -17,7 +17,9 @@ public readonly record struct IndexConflict(
 }
 
 /// <summary>Thrown when a unique index declared with <see cref="ConflictPolicy.Throw"/> sees a second entity take a key, once the world
-/// operation that made the conflict has finished and only if the key is still shared then. The index stays consistent: the entity that
+/// operation that made the conflict has finished and only if the key is still shared then. Every write inside a query walk is part of that
+/// walk, so its conflicts are judged as the outermost walk closes, and a conflict that a waiting destroy or detach would settle is judged
+/// once that applies. The index stays consistent: the entity that
 /// wrote the key earlier keeps it and the later one takes it once the holder leaves it. <see cref="Index"/>, <see cref="Key"/>, <see cref="Holder"/> and
 /// <see cref="Incoming"/> describe the first conflict; <see cref="Conflicts"/> lists every one the operation made.</summary>
 public sealed class IndexConflictException : InvalidOperationException

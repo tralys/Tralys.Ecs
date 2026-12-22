@@ -59,6 +59,35 @@ public sealed class FieldPolicyTests
         await Assert.That(fields).IsEquivalentTo(["Range"]);
     }
 
+    [Test]
+    public async Task A_policy_on_an_inline_array_component_applies_to_every_element()
+    {
+        using var source = TestWorlds.Create();
+        var entity = source.Create();
+        var deadlines = new Deadlines();
+        deadlines[0] = 10;
+        deadlines[2] = 30;
+        source.Set(entity, deadlines);
+
+        using var target = TestWorlds.Create();
+        var restored = target
+            .Restore(source.Capture([entity]), new RestoreOptions(Rebaser: new Shift(-4)))
+            .Map(entity);
+        var rebased = target.Get<Deadlines>(restored);
+
+        await Assert.That((rebased[0], rebased[1], rebased[2])).IsEqualTo((6, -4, 26));
+    }
+
+    [Test]
+    public async Task A_fixed_buffer_is_in_the_field_table_with_its_whole_size()
+    {
+        var fields = TestWorlds
+            .Registry.Get<Digits>()
+            .Fields.Select(f => (f.Name, f.Offset, f.Size));
+
+        await Assert.That(fields).IsEquivalentTo([("Length", 0, 4), ("Values", 4, 10)]);
+    }
+
     sealed class Refuse : IFieldRebaser
     {
         public void Rebase(FieldDescriptor field, Span<byte> value) =>

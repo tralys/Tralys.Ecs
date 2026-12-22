@@ -3,7 +3,7 @@ namespace Tralys.Ecs;
 /// <summary>Generates <c>Run{Name}</c>, <c>Run{Name}For(entity)</c>, <c>Run{Name}For(entities)</c>, <c>Run{Name}ForSubtree(root)</c>,
 /// <c>Run{Name}ChildrenOf(parent)</c> and <c>Run{Name}TargetsOf&lt;R&gt;(source)</c> for a query body. Parameters:
 /// <see cref="Entity"/>, <c>in T</c>, <c>ref T</c>, <see cref="Optional{T}"/>, <see cref="OptionalRef{T}"/>, <see cref="Commands"/> (parallel only),
-/// <see cref="ChunkContext"/>, <see cref="World"/> (serial only), <see cref="WorldReader"/>, <see cref="Parent{T}"/>, <see cref="Up{T}"/>, one <c>ref</c> accumulator implementing <see cref="IReduction{TSelf}"/>, and
+/// <see cref="ChunkContext"/>, <see cref="World"/> (serial only), <see cref="WorldReader"/>, <see cref="Parent{T}"/>, <see cref="Up{T}"/>, one <c>ref</c> accumulator implementing <see cref="IReduction{TSelf}"/> that is not a component, and
 /// <see cref="ArgAttribute"/> values passed through the run. A <c>bool</c> body stops the run by returning false. A serial body reads anything
 /// and writes values at once. Its structural changes, row adds and removes and edge changes record: reads see the recorded component
 /// changes, the walk skips a later row they take out of the query, and they apply when the outermost walk closes, before the run
@@ -30,7 +30,8 @@ public sealed class QueryAttribute : Attribute
 public sealed class CollectAttribute : Attribute
 {
     /// <summary>The method run per collected entity. It takes an <see cref="Entity"/> or <see cref="WorldEntity"/>, optionally a
-    /// <see cref="World"/>, and any of the predicate's <see cref="ArgAttribute"/> parameters by name.</summary>
+    /// <see cref="World"/>, and any of the predicate's <see cref="ArgAttribute"/> parameters by name; a parameter with the name and type of
+    /// one takes that argument, never the collected entity or the world.</summary>
     public required string Act { get; set; }
 }
 
@@ -53,7 +54,9 @@ public sealed class AnyOfAttribute<T> : Attribute
     public int Group { get; set; }
 }
 
-/// <summary>Visits only rows whose <typeparamref name="T"/> changed since the query last ran to completion in the world.</summary>
+/// <summary>Visits only rows whose <typeparamref name="T"/> changed since the query last ran to completion in the world. What that run's
+/// own body wrote counts, through its <c>ref</c> parameter or to another entity, so the next run visits those rows; run the query inside
+/// <see cref="World.Untracked"/>, or write through the world inside one, to leave them out.</summary>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = true, Inherited = false)]
 public sealed class ChangedAttribute<T> : Attribute
     where T : struct, IComponent, ITracked;

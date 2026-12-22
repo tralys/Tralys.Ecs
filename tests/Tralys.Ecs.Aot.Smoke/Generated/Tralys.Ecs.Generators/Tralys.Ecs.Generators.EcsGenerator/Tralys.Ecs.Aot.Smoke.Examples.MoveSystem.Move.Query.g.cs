@@ -14,8 +14,8 @@ partial class MoveSystem
 
     private static void RunMove(global::Tralys.Ecs.World world, float delta)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Move_Kernel { __arg_delta = delta };
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.MoveSystem.Descriptor.Id);
+        __Move_Kernel __kernel = new() { __arg_delta = delta };
         world.Query(__Move_Query).RunParallel(ref __kernel);
     }
 
@@ -24,33 +24,33 @@ partial class MoveSystem
 
     private static void RunMoveFor(global::Tralys.Ecs.World world, global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> entities, float delta)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Move_Kernel { __arg_delta = delta };
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.MoveSystem.Descriptor.Id);
+        __Move_Kernel __kernel = new() { __arg_delta = delta };
         world.Query(__Move_Query).RunFor(ref __kernel, entities);
     }
 
     private static void RunMoveForSubtree(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity root, float delta)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Move_Kernel { __arg_delta = delta };
-        using var __scope = world.SnapshotSubtree(root);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.MoveSystem.Descriptor.Id);
+        __Move_Kernel __kernel = new() { __arg_delta = delta };
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotSubtree(root);
         world.Query(__Move_Query).RunFor(ref __kernel, __scope.Span);
     }
 
     private static void RunMoveChildrenOf(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity parent, float delta)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Move_Kernel { __arg_delta = delta };
-        using var __scope = world.SnapshotChildren(parent);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.MoveSystem.Descriptor.Id);
+        __Move_Kernel __kernel = new() { __arg_delta = delta };
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotChildren(parent);
         world.Query(__Move_Query).RunFor(ref __kernel, __scope.Span);
     }
 
     private static void RunMoveTargetsOf<TRelation>(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity source, float delta)
         where TRelation : struct, global::Tralys.Ecs.IRelation
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Move_Kernel { __arg_delta = delta };
-        using var __scope = world.SnapshotTargets<TRelation>(source);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.MoveSystem.Descriptor.Id);
+        __Move_Kernel __kernel = new() { __arg_delta = delta };
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotTargets<TRelation>(source);
         world.Query(__Move_Query).RunFor(ref __kernel, __scope.Span);
     }
 
@@ -60,31 +60,31 @@ partial class MoveSystem
 
         public void Execute(ref global::Tralys.Ecs.ChunkView __chunk)
         {
-            var __t0 = global::Tralys.Ecs.Generated.Plumbing.Tracked<global::Tralys.Ecs.Aot.Smoke.Examples.Position>(in __chunk, 0);
-            var __c1 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Aot.Smoke.Examples.Velocity>(in __chunk, 1);
+            global::Tralys.Ecs.TrackedSpan<global::Tralys.Ecs.Aot.Smoke.Examples.Position> __t0 = global::Tralys.Ecs.Generated.Plumbing.Tracked<global::Tralys.Ecs.Aot.Smoke.Examples.Position>(in __chunk, 0);
+            global::System.Span<global::Tralys.Ecs.Aot.Smoke.Examples.Velocity> __c1 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Aot.Smoke.Examples.Velocity>(in __chunk, 1);
             scoped ref global::Tralys.Ecs.Aot.Smoke.Examples.Position __v0 = ref global::System.Runtime.CompilerServices.Unsafe.NullRef<global::Tralys.Ecs.Aot.Smoke.Examples.Position>();
             global::Tralys.Ecs.Generated.TermWrite<global::Tralys.Ecs.Aot.Smoke.Examples.Position> __w0 = default;
-            var __at = -1;
+            int __at = -1;
             try
             {
-                for (var __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
+                for (ulong __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
                 {
-                    var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
+                    int __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
                     if (!global::Tralys.Ecs.Generated.Plumbing.Visits(in __chunk, __i)) continue;
-                    var __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
+                    bool __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
                     __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Edit(in __t0, __i, __p, out __w0);
-                    ref readonly var __v1 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c1, 1, __i, __p);
+                    ref readonly global::Tralys.Ecs.Aot.Smoke.Examples.Velocity __v1 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c1, 1, __i, __p);
                     __at = __i;
-                    MoveSystem.Move(ref __v0, in __v1, __arg_delta);
-                    __at = -1;
+                    global::Tralys.Ecs.Aot.Smoke.Examples.MoveSystem.Move(ref __v0, in __v1, __arg_delta);
                     if (global::Tralys.Ecs.Generated.Plumbing.Owes(in __t0, in __w0, in __v0)) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, in __w0);
+                    __at = -1;
                 }
             }
             catch
             {
                 if (__at >= 0)
                 {
-                    var __i = __at;
+                    int __i = __at;
                     if (global::Tralys.Ecs.Generated.Plumbing.Owes(in __t0, in __w0, in __v0)) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, in __w0);
                 }
                 throw;

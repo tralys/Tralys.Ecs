@@ -1,4 +1,5 @@
 using Tralys.Ecs.Downstream.Fixture;
+using Tralys.Ecs.Layouts;
 
 namespace Tralys.Ecs.Tests;
 
@@ -246,5 +247,27 @@ public sealed class SubsetRoundTripTests
         var persisted = new CaptureOptions { Categories = CategoryMask.Of(0) };
 
         await Assert.That(() => world.Capture([entity], persisted)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task A_symmetric_relation_restores_each_end_in_its_own_order_with_the_buffer_they_share()
+    {
+        using var source = TestWorlds.Create();
+        var (a, b, c) = (source.Create(), source.Create(), source.Create());
+        source.Relate(b, c, new Treaty { Terms = source.Buffers<int>().Allocate(1) });
+        source.Relate(b, a, new Treaty { Terms = source.Buffers<int>().Allocate(2) });
+        var image = source.Capture([a, b, c]);
+        using var target = TestWorlds.Logged();
+        var log = new LogTail(target);
+
+        var restored = target.Restore(image);
+
+        var (ra, rb, rc) = (restored.Map(a), restored.Map(b), restored.Map(c));
+        await Assert.That(CaptureImage.Compare(image, target.Capture([ra, rb, rc]))).IsEmpty();
+        target.TryGetRelation<Treaty>(ra, rb, out var there);
+        target.TryGetRelation<Treaty>(rb, ra, out var back);
+        await Assert.That(there.Terms).IsEqualTo(back.Terms);
+        await Assert.That(target.Buffers<int>().LiveCount).IsEqualTo(2);
+        await Assert.That(log.Read().Any(e => e.Kind == LogKind.RelationChanged)).IsFalse();
     }
 }

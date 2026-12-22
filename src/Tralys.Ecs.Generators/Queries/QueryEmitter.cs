@@ -6,13 +6,10 @@ static class QueryEmitter
 {
     const string Ecs = "global::Tralys.Ecs.";
 
-    public static string HintName(QueryModel model) =>
-        $"{model.TypeHint}.{model.Method}.Query.g.cs";
-
     public static string Emit(QueryModel model)
     {
         var writer = new CodeWriter();
-        writer.Line(Source.Header);
+        writer.Line(Source.HeaderIn(model.IsAnnotated));
         if (model.Namespace.Length > 0)
             writer.Line($"namespace {model.Namespace};");
         writer.Line();
@@ -20,7 +17,11 @@ static class QueryEmitter
         foreach (var container in model.Containers.Items)
             scopes.Add(writer.Block($"partial {container.Keyword} {container.Name}"));
 
-        using (writer.Block($"partial {model.TypeKeyword} {model.TypeName}"))
+        using (
+            writer.Block(
+                $"{(model.IsUnsafe ? "unsafe " : "")}partial {model.TypeKeyword} {model.TypeName}"
+            )
+        )
         {
             Desc(writer, model);
             writer.Line();
@@ -94,19 +95,29 @@ static class QueryEmitter
         public readonly string Root;
         public readonly string Parent;
         public readonly string Source;
+        public readonly string Relation;
 
         public RunNames(QueryModel model)
         {
             var taken = new HashSet<string>(
-                model.Params.Items.Where(p => p.Kind == ParamKind.Arg).Select(p => p.Name)
+                model
+                    .Params.Items.Where(p => p.Kind == ParamKind.Arg)
+                    .Select(p => p.Name)
+                    .Concat(model.TypeParameters.Items)
             );
-            string Name(string name) => taken.Contains(name) ? "__" + name : name;
+            string Name(string name)
+            {
+                while (taken.Contains(name))
+                    name = "__" + name;
+                return name;
+            }
             World = Name("world");
             Entity = Name("entity");
             Entities = Name("entities");
             Root = Name("root");
             Parent = Name("parent");
             Source = Name("source");
+            Relation = Name("TRelation");
         }
     }
 
@@ -118,6 +129,7 @@ static class QueryEmitter
             Args(model)
                 .Select(a =>
                     ", "
+                    + a.CallerInfo
                     + (a.IsParams ? "params " : "")
                     + (a.Modifier.Length > 0 ? a.Modifier + " " : "")
                     + $"{a.Type} {Symbols.Identifier(a.Name)}"
@@ -205,10 +217,10 @@ static class QueryEmitter
             writer,
             model,
             names,
-            $"Run{model.Method}TargetsOf<TRelation>",
+            $"Run{model.Method}TargetsOf<{names.Relation}>",
             $"{Ecs}Entity {names.Source}",
-            $"SnapshotTargets<TRelation>({names.Source})",
-            $"where TRelation : struct, {Ecs}IRelation"
+            $"SnapshotTargets<{names.Relation}>({names.Source})",
+            $"where {names.Relation} : struct, {Ecs}IRelation"
         );
     }
 
@@ -232,7 +244,9 @@ static class QueryEmitter
         using (writer.Open())
         {
             Prologue(writer, model, names);
-            writer.Line($"using var __scope = {names.World}.{snapshot};");
+            writer.Line(
+                $"using {Ecs}ScratchBuffer<{Ecs}Entity> __scope = {names.World}.{snapshot};"
+            );
             RunFor(writer, model, names, "__scope.Span");
         }
     }
@@ -253,17 +267,15 @@ static class QueryEmitter
 
     static void Prologue(CodeWriter writer, QueryModel model, RunNames names)
     {
-        var run = model.IsSystem ? "Descriptor.Id" : OwnerField(model);
+        var run = model.IsSystem ? $"{model.FullName}.Descriptor.Id" : OwnerField(model);
         var host = model.IsSystem && !model.RunStatic ? ", this" : "";
         writer.Line(
-            $"using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun({names.World}, {run}{host});"
+            $"using {Ecs}SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun({names.World}, {run}{host});"
         );
         foreach (var lookup in model.Lookups.Items)
         {
             if (lookup.IsStatic || !model.RunStatic)
-                writer.Line(
-                    $"{(lookup.IsStatic ? model.TypeName : "this")}.{Symbols.Identifier(lookup.Name)} = new({names.World});"
-                );
+                writer.Line($"{lookup.Access} = new({names.World});");
         }
         var fields = new List<string>();
         if (!model.IsStatic)
@@ -273,8 +285,8 @@ static class QueryEmitter
         fields.AddRange(Args(model).Select(a => $"__arg_{a.Name} = {Symbols.Identifier(a.Name)}"));
         writer.Line(
             fields.Count == 0
-                ? $"var __kernel = new {KernelName(model)}();"
-                : $"var __kernel = new {KernelName(model)} {{ {string.Join(", ", fields)} }};"
+                ? $"{KernelName(model)} __kernel = new();"
+                : $"{KernelName(model)} __kernel = new() {{ {string.Join(", ", fields)} }};"
         );
     }
 
@@ -290,7 +302,7 @@ static class QueryEmitter
         using (writer.Block($"{kind} {KernelName(model)} : {contract}"))
         {
             if (!model.IsStatic)
-                writer.Line($"public {model.TypeName} __self;");
+                writer.Line($"public {model.FullName} __self;");
             if (TakesWorld(model))
                 writer.Line($"public {Ecs}World __world;");
             foreach (var arg in Args(model))
@@ -314,7 +326,7 @@ static class QueryEmitter
                 || (p.Sparse && p.Term >= 0)
             )
         )
-            writer.Line("var __entities = __chunk.Entities;");
+            writer.Line($"global::System.ReadOnlySpan<{Ecs}Entity> __entities = __chunk.Entities;");
         var chunkLocals = new HashSet<ParamKind>();
         for (var n = 0; n < parameters.Length; n++)
         {
@@ -323,37 +335,37 @@ static class QueryEmitter
             {
                 case ParamKind.In or ParamKind.Optional when !p.Sparse:
                     writer.Line(
-                        $"var __c{n} = {Ecs}Generated.Plumbing.Column<{p.Type}>(in __chunk, {p.Term});"
+                        $"global::System.Span<{p.Type}> __c{n} = {Ecs}Generated.Plumbing.Column<{p.Type}>(in __chunk, {p.Term});"
                     );
                     break;
                 case ParamKind.Ref or ParamKind.OptionalRef when !p.Sparse:
                     writer.Line(
-                        $"var __t{n} = {Ecs}Generated.Plumbing.Tracked<{p.Type}>(in __chunk, {p.Term});"
+                        $"{Ecs}TrackedSpan<{p.Type}> __t{n} = {Ecs}Generated.Plumbing.Tracked<{p.Type}>(in __chunk, {p.Term});"
                     );
                     break;
                 case ParamKind.In or ParamKind.Optional or ParamKind.Ref or ParamKind.OptionalRef:
                     writer.Line(
-                        $"var __s{n} = {Ecs}Generated.Plumbing.Sparse<{p.Type}>(in __chunk, {p.Term});"
+                        $"{Ecs}SparseTerm<{p.Type}> __s{n} = {Ecs}Generated.Plumbing.Sparse<{p.Type}>(in __chunk, {p.Term});"
                     );
                     break;
                 case ParamKind.Commands when chunkLocals.Add(p.Kind):
-                    writer.Line("var __commands = __chunk.Commands;");
+                    writer.Line($"{Ecs}Commands __commands = __chunk.Commands;");
                     break;
                 case ParamKind.Context when chunkLocals.Add(p.Kind):
-                    writer.Line("var __context = __chunk.Context;");
+                    writer.Line($"{Ecs}ChunkContext __context = __chunk.Context;");
                     break;
                 case ParamKind.Reader when chunkLocals.Add(p.Kind):
-                    writer.Line("var __reader = __chunk.Reader;");
+                    writer.Line($"{Ecs}WorldReader __reader = __chunk.Reader;");
                     break;
                 case ParamKind.Up:
-                    writer.Line($"var __u{n} = new {Ecs}Generated.UpCache<{p.Type}>(in __chunk);");
+                    writer.Line($"{Ecs}Generated.UpCache<{p.Type}> __u{n} = new(in __chunk);");
                     break;
             }
         }
 
         var reduces = model.Accumulator is not null;
         if (reduces)
-            writer.Line("var __a = __acc;");
+            writer.Line($"{model.Accumulator} __a = __acc;");
         var hoisted = new List<string>();
         var guards = new List<string>();
         var before = new List<string>();
@@ -366,7 +378,7 @@ static class QueryEmitter
         {
             foreach (var line in hoisted)
                 writer.Line(line);
-            writer.Line("var __at = -1;");
+            writer.Line("int __at = -1;");
             using (writer.Block("try"))
                 Rows(writer, model, guards, before, after, args, reduces, guarded);
             // One guard per chunk, not a try per row: a try per row made generated loops about 45% slower.
@@ -374,9 +386,8 @@ static class QueryEmitter
             {
                 using (writer.Block("if (__at >= 0)"))
                 {
-                    writer.Line("var __i = __at;");
-                    foreach (var line in after)
-                        writer.Line(line);
+                    writer.Line("int __i = __at;");
+                    ReleaseEach(writer, after, 0);
                 }
                 writer.Line("throw;");
             }
@@ -385,6 +396,20 @@ static class QueryEmitter
             Rows(writer, model, guards, before, after, args, reduces, guarded);
         if (reduces)
             writer.Line("__acc = __a;");
+    }
+
+    // Each in the finally of the one before, so a release that throws too keeps none of the rest back.
+    static void ReleaseEach(CodeWriter writer, List<string> releases, int from)
+    {
+        if (from == releases.Count - 1)
+        {
+            writer.Line(releases[from]);
+            return;
+        }
+        using (writer.Block("try"))
+            writer.Line(releases[from]);
+        using (writer.Block("finally"))
+            ReleaseEach(writer, releases, from + 1);
     }
 
     static void Rows(
@@ -401,30 +426,30 @@ static class QueryEmitter
         var parameters = model.Params.Items;
         using (
             writer.Block(
-                $"for (var __bits = {Ecs}Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)"
+                $"for (ulong __bits = {Ecs}Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)"
             )
         )
         {
             writer.Line(
-                "var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);"
+                "int __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);"
             );
             writer.Line($"if (!{Ecs}Generated.Plumbing.Visits(in __chunk, __i)) continue;");
             if (parameters.Any(IsValue))
-                writer.Line($"var __p = {Ecs}Generated.Plumbing.Pending(in __chunk, __i);");
+                writer.Line($"bool __p = {Ecs}Generated.Plumbing.Pending(in __chunk, __i);");
             foreach (var line in guards.Concat(before))
                 writer.Line(line);
 
-            var target = model.IsStatic ? model.TypeName : "__self";
+            var target = model.IsStatic ? model.FullName : "__self";
             var call = $"{target}.{Symbols.Identifier(model.Method)}({string.Join(", ", args)})";
             if (model.IsCollect)
             {
-                Call(writer, $"var __hit = {call};", after, guarded);
+                Call(writer, $"bool __hit = {call};", after, guarded);
                 writer.Line("if (__hit)");
                 writer.Line($"    {Ecs}Generated.Plumbing.Collect(in __chunk, __i);");
             }
             else if (model.ReturnsBool)
             {
-                Call(writer, $"var __go = {call};", after, guarded);
+                Call(writer, $"bool __go = {call};", after, guarded);
                 using (writer.Block("if (!__go)"))
                 {
                     if (reduces)
@@ -443,10 +468,11 @@ static class QueryEmitter
         if (guarded)
             writer.Line("__at = __i;");
         writer.Line(statement);
-        if (guarded)
-            writer.Line("__at = -1;");
         foreach (var line in after)
             writer.Line(line);
+        // Last, so when one term's release throws, the catch still releases the row's other terms.
+        if (guarded)
+            writer.Line("__at = -1;");
     }
 
     static void Row(
@@ -516,12 +542,12 @@ static class QueryEmitter
         switch (p.Kind)
         {
             case ParamKind.In when p.Sparse:
-                guards.Add($"ref readonly var __v{n} = ref {read};");
+                guards.Add($"ref readonly {p.Type} __v{n} = ref {read};");
                 guards.Add($"if ({Null}(in __v{n})) continue;");
                 args.Add($"{value}__v{n}");
                 return;
             case ParamKind.In:
-                before.Add($"ref readonly var __v{n} = ref {read};");
+                before.Add($"ref readonly {p.Type} __v{n} = ref {read};");
                 args.Add($"{value}__v{n}");
                 return;
             case ParamKind.Ref when p.Sparse:

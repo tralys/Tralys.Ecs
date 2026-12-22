@@ -20,12 +20,6 @@ public sealed class EcsGenerator : IIncrementalGenerator
         var relations = Declarations(context, Symbols.Relation, DeclKind.Relation);
         var rows = Declarations(context, Symbols.Rows, DeclKind.Rows);
 
-        foreach (var provider in new[] { components, tags, relations, rows })
-            context.RegisterSourceOutput(
-                provider.Select(static (model, _) => model with { Location = null }),
-                EmitType
-            );
-
         var instances = context.CompilationProvider.Select(
             static (compilation, _) =>
                 new EquatableArray<InstanceModel>([
@@ -54,6 +48,16 @@ public sealed class EcsGenerator : IIncrementalGenerator
                         .. all.Right,
                     ])
             );
+        var typeHints = declared.Select(
+            static (types, _) => IncrementalProviders.Hints(types.Items, HintOf)
+        );
+        foreach (var provider in new[] { components, tags, relations, rows })
+            context.RegisterSourceOutput(
+                provider
+                    .Select(static (model, _) => model with { Location = null })
+                    .WithHints(typeHints, HintOf),
+                EmitType
+            );
         context.RegisterSourceOutput(
             declared.Select(
                 static (types, _) =>
@@ -76,8 +80,8 @@ public sealed class EcsGenerator : IIncrementalGenerator
                             a.GetAttributes()
                                 .Any(x => Symbols.IsAttribute(x, Symbols.ModuleManifest))
                         )
-                        .Select(a => ModuleEmitter.Namespace(a.Name))
-                        .OrderBy(n => n, StringComparer.Ordinal),
+                        .Select(a => a.Name)
+                        .OrderBy(ModuleEmitter.Namespace, StringComparer.Ordinal),
                 ])
         );
         var sets = context
@@ -117,21 +121,32 @@ public sealed class EcsGenerator : IIncrementalGenerator
                 static (ctx, _) => BundleEmitter.Build(ctx)
             )
             .WhereNotNull();
-        context.RegisterSourceOutput(bundles, EmitBundle);
+        context.RegisterSourceOutput(
+            bundles.WithHints(static m =>
+                m.Problems.Items.IsEmpty ? m.FullName.Replace("global::", "") : null
+            ),
+            EmitBundle
+        );
 
-        foreach (
-            var (attribute, collect) in new[] { (Symbols.Query, false), (Symbols.Collect, true) }
-        )
-        {
-            var queries = context
+        IncrementalValuesProvider<QueryModel> Queries(string attribute, bool collect) =>
+            context
                 .SyntaxProvider.ForAttributeWithMetadataName(
                     attribute,
                     static (node, _) => node is MethodDeclarationSyntax,
                     (ctx, _) => QueryModelBuilder.Build(ctx, collect)
                 )
                 .WhereNotNull();
-            context.RegisterSourceOutput(queries, EmitQuery);
-        }
+        var queries = Queries(Symbols.Query, collect: false);
+        var collects = Queries(Symbols.Collect, collect: true);
+        var queryHints = queries
+            .Collect()
+            .Combine(collects.Collect())
+            .Select(
+                static (all, _) =>
+                    IncrementalProviders.Hints(all.Left.Concat(all.Right), QueryHintOf)
+            );
+        foreach (var provider in new[] { queries, collects })
+            context.RegisterSourceOutput(provider.WithHints(queryHints, QueryHintOf), EmitQuery);
 
         var systems = context
             .SyntaxProvider.ForAttributeWithMetadataName(
@@ -140,7 +155,10 @@ public sealed class EcsGenerator : IIncrementalGenerator
                 static (ctx, _) => SystemModelBuilder.Build(ctx)
             )
             .WhereNotNull();
-        context.RegisterSourceOutput(systems, EmitSystem);
+        context.RegisterSourceOutput(
+            systems.WithHints(static m => m.Problems.Items.IsEmpty ? m.DisplayName : null),
+            EmitSystem
+        );
         var allSystems = systems
             .Collect()
             .Select(static (all, _) => new EquatableArray<SystemModel>([.. all]));
@@ -168,9 +186,23 @@ public sealed class EcsGenerator : IIncrementalGenerator
             )
             .WhereNotNull();
         context.RegisterSourceOutput(
-            schedules.Combine(allSystems).Combine(referencedSystems),
+            schedules
+                .WithHints(static m => m.Problems.Items.IsEmpty ? m.DisplayName : null)
+                .Combine(allSystems)
+                .Combine(referencedSystems),
             static (ctx, all) =>
-                ScheduleEmitter.Emit(ctx, all.Left.Left, all.Left.Right.Items, all.Right.Items)
+                ScheduleEmitter.Emit(
+                    ctx,
+                    all.Left.Left.Model,
+                    all.Left.Left.Hint,
+                    all.Left.Right.Items,
+                    all.Right.Items
+                )
+        );
+
+        context.RegisterSourceOutput(
+            schedules.Collect().Combine(allSystems),
+            static (ctx, all) => ScheduleEmitter.ReportUnnameable(ctx, all.Left, all.Right.Items)
         );
 
         var views = context
@@ -180,7 +212,10 @@ public sealed class EcsGenerator : IIncrementalGenerator
                 static (ctx, _) => ViewEmitter.Build(ctx)
             )
             .WhereNotNull();
-        context.RegisterSourceOutput(views, EmitView);
+        context.RegisterSourceOutput(
+            views.WithHints(static m => m.Problems.Items.IsEmpty ? m.DisplayName : null),
+            EmitView
+        );
 
         var owned = context
             .SyntaxProvider.ForAttributeWithMetadataName(
@@ -254,28 +289,51 @@ public sealed class EcsGenerator : IIncrementalGenerator
         );
     }
 
-    static void EmitQuery(SourceProductionContext context, QueryModel model)
-    {
-        foreach (var problem in model.Problems.Items)
-            problem.Report(context);
-        if (model.CanEmit)
-            context.AddSource(QueryEmitter.HintName(model), QueryEmitter.Emit(model));
-    }
+    static void EmitQuery(
+        SourceProductionContext context,
+        (QueryModel Model, string? Hint) query
+    ) =>
+        Emit(
+            context,
+            query.Model.Problems,
+            query.Hint,
+            ".Query.g.cs",
+            () => QueryEmitter.Emit(query.Model)
+        );
 
-    static void EmitSystem(SourceProductionContext context, SystemModel model)
-    {
-        foreach (var problem in model.Problems.Items)
-            problem.Report(context);
-        if (model.Problems.Items.IsEmpty)
-            context.AddSource(model.TypeHint + ".System.g.cs", SystemEmitter.Emit(model));
-    }
+    static void EmitSystem(
+        SourceProductionContext context,
+        (SystemModel Model, string? Hint) system
+    ) =>
+        Emit(
+            context,
+            system.Model.Problems,
+            system.Hint,
+            ".System.g.cs",
+            () => SystemEmitter.Emit(system.Model)
+        );
 
-    static void EmitView(SourceProductionContext context, ViewModel model)
+    static void EmitView(SourceProductionContext context, (ViewModel Model, string? Hint) view) =>
+        Emit(
+            context,
+            view.Model.Problems,
+            view.Hint,
+            ".View.g.cs",
+            () => ViewEmitter.Emit(view.Model)
+        );
+
+    static void Emit(
+        SourceProductionContext context,
+        EquatableArray<Problem> problems,
+        string? hint,
+        string suffix,
+        Func<string> emit
+    )
     {
-        foreach (var problem in model.Problems.Items)
+        foreach (var problem in problems.Items)
             problem.Report(context);
-        if (model.Problems.Items.IsEmpty)
-            context.AddSource(model.TypeHint + ".View.g.cs", ViewEmitter.Emit(model));
+        if (hint is not null)
+            context.AddSource(hint + suffix, emit());
     }
 
     static IncrementalValuesProvider<TypeModel> Declarations(
@@ -291,16 +349,19 @@ public sealed class EcsGenerator : IIncrementalGenerator
             )
             .WhereNotNull();
 
-    static void EmitType(SourceProductionContext context, TypeModel model)
-    {
-        foreach (var problem in model.Problems.Items)
-            problem.Report(context);
-        if (model.CanEmit)
-            context.AddSource(
-                Source.HintName(model.DisplayName) + ".Ecs.g.cs",
-                ModuleEmitter.Type(model)
-            );
-    }
+    static string? HintOf(TypeModel model) => model.CanEmit ? model.DisplayName : null;
+
+    static string? QueryHintOf(QueryModel model) =>
+        model.CanEmit ? $"{model.DisplayName}.{model.Method}" : null;
+
+    static void EmitType(SourceProductionContext context, (TypeModel Model, string? Hint) type) =>
+        Emit(
+            context,
+            type.Model.Problems,
+            type.Hint,
+            ".Ecs.g.cs",
+            () => ModuleEmitter.Type(type.Model)
+        );
 
     static void ReportAccessorClashes(
         SourceProductionContext context,
@@ -346,7 +407,7 @@ public sealed class EcsGenerator : IIncrementalGenerator
     )
     {
         var input = all.Module.Own;
-        var referenced = all.Module.Referenced;
+        var referenced = Unambiguous(context, input.Assembly, all.Module.Referenced);
         var sets = SetEmitter.ModuleOrders(all.Sets);
         var types = input
             .Declared.Types.Items.Where(t => t.CanEmit && !t.IsGenericDefinition)
@@ -369,7 +430,12 @@ public sealed class EcsGenerator : IIncrementalGenerator
             )
                 instances.Add(instance);
         }
-        if (types.Count == 0 && instances.Count == 0 && referenced.Items.IsEmpty && sets.Count == 0)
+        if (
+            types.Count == 0
+            && instances.Count == 0
+            && all.Module.Referenced.Items.IsEmpty
+            && sets.Count == 0
+        )
             return;
         context.AddSource(
             "EcsModule.g.cs",
@@ -377,14 +443,40 @@ public sealed class EcsGenerator : IIncrementalGenerator
         );
     }
 
-    static void EmitBundle(SourceProductionContext context, BundleModel model)
+    static List<string> Unambiguous(
+        SourceProductionContext context,
+        string own,
+        EquatableArray<string> referenced
+    )
     {
-        foreach (var problem in model.Problems.Items)
-            problem.Report(context);
-        if (model.Problems.Items.IsEmpty)
-            context.AddSource(
-                Source.HintName(model.FullName.Replace("global::", "")) + ".Bundle.g.cs",
-                BundleEmitter.Emit(model)
-            );
+        var modules = new List<string>();
+        foreach (var clash in referenced.Items.GroupBy(ModuleEmitter.Namespace))
+        {
+            var assemblies = clash.ToList();
+            if (clash.Key == ModuleEmitter.Namespace(own))
+                assemblies.Insert(0, own);
+            if (assemblies.Count == 1)
+                modules.Add(clash.Key);
+            else
+                new Problem(
+                    Diagnostics.InvalidDeclaration,
+                    null,
+                    clash.Key + ".EcsModule",
+                    $"is the module of each of the assemblies {string.Join(", ", assemblies.Select(a => $"'{a}'"))}; rename all but one, since code using two cannot tell their modules apart"
+                ).Report(context);
+        }
+        return modules;
     }
+
+    static void EmitBundle(
+        SourceProductionContext context,
+        (BundleModel Model, string? Hint) bundle
+    ) =>
+        Emit(
+            context,
+            bundle.Model.Problems,
+            bundle.Hint,
+            ".Bundle.g.cs",
+            () => BundleEmitter.Emit(bundle.Model)
+        );
 }

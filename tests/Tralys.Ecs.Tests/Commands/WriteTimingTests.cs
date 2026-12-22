@@ -314,4 +314,42 @@ public sealed class WriteTimingTests
             )
             .IsEqualTo((true, false));
     }
+
+    [Test]
+    public async Task Lifecycle_calls_that_no_waiting_change_decides_apply_at_once()
+    {
+        using var world = TestWorlds.Create();
+        var parent = world.Create();
+        var child = world.Create();
+        var escort = world.Create();
+        var destroyed = world.Create();
+        var spared = world.Create();
+        world.Destroy(spared);
+        var busy = world.Create();
+        var busyChild = world.Create();
+        world.SetParent(busyChild, busy);
+
+        bool destroyedAtOnce,
+            sparedAtOnce;
+        using (world.BeginDelivery())
+        {
+            world.Set(busy, new Position());
+            world.Destroy(busy);
+            world.Set(busyChild, new Position());
+            world.SetParent(busyChild, world.Create());
+            world.SetParent(world.Create(), destroyed);
+
+            world.Destroy(destroyed);
+            world.CancelDestroy(spared);
+            world.SetParent(child, parent);
+            world.Relate(escort, child, new Escorts());
+            destroyedAtOnce = !world.IsLive(destroyed);
+            sparedAtOnce = world.IsLive(spared);
+        }
+
+        await Assert.That((destroyedAtOnce, sparedAtOnce)).IsEqualTo((true, true));
+        await Assert
+            .That((world.Parent(child), world.HasRelation<Escorts>(escort, child)))
+            .IsEqualTo((parent, true));
+    }
 }

@@ -60,8 +60,8 @@ public sealed record PassthroughUse(string Attribute, object?[] Arguments, strin
 /// <summary>One instance field of a declared type, as the generator laid it out.</summary>
 /// <param name="Name">The field's name.</param>
 /// <param name="Offset">Its byte offset from the start of the value.</param>
-/// <param name="Size">Its size in bytes.</param>
-/// <param name="TypeName">Its type, fully qualified, as the generator wrote it.</param>
+/// <param name="Size">Its size in bytes; the one field of an <c>[InlineArray]</c> type covers every element.</param>
+/// <param name="TypeName">Its type, fully qualified, as the generator wrote it; a fixed buffer reads <c>fixed int[4]</c>.</param>
 /// <param name="Capture">How a subset capture stores it.</param>
 /// <param name="Passthrough">Its uses of <see cref="MetadataPassthroughAttribute"/> attributes, uninterpreted.</param>
 public sealed record FieldDescriptor(
@@ -71,7 +71,10 @@ public sealed record FieldDescriptor(
     string TypeName,
     CapturePolicy Capture,
     PassthroughUse[] Passthrough
-);
+)
+{
+    internal bool IsFixedBuffer => TypeName.StartsWith("fixed ", StringComparison.Ordinal);
+}
 
 /// <summary>One <see cref="IndexAttribute"/> of a component, as the generator resolved it.</summary>
 public sealed class IndexDeclaration(
@@ -108,12 +111,17 @@ public sealed class IndexDeclaration(
 public sealed class ComponentDescriptor
 {
     readonly ComponentInfo info;
+    readonly int[] entityRefs;
     readonly int[] hasValues;
+    readonly int[] bufferHandles;
+    readonly BufferOps[] bufferOps;
     internal readonly ComponentOps Ops;
     internal readonly ColumnOps Column;
+    internal readonly int[] Padding;
 
     ComponentDescriptor(
         ComponentInfo info,
+        int[] padding,
         ComponentOps ops,
         ColumnOps column,
         int size,
@@ -122,18 +130,44 @@ public sealed class ComponentDescriptor
     )
     {
         this.info = info;
+        Padding = padding;
         Ops = ops;
         Column = column;
         Size = size;
         Alignment = alignment;
         IsManaged = managed;
         LayoutHash = Fold(info.LayoutHash, info.ReferencedFieldOffsets);
-        hasValues = info.EntityRefHasValueOffsets;
-        if (hasValues.Length == 0)
+        var flags = info.EntityRefHasValueOffsets;
+        if (flags.Length == 0)
         {
-            hasValues = new int[info.EntityRefOffsets.Length];
-            Array.Fill(hasValues, -1);
+            flags = new int[info.EntityRefOffsets.Length];
+            Array.Fill(flags, -1);
         }
+        // Fields of an explicit layout may share an offset, and each place must be rewritten or freed once.
+        (entityRefs, hasValues) = Distinct(info.EntityRefOffsets, flags, static (at, _) => at);
+        (bufferHandles, bufferOps) = Distinct(
+            info.BufferHandleOffsets,
+            info.BufferOps,
+            static (at, ops) => (at, ops.HandleType)
+        );
+    }
+
+    static (int[] Offsets, T[] Beside) Distinct<T, TKey>(
+        int[] offsets,
+        T[] beside,
+        Func<int, T, TKey> key
+    )
+    {
+        var seen = new HashSet<TKey>();
+        var kept = new List<int>();
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            if (seen.Add(key(offsets[i], beside[i])))
+                kept.Add(i);
+        }
+        return kept.Count == offsets.Length
+            ? (offsets, beside)
+            : ([.. kept.Select(i => offsets[i])], [.. kept.Select(i => beside[i])]);
     }
 
     static ulong Fold(ulong hash, int[] offsets)
@@ -147,13 +181,15 @@ public sealed class ComponentDescriptor
         return hash;
     }
 
-    internal static ComponentDescriptor Create<T>(ComponentInfo info)
+    internal static ComponentDescriptor Create<T>(ComponentInfo info, int[]? padding = null)
         where T : struct
     {
+        ComponentType<T>.Padding = padding is { Length: > 0 } ? padding : null;
         var managed = RuntimeHelpers.IsReferenceOrContainsReferences<T>();
         var size = info.Kind == DescriptorKind.Tag ? 0 : Unsafe.SizeOf<T>();
         return new(
             info,
+            padding ?? [],
             ComponentOps.For<T>(),
             ColumnOps<T>.Instance,
             size,
@@ -162,8 +198,7 @@ public sealed class ComponentDescriptor
         );
     }
 
-    static int AlignmentOf<T>()
-        where T : struct
+    internal static int AlignmentOf<T>()
     {
         var probe = default(AlignmentProbe<T>);
         return (int)
@@ -175,7 +210,6 @@ public sealed class ComponentDescriptor
 
     [StructLayout(LayoutKind.Sequential)]
     struct AlignmentProbe<T>
-        where T : struct
     {
 #pragma warning disable CS0649 // Only its offset is read.
         public byte Pad;
@@ -220,19 +254,20 @@ public sealed class ComponentDescriptor
     /// <summary>Former names, from <see cref="AliasAttribute"/>.</summary>
     public IReadOnlyList<string> Aliases => info.Aliases;
 
-    /// <summary>The instance fields, in declaration order.</summary>
+    /// <summary>The instance fields, in declaration order; the delegate behind an <c>event</c> is not listed.</summary>
     public IReadOnlyList<FieldDescriptor> Fields => info.Fields;
+    internal int InlineLength => info.InlineLength;
 
     /// <summary>Byte offsets of the <see cref="Entity"/> fields, which a restore remaps and the dangling-reference check follows.</summary>
-    public ReadOnlySpan<int> EntityRefOffsets => info.EntityRefOffsets;
+    public ReadOnlySpan<int> EntityRefOffsets => entityRefs;
 
     /// <summary>One per <see cref="EntityRefOffsets"/> entry: the byte offset of its <c>Entity?</c> field's has-value flag, or -1 for a
     /// plain <see cref="Entity"/>; a reference the runtime writes null clears it.</summary>
     public ReadOnlySpan<int> EntityRefHasValueOffsets => hasValues;
 
     /// <summary>Byte offsets of the buffer handle fields, whose buffers are freed and copied with the value.</summary>
-    public ReadOnlySpan<int> BufferHandleOffsets => info.BufferHandleOffsets;
-    internal ReadOnlySpan<BufferOps> BufferOps => info.BufferOps;
+    public ReadOnlySpan<int> BufferHandleOffsets => bufferHandles;
+    internal ReadOnlySpan<BufferOps> BufferOps => bufferOps;
     internal RowStoreFactory RowFactory => info.RowFactory;
 
     /// <summary>The value indexes declared on the type.</summary>

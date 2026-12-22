@@ -16,23 +16,41 @@ sealed record PassthroughModel(
     EquatableArray<string> Names
 );
 
+/// <summary>One stored field. <paramref name="Type"/> is one element's type and <paramref name="Length"/> the elements it covers: a fixed
+/// buffer's, or an inline array's when the declared type is one.</summary>
 sealed record FieldModel(
     string Name,
     string Access,
     string Type,
     string TypeName,
+    int Length,
+    bool IsFixed,
     int Capture,
     EquatableArray<PassthroughModel> Passthrough,
     string? Accessor
 );
 
+/// <summary>A place inside a value. A null <paramref name="Access"/> emits -1 in its place; <paramref name="Root"/> is the buffer element
+/// it is measured in, or null for the declared type itself.</summary>
 sealed record RefModel(
-    string Access,
+    string? Access,
     string Type,
     string? Guard,
     EquatableArray<string> Accessors,
-    string? HasValue = null
+    string? HasValue = null,
+    RootModel? Root = null
 );
+
+sealed record RootModel(string Name, string Type);
+
+// Marks run against a value named v and a FieldBytes named bytes.
+sealed record PaddingModel(
+    string Type,
+    EquatableArray<string> Marks,
+    EquatableArray<string> Accessors
+);
+
+sealed record ElementPaddingModel(string Handle, PaddingModel Padding);
 
 sealed record IndexModel(
     int Ordinal,
@@ -46,6 +64,7 @@ sealed record IndexModel(
     bool KeyMayBeNull,
     string KeyExpression,
     string? TryCall,
+    bool KeyIsObsolete,
     EquatableArray<string> Order
 );
 
@@ -75,11 +94,17 @@ sealed record TypeModel(
     EquatableArray<PassthroughModel> Passthrough,
     string? KeyField,
     string? KeyType,
+    int InlineLength,
+    bool IsObsolete,
     ulong Layout,
     LocationInfo? Location,
     EquatableArray<Problem> Problems
 )
 {
+    public PaddingModel? Padding { get; init; }
+
+    public EquatableArray<ElementPaddingModel> ElementPaddings { get; init; }
+
     public bool CanEmit => !Problems.Items.Any(p => p.Blocks);
 
     public string? IndexAccessor => Indexes.Items.IsEmpty ? null : AccessorOwner + "Indexes";
@@ -142,10 +167,14 @@ sealed record InstanceModel(
     EquatableArray<Problem> Problems
 )
 {
+    public PaddingModel? Padding { get; init; }
+
+    public EquatableArray<ElementPaddingModel> ElementPaddings { get; init; }
+
     public bool CanEmit => !Problems.Items.Any(p => p.Blocks);
 }
 
-sealed record BundleMember(string Argument, string Type, bool IsTag);
+sealed record BundleMember(string Argument, string Type, bool IsTag, string? Accessor);
 
 sealed record BundleModel(
     string Namespace,

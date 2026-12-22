@@ -31,7 +31,8 @@ public sealed partial class World
     /// <summary>Adds the edge <paramref name="source"/> → <paramref name="target"/>, or, when the edge exists with a payload whose bytes
     /// differ, replaces the payload and logs <see cref="LogKind.RelationChanged"/>. An exclusive relation first drops the source's other
     /// target; a symmetric one adds the mirror edge too. Inside a query walk a new edge waits until the walk closes; a payload change
-    /// applies at once.</summary>
+    /// applies at once. Outside one, an edge of a relation that throws or destroys its sources with a target waits for the next playback
+    /// while a waiting destroy, cancel or reparent decides whether either end lives, itself or through a cascade.</summary>
     [Effect(Effects.Mutates)]
     [Writes]
     public void Relate<R>(
@@ -54,7 +55,10 @@ public sealed partial class World
         var type = registry.IndexOf<R>();
         var steps = layout.Edges[type].Normalize(EdgeWrite.Relate, source, target, default);
         var store = RelatableStore<R>(source, target);
-        if (RecordsEdge<R>(in steps, source, target, type, adds: true))
+        if (
+            RecordsEdge<R>(in steps, source, target, type, adds: true)
+            || LinkWaits(type, source, target)
+        )
         {
             CheckRelatable(type, source, target, Liveness.Recorded);
             RecordEdge(type, CommandKind.Relate, source, target, payload);
@@ -80,9 +84,15 @@ public sealed partial class World
         Liveness view = Liveness.Applying
     )
     {
-        if (
-            Unrelatable(type, source, Lives(source, view), target, Lives(target, view)) is { } error
-        )
+        var sourceLives = Lives(source, view);
+        var targetLives = Lives(target, view);
+        // Beside an end already dying, one whose recorded destroy may yet be spared is dying too: sparing it has the other judged again.
+        if (view == Liveness.Applying && sourceLives != targetLives)
+        {
+            sourceLives = IsLive(source);
+            targetLives = IsLive(target);
+        }
+        if (Unrelatable(type, source, sourceLives, target, targetLives) is { } error)
             throw error;
     }
 
@@ -161,7 +171,7 @@ public sealed partial class World
     }
 
     /// <summary>Moves the edge to <paramref name="newTarget"/>, keeping its payload; inside a query walk the move waits until the walk
-    /// closes.</summary>
+    /// closes, and outside one where <see cref="Relate{R}"/> would wait for it.</summary>
     /// <exception cref="InvalidOperationException"><paramref name="source"/> has no edge to <paramref name="oldTarget"/>, counting the
     /// edge writes that wait.</exception>
     [Effect(Effects.Mutates)]
@@ -184,7 +194,7 @@ public sealed partial class World
             throw NoEdge<R>(source, oldTarget);
         var steps = layout.Edges[type].Normalize(EdgeWrite.Retarget, source, newTarget, oldTarget);
         var store = RelatableStore<R>(source, newTarget);
-        if (RecordsEdge(in steps, type))
+        if (RecordsEdge(in steps, type) || LinkWaits(type, source, newTarget))
         {
             CheckRelatable(type, source, newTarget, Liveness.Recorded);
             RecordEdge(
@@ -336,6 +346,11 @@ public sealed partial class World
 
     internal void Propagate(Entity entity, int type, ulong at)
     {
+        if (holdsRaises)
+        {
+            heldRaises.Add((entity, type));
+            return;
+        }
         if (layout.PropagatesToAncestors[type] && !hierarchy.IsEmpty)
             hierarchy.RaiseAncestors(entity, at);
         if (!layout.PropagatesToSources[type])

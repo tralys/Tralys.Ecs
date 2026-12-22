@@ -141,4 +141,20 @@ public sealed class SingletonTests
 
         await Assert.That(world.HasSingleton<Weather>()).IsTrue();
     }
+
+    [Test]
+    public async Task A_singleton_set_in_the_walk_that_destroys_its_owner_survives_finalisation()
+    {
+        using var world = TestWorlds.Create();
+        world.SetSingleton(new Clock { Tick = 1 });
+
+        foreach (var _ in world.Query(QueryDesc.Builder().Read<Clock>().Build()))
+        {
+            world.Destroy(world.SingletonEntity<Clock>());
+            world.SetSingleton(new Weather { Kind = 7 });
+        }
+        world.Playback();
+
+        await Assert.That(world.HasSingleton<Weather>()).IsTrue();
+    }
 }

@@ -78,6 +78,12 @@ internal abstract class SparseStorage : IMoveCount
         propagator?.Propagate(Owners[slot], Type, version);
     }
 
+    public void ClearStamps(int slot)
+    {
+        if (Stamped)
+            Added[slot] = Changed[slot] = 0;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int SlotOf(uint index) => map.Get(index);
 

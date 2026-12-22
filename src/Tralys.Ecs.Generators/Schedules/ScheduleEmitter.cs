@@ -13,7 +13,7 @@ sealed record ScheduleModel(
     EquatableArray<ContainerModel> Containers,
     string Keyword,
     string TypeName,
-    string TypeHint,
+    EquatableArray<string> Scopes,
     string DisplayName,
     EquatableArray<string> Sets,
     EquatableArray<PointModel> Points,
@@ -33,10 +33,12 @@ static class ScheduleEmitter
             return null;
         var problems = new List<Problem>();
         var location = LocationInfo.From(type.Locations.FirstOrDefault());
-        var (containers, notPartial) = Symbols.Containers(type);
-        if (!Symbols.IsPartial(type) || notPartial is not null)
+        var (containers, refused) = Symbols.Host(type, location);
+        if (refused is { } unextendable)
+            problems.Add(unextendable);
+        if (Symbols.Taken(type, "Declaration", "schedule") is { } taken)
             problems.Add(
-                new Problem(Diagnostics.NotPartial, location, Symbols.Name(notPartial ?? type))
+                new Problem(Diagnostics.InvalidDeclaration, location, Symbols.Name(type), taken)
             );
         var sets = new List<string>();
         var listed = new List<INamedTypeSymbol>();
@@ -136,7 +138,7 @@ static class ScheduleEmitter
             containers,
             type.IsRecord ? "record" : "class",
             Symbols.DeclarationName(type),
-            Source.HintName(Symbols.Name(type)),
+            new([.. Symbols.Nesting(type).Select(Symbols.Full)]),
             Symbols.Name(type),
             new([.. sets]),
             new([.. points]),
@@ -183,17 +185,18 @@ static class ScheduleEmitter
     public static void Emit(
         SourceProductionContext context,
         ScheduleModel schedule,
+        string? hint,
         IEnumerable<SystemModel> all,
         IEnumerable<SetMember> referenced
     )
     {
         foreach (var problem in schedule.Problems.Items)
             problem.Report(context);
-        if (!schedule.Problems.Items.IsEmpty)
+        if (hint is null)
             return;
 
         var sets = schedule.Sets.Items;
-        var order = all.Select(s => s.Member)
+        var order = all.Select(s => s.MemberIn(schedule.Scopes))
             .OfType<SetMember>()
             .Concat(referenced)
             .Where(m => m.Sets.Items.Any(sets.Contains))
@@ -236,7 +239,33 @@ static class ScheduleEmitter
         }
         for (var i = scopes.Count - 1; i >= 0; i--)
             scopes[i].Dispose();
-        context.AddSource(schedule.TypeHint + ".Schedule.g.cs", writer.ToString());
+        context.AddSource(hint + ".Schedule.g.cs", writer.ToString());
+    }
+
+    /// <summary>Reports each system of this compilation that sits in a set one of its schedules lists, but that no declaration can name
+    /// to require it.</summary>
+    public static void ReportUnnameable(
+        SourceProductionContext context,
+        IEnumerable<ScheduleModel> schedules,
+        IEnumerable<SystemModel> systems
+    )
+    {
+        foreach (var system in systems)
+        {
+            if (system.Unnameable is not { } unnameable)
+                continue;
+            var schedule = schedules.FirstOrDefault(s =>
+                s.Sets.Items.Any(system.Sets.Items.Contains) && system.MemberIn(s.Scopes) is null
+            );
+            if (schedule is null)
+                continue;
+            new Problem(
+                Diagnostics.InvalidOrdering,
+                unnameable.Location,
+                system.DisplayName,
+                $"{unnameable.Reason}, so schedule '{schedule.DisplayName}', which lists a set holding it, cannot require it to be added; make it public or internal and not generic, or drop [InSet] and place it with SystemConfig.InSet where it is added"
+            ).Report(context);
+        }
     }
 
     static string Typeof(string? type) => type is null ? "" : $"typeof({type})";

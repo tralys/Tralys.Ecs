@@ -47,4 +47,34 @@ public sealed class EntityOffsetTests
 
         await Assert.That(read).IsEquivalentTo([escort.Ward.Charge]);
     }
+
+    [Test]
+    public async Task Every_stored_entity_has_one_offset_however_its_field_is_declared()
+    {
+        var one = new Entity(1, 7);
+        var two = new Entity(2, 7);
+        var three = new Entity(3, 7);
+        var trio = new Trio();
+        trio[0] = one;
+        trio[1] = two;
+        trio[2] = three;
+        IOwned heirloom = new Heirloom(one) { Heir = two };
+        heirloom.Owner = three;
+
+        await Assert.That(Read(trio)).IsEquivalentTo([one, two, three]);
+        await Assert.That(Read(new Claim { By = new(one) })).IsEquivalentTo([one]);
+        await Assert.That(Read((Heirloom)heirloom)).IsEquivalentTo([one, two, three]);
+        await Assert.That(Read(new Either { Foe = one })).IsEquivalentTo([one]);
+    }
+
+    static List<Entity> Read<T>(T value)
+        where T : struct
+    {
+        var read = new List<Entity>();
+        foreach (var offset in TestWorlds.Registry.Get<T>().EntityRefOffsets)
+            read.Add(
+                Unsafe.As<byte, Entity>(ref Unsafe.Add(ref Unsafe.As<T, byte>(ref value), offset))
+            );
+        return read;
+    }
 }

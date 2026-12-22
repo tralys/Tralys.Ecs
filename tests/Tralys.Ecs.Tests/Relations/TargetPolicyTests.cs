@@ -335,4 +335,109 @@ public sealed class TargetPolicyTests
             .IsEquivalentTo(Enumerable.Repeat(typeof(TargetPolicyException), 3));
         await Assert.That(chain.All(world.IsLive)).IsTrue();
     }
+
+    [Test]
+    public async Task A_destroy_waits_behind_the_one_that_takes_its_throw_source()
+    {
+        using var world = TestWorlds.Create();
+        var escort = world.Create();
+        var charge = world.Create();
+        world.Relate(escort, charge, new Escorts());
+
+        using (world.Batch(escort))
+        {
+            world.Destroy(escort);
+            world.Destroy(charge);
+        }
+        world.Playback();
+
+        await Assert.That((world.Exists(escort), world.Exists(charge))).IsEqualTo((false, false));
+    }
+
+    [Test]
+    public async Task A_destroy_waits_behind_the_reparent_that_takes_a_throw_target_out_of_it()
+    {
+        using var world = TestWorlds.Create();
+        var convoy = world.Create();
+        var charge = world.Create();
+        world.SetParent(charge, convoy);
+        world.Relate(world.Create(), charge, new Escorts());
+
+        using (world.BeginDelivery())
+        {
+            world.SetParent(charge, world.Create());
+            world.Destroy(convoy);
+        }
+        world.Playback();
+
+        await Assert.That((world.Exists(convoy), world.IsLive(charge))).IsEqualTo((false, true));
+    }
+
+    [Test]
+    public async Task An_edge_waits_behind_the_cancel_that_spares_its_target()
+    {
+        using var world = TestWorlds.Create();
+        var escort = world.Create();
+        var charge = world.Create();
+        world.Destroy(charge);
+
+        using (world.BeginDelivery())
+        {
+            world.Set(charge, new Position());
+            world.CancelDestroy(charge);
+            world.Relate(escort, charge, new Escorts());
+        }
+        world.Playback();
+
+        await Assert.That(world.HasRelation<Escorts>(escort, charge)).IsTrue();
+    }
+
+    [Test]
+    public async Task A_walk_s_calls_onto_a_dying_entity_are_judged_after_what_it_recorded_before_them()
+    {
+        using var world = TestWorlds.Create();
+        world.Set(world.Create(), new Position());
+        var dying = world.Create();
+        world.Destroy(dying);
+        var escort = world.Create();
+        var charge = world.Create();
+        world.Relate(escort, charge, new Escorts());
+        var doomed = world.Create();
+
+        foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
+        foreach (var _ in chunk.Rows)
+        {
+            world.Unrelate<Escorts>(escort, charge);
+            world.SetParent(charge, dying);
+            world.Destroy(doomed);
+            world.Relate(doomed, dying, new Escorts());
+        }
+
+        await Assert
+            .That((world.Parent(charge), world.HasRelation<Escorts>(doomed, dying)))
+            .IsEqualTo((dying, true));
+    }
+
+    sealed class Bonds(Entity dying, Entity mate) : IDestroyObserver
+    {
+        public void OnDestroy(in ObserverContext context, Entity entity)
+        {
+            if (entity == dying)
+                context.World.Relate(dying, mate, new Bonded());
+        }
+    }
+
+    [Test]
+    public async Task A_symmetric_edge_made_from_a_finalising_entity_gets_its_policy_at_the_other_end()
+    {
+        using var world = TestWorlds.Create();
+        var dying = world.Create();
+        var mate = world.Create();
+        world.Observers.OnDestroy(new Bonds(dying, mate));
+
+        world.Destroy(dying);
+        world.Playback();
+
+        await Assert.That(world.Exists(mate)).IsFalse();
+    }
 }

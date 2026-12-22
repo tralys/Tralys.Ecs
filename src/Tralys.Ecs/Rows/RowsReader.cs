@@ -43,19 +43,19 @@ public readonly ref struct RowsReader<TKey, TRow>
     {
         readonly RowStore<TKey, TRow>.Block? block;
         readonly int end;
-        readonly int moves;
+        readonly int edits;
         int index;
 
         internal Enumerator(RowStore<TKey, TRow>.Block? block)
         {
             this.block = block;
             end = block?.Count ?? 0;
-            moves = block?.Moves ?? 0;
+            edits = block?.Edits ?? 0;
             index = -1;
         }
 
         /// <summary>The current row by <c>ref readonly</c>.</summary>
-        /// <exception cref="InvalidOperationException">The entity's rows moved, or the current row was removed, since the enumeration
+        /// <exception cref="InvalidOperationException">A row was added or removed, or the rows moved, since the enumeration
         /// began.</exception>
         public readonly ref readonly TRow Current
         {
@@ -63,21 +63,20 @@ public readonly ref struct RowsReader<TKey, TRow>
             {
                 if (block is null)
                     return ref Unsafe.NullRef<TRow>();
-                CheckMoves();
-                if (block.Dead[index])
-                    ThrowChanged();
+                CheckEdits();
                 return ref block.Rows[index];
             }
         }
 
         /// <summary>Advances to the next row; false when none is left.</summary>
-        /// <exception cref="InvalidOperationException">The entity's rows moved since the enumeration began.</exception>
+        /// <exception cref="InvalidOperationException">A row was added or removed, or the rows moved, since the enumeration
+        /// began.</exception>
         [Effect(Effects.None)]
         public bool MoveNext()
         {
             if (block is null)
                 return false;
-            CheckMoves();
+            CheckEdits();
             while (++index < end)
             {
                 if (!block.Dead[index])
@@ -86,9 +85,9 @@ public readonly ref struct RowsReader<TKey, TRow>
             return false;
         }
 
-        readonly void CheckMoves()
+        readonly void CheckEdits()
         {
-            if (block is not null && block.Moves != moves)
+            if (block is not null && block.Edits != edits)
                 ThrowChanged();
         }
 

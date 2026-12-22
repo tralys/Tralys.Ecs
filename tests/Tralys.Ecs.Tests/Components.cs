@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Tralys.Ecs.Tests;
 
 [assembly: Tralys.Ecs.ComponentInstance<Sent<int>>]
@@ -388,6 +389,61 @@ public partial struct Tether
 {
     public int Strength;
     public Leash Leash;
+}
+
+[Component, InlineArray(3)]
+public partial struct Trio
+{
+    Entity member;
+}
+
+public struct Held<T>(T value)
+{
+    T value = value;
+}
+
+[Component]
+public partial struct Claim
+{
+    public Held<Entity> By;
+}
+
+public interface IOwned
+{
+    Entity Owner { get; set; }
+}
+
+[Component]
+public partial struct Heirloom(Entity maker) : IOwned
+{
+    Entity IOwned.Owner { get; set; }
+    public Entity Heir { get; set; }
+
+    public readonly bool MadeBy(Entity entity) => maker == entity;
+}
+
+[Component, StructLayout(LayoutKind.Explicit)]
+public partial struct Either
+{
+    [FieldOffset(0)]
+    public Entity Friend;
+
+    [FieldOffset(0)]
+    public Entity Foe;
+}
+
+[Component, InlineArray(3)]
+public partial struct Deadlines
+{
+    [Capture(CapturePolicy.Rebase)]
+    double at;
+}
+
+[Component]
+public unsafe partial struct Digits
+{
+    public int Length;
+    public fixed short Values[5];
 }
 
 [Component]

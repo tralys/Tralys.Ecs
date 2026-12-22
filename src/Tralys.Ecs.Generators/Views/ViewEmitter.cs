@@ -10,7 +10,8 @@ sealed record ViewPart(
     bool ReadOnly,
     bool Optional,
     bool IsTag,
-    bool Mutable
+    bool Mutable,
+    string Access
 );
 
 sealed record ViewModel(
@@ -19,7 +20,8 @@ sealed record ViewModel(
     string Keyword,
     string DeclarationName,
     string Name,
-    string TypeHint,
+    string DisplayName,
+    bool HasLayout,
     EquatableArray<ViewPart> Parts,
     EquatableArray<Problem> Problems
 );
@@ -37,11 +39,9 @@ static class ViewEmitter
             return null;
         var problems = new List<Problem>();
         var location = LocationInfo.From(type.Locations.FirstOrDefault());
-        var (containers, notPartial) = Symbols.Containers(type);
-        if (!Symbols.IsPartial(type) || notPartial is not null)
-            problems.Add(
-                new Problem(Diagnostics.NotPartial, location, Symbols.Name(notPartial ?? type))
-            );
+        var (containers, refused) = Symbols.Host(type, location);
+        if (refused is { } unextendable)
+            problems.Add(unextendable);
         foreach (
             var name in type
                 .TypeParameters.Select(p => p.Name)
@@ -66,6 +66,14 @@ static class ViewEmitter
         foreach (var member in FixedMembers)
             taken[member] =
                 "which every view declares; rename the type or leave it out of the view";
+        var isExposed = Symbols
+            .Nesting(type)
+            .All(t =>
+                t.DeclaredAccessibility
+                    is Accessibility.Public
+                        or Accessibility.Protected
+                        or Accessibility.ProtectedOrInternal
+            );
         var parts = new List<ViewPart>();
         foreach (var attribute in type.GetAttributes())
         {
@@ -83,9 +91,18 @@ static class ViewEmitter
                 Symbols.Named(attribute, Symbols.Member.ReadOnly, false),
                 Symbols.Named(attribute, Symbols.Member.Optional, false),
                 facts.IsTag,
-                !facts.IsTag && !facts.IsReplaceOnly
+                !facts.IsTag && !facts.IsReplaceOnly,
+                isExposed && !facts.IsTag && Symbols.Visibility(part, "public") != "public"
+                    ? "internal"
+                    : "public"
             );
-            var names = Members(viewPart).Select(m => m.Name).ToList();
+            var emitted = Members(viewPart).ToList();
+            var names = emitted.Select(m => m.Name).ToList();
+            foreach (var (name, parameters, _) in emitted)
+            {
+                if (!taken.ContainsKey(name) && Declares(type, name, parameters))
+                    taken[name] = "which the view declares itself; rename that member";
+            }
             if (names.Find(taken.ContainsKey) is { } clash)
             {
                 problems.Add(
@@ -113,11 +130,35 @@ static class ViewEmitter
             Symbols.Keyword(syntax),
             Symbols.DeclarationName(type),
             type.Name,
-            Source.HintName(Symbols.Name(type)),
+            Symbols.Name(type),
+            type.GetAttributes()
+                .Any(a =>
+                    a.AttributeClass?.ToDisplayString()
+                    == "System.Runtime.InteropServices.StructLayoutAttribute"
+                ),
             new([.. parts]),
             new([.. problems])
         );
     }
+
+    // Only a method of other parameter types may share a method's name.
+    static bool Declares(INamedTypeSymbol view, string name, string? parameters) =>
+        view.GetMembers(name)
+            .Any(member =>
+                member switch
+                {
+                    IMethodSymbol when parameters is null => true,
+                    IMethodSymbol { Arity: 0 } method => parameters
+                        == string.Join(
+                            ",",
+                            method.Parameters.Select(p =>
+                                (p.RefKind == RefKind.None ? "" : "&") + Symbols.Full(p.Type)
+                            )
+                        ),
+                    IMethodSymbol => false,
+                    _ => true,
+                }
+            );
 
     static readonly string[] FixedMembers = ["__entity", "Entity", "IsLive", "TryFrom"];
 
@@ -133,6 +174,11 @@ static class ViewEmitter
             scopes.Add(writer.Block($"partial {container.Keyword} {container.Name}"));
 
         var self = model.DeclarationName;
+        // Fields in two parts have no defined order, which the compiler warns of under any other layout.
+        if (!model.HasLayout)
+            writer.Line(
+                "[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Auto)]"
+            );
         using (writer.Block($"{Symbols.Partial(model.Keyword)} {self} : {Ecs}IEntityView<{self}>"))
         {
             writer.Line($"readonly {Ecs}WorldEntity __entity;");
@@ -171,7 +217,7 @@ static class ViewEmitter
             }
             foreach (var part in model.Parts.Items)
             {
-                foreach (var (_, lines) in Members(part))
+                foreach (var (_, _, lines) in Members(part))
                 {
                     writer.Line();
                     foreach (var line in lines)
@@ -200,17 +246,19 @@ static class ViewEmitter
         "[global::System.Runtime.CompilerServices.CallerFilePath] string file = \"\", "
         + "[global::System.Runtime.CompilerServices.CallerLineNumber] int line = 0";
 
-    static IEnumerable<(string Name, string[] Lines)> Members(ViewPart part)
+    static IEnumerable<(string Name, string? Parameters, string[] Lines)> Members(ViewPart part)
     {
         var name = part.Name;
         var type = part.Type;
         var property = Symbols.Identifier(name);
+        var access = part.Access;
         if (part.IsTag)
         {
             if (!part.Optional)
                 yield break;
             yield return (
                 name,
+                null,
                 [
                     $"public readonly bool {property} {{ {ReadEffect} get => __entity.Has<{type}>(); }}",
                 ]
@@ -219,6 +267,7 @@ static class ViewEmitter
                 yield break;
             yield return (
                 $"Add{name}",
+                "string,int",
                 [
                     StructuralEffect,
                     Writes(part),
@@ -227,6 +276,7 @@ static class ViewEmitter
             );
             yield return (
                 $"Remove{name}",
+                "string,int",
                 [
                     StructuralEffect,
                     Writes(part),
@@ -238,55 +288,61 @@ static class ViewEmitter
 
         yield return (
             $"TryGet{name}",
+            $"&{type}",
             [
                 ReadEffect,
-                $"public readonly bool TryGet{name}(out {type} value) => __entity.TryGet<{type}>(out value);",
+                $"{access} readonly bool TryGet{name}(out {type} value) => __entity.TryGet<{type}>(out value);",
             ]
         );
         if (part.Optional)
         {
             yield return (
                 name,
+                null,
                 [
-                    $"public readonly {type}? {property} {{ {ReadEffect} get => TryGet{name}(out var value) ? value : null; }}",
+                    $"{access} readonly {type}? {property} {{ {ReadEffect} get => TryGet{name}(out {type} value) ? value : null; }}",
                 ]
             );
             if (part.ReadOnly)
                 yield break;
             yield return (
                 $"SetOrRemove{name}",
+                $"&{type}?,string,int",
                 [
                     StructuralEffect,
                     Writes(part),
-                    $"public readonly void SetOrRemove{name}(in {type}? value, {CallerInfo}) => __entity.SetOrRemove(value, file: file, line: line);",
+                    $"{access} readonly void SetOrRemove{name}(in {type}? value, {CallerInfo}) => __entity.SetOrRemove(value, file: file, line: line);",
                 ]
             );
             yield break;
         }
         yield return (
             name,
+            null,
             [
-                $"public readonly ref readonly {type} {property} {{ {ReadEffect} get => ref __entity.Get<{type}>(); }}",
+                $"{access} readonly ref readonly {type} {property} {{ {ReadEffect} get => ref __entity.Get<{type}>(); }}",
             ]
         );
         if (part.ReadOnly)
             yield break;
         yield return (
             $"Replace{name}",
+            $"&{type},string,int",
             [
                 WriteEffect,
                 Writes(part),
-                $"public readonly void Replace{name}(in {type} value, {CallerInfo}) => __entity.Replace(value, file: file, line: line);",
+                $"{access} readonly void Replace{name}(in {type} value, {CallerInfo}) => __entity.Replace(value, file: file, line: line);",
             ]
         );
         if (!part.Mutable)
             yield break;
         yield return (
             $"Edit{name}",
+            "",
             [
                 WriteEffect,
                 Writes(part),
-                $"public readonly {Ecs}ComponentEdit<{type}> Edit{name}() => __entity.Edit<{type}>();",
+                $"{access} readonly {Ecs}ComponentEdit<{type}> Edit{name}() => __entity.Edit<{type}>();",
             ]
         );
     }

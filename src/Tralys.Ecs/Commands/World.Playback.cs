@@ -54,6 +54,11 @@ public sealed partial class World
     int[] applyOrder = new int[32];
     long[] applyKeys = new long[32];
     readonly List<int> sideRecords = [];
+
+    // Moves and edges apply after the components, yet one recorded before a write decides which ancestors and sources the write raises.
+    readonly HashSet<(Entity Entity, int Type)> heldRaises = [];
+    bool holdsRaises;
+    const int AncestorsOnly = -1;
     int[] emissionRecords = [];
     int[] destroyRecords = [];
     int[] firstClaims = [];
@@ -92,11 +97,9 @@ public sealed partial class World
         public Entity Entity;
         public bool Created;
         public bool CreateCancelled;
-
-        // Only an entity the round created destroys in the fold; every other destroy and cancel replays in record order.
-        public bool Destroy;
         public LifecycleReason DestroyReason;
         public sbyte Partition;
+        public bool PartitionTracked;
         public int PartitionEmission;
 
         public int FirstState;
@@ -129,6 +132,7 @@ public sealed partial class World
         public bool Added;
         public int AddedBy;
         public int Emission;
+        public int Reported;
         public int Old;
         public bool Replaced;
         public int ReplacedOld;
@@ -422,6 +426,8 @@ public sealed partial class World
         }
         finally
         {
+            holdsRaises = false;
+            heldRaises.Clear();
             sideRecords.Clear();
             destroyedRoots.Clear();
             provisional.Clear();
@@ -433,6 +439,8 @@ public sealed partial class World
     {
         partitionCascades.Clear();
         Fold(records, ref stale, ref folded);
+        foreach (var r in sideRecords)
+            holdsRaises |= JudgesDestroys(records[r].Kind);
         Validate();
         Apply(records);
         FreeSuperseded();
@@ -448,7 +456,9 @@ public sealed partial class World
         foreach (var e in partitionCascades)
         {
             ref readonly var emission = ref emissions[e];
-            foreach (var child in hierarchy.ChildrenOf(folds[emission.Fold].Entity))
+            ref readonly var fold = ref folds[emission.Fold];
+            using var scope = TrackingAs(PartitionTracked(fold.Entity));
+            foreach (var child in hierarchy.ChildrenOf(fold.Entity))
                 RefreshPartitions(child, emission.Reason);
         }
         partitionCascades.Clear();
@@ -703,10 +713,11 @@ public sealed partial class World
                 DropRecordedValue(in record);
                 continue;
             }
-            if (AppliesAsSide(record.Kind) && !CreatedInRound(record.Entity))
+            if (AppliesAsSide(record.Kind))
             {
                 sideRecords.Add(r);
-                continue;
+                if (!CreatedInRound(record.Entity))
+                    continue;
             }
             var f = FoldFor(record.Entity);
             ref var fold = ref folds[f];
@@ -739,6 +750,11 @@ public sealed partial class World
                 case CommandKind.Reattach:
                 {
                     var detach = record.Kind == CommandKind.Detach;
+                    var detached =
+                        fold.Partition >= 0
+                            ? fold.Partition == 1
+                            : allocator.Slots[record.Entity.Index].DetachedSelf;
+                    fold.PartitionTracked |= detach != detached && !record.Untracked;
                     fold.Partition = (sbyte)(detach ? 1 : 0);
                     if (fold.PartitionEmission >= 0)
                         emissions[fold.PartitionEmission].Dead = true;
@@ -843,15 +859,10 @@ public sealed partial class World
                 }
             }
         }
+        KeepNamedCreates(records);
         for (var f = 0; f < foldCount; f++)
         {
-            ref var fold = ref folds[f];
-            if (fold.CreateCancelled && !CreateCancellable(fold.Entity, records))
-            {
-                fold.CreateCancelled = false;
-                fold.Destroy = true;
-            }
-            if (fold.CreateCancelled)
+            if (folds[f].CreateCancelled)
                 folded++;
         }
     }
@@ -925,6 +936,7 @@ public sealed partial class World
             EnableBefore = enableBefore,
             Enable = enableBefore,
             Emission = AddEmission(EmissionKind.Component, f, type, default, record),
+            Reported = overlay.ReportedOf(fold.Entity.Index, type),
             Old = -1,
             ReplacedOld = -1,
             ReplacedNew = -1,
@@ -937,7 +949,11 @@ public sealed partial class World
         emissions[created.Emission].State = stateCount;
         if (before && enableBefore && observers.For(type) is { WantsRemove: true })
         {
-            ref var stored = ref FoldedValue(fold.Entity, created);
+            ref var stored = ref AsReported(
+                fold.Entity,
+                type,
+                ref FoldedValue(fold.Entity, created)
+            );
             created.Old = observers.CaptureDeparting(
                 type,
                 ref Unsafe.IsNullRef(ref stored) ? ref ZeroBytes.Value : ref stored
@@ -1314,19 +1330,21 @@ public sealed partial class World
         emissionRecords[emissionCount] = record;
     }
 
-    // A cancelled create skips finalisation and the policies it applies, so any side record naming the entity keeps the create.
-    bool CreateCancellable(Entity entity, Span<CommandRecord> records)
+    // A cancelled create skips finalisation and the policies it applies, so any other record naming the entity keeps the create.
+    void KeepNamedCreates(Span<CommandRecord> records)
     {
         foreach (var r in sideRecords)
         {
             ref var record = ref records[r];
+            if (!CommandKinds.IsSide(record.Kind))
+                continue;
             for (var i = 0; i < record.Operands; i++)
             {
-                if (record.Operand(i) == entity)
-                    return false;
+                var named = record.Operand(i);
+                if (!named.IsDefault && allocator.IsCurrent(named) && CreatedInRound(named))
+                    folds[foldOf[named.Index] - 1].CreateCancelled = false;
             }
         }
-        return true;
     }
 
     void AbandonRound(Span<CommandRecord> records)
@@ -1409,7 +1427,10 @@ public sealed partial class World
                 Place(entity, ref slot, target);
             }
             else if (fold.Source != fold.Target)
+            {
+                using var scope = TrackingAs(TracksInheritedTag(in fold));
                 MoveTo(entity, ref slot, target);
+            }
             if (fold.Partition >= 0)
                 slot.DetachedSelf = fold.Partition == 1;
             if (fold.PartitionEmission >= 0)
@@ -1418,8 +1439,8 @@ public sealed partial class World
                 ref var emission = ref emissions[fold.PartitionEmission];
                 emission.Dead = !moved;
                 emission.Kind = slot.Detached ? EmissionKind.Detached : EmissionKind.Reattached;
-                if (moved)
-                    hierarchy.RaiseAncestors(entity, version);
+                if (moved && PartitionTracked(entity))
+                    RaiseTracked(entity);
                 if (moved && hierarchy.HasChildren(entity))
                     partitionCascades.Add(fold.PartitionEmission);
             }
@@ -1437,13 +1458,6 @@ public sealed partial class World
                 );
             }
 
-            if (fold.Destroy)
-            {
-                if (log is not null)
-                    log.BeginReplay(TagOf(records[destroyRecords[f]]));
-                MarkDestroyed(entity, ref slot, fold.DestroyReason, recorded: true);
-                log?.EndReplay();
-            }
             ClearPending(ref slot);
         }
         if (!hasIndexes)
@@ -1475,7 +1489,6 @@ public sealed partial class World
         }
         if (
             fold.Created
-            || fold.Destroy
             || fold.Partition >= 0
             || (fold.PartitionEmission >= 0 && !emissions[fold.PartitionEmission].Dead)
         )
@@ -1535,6 +1548,31 @@ public sealed partial class World
         return false;
     }
 
+    // An entity moves with an ancestor too, so a tracked flag anywhere above it counts.
+    bool PartitionTracked(Entity entity)
+    {
+        for (var node = entity; !node.IsDefault; node = hierarchy.ParentOf(node))
+        {
+            if (foldOf[node.Index] is var mark and > 0 && folds[mark - 1].PartitionTracked)
+                return true;
+        }
+        return false;
+    }
+
+    bool TracksInheritedTag(in EntityFold fold)
+    {
+        for (var s = fold.FirstState; s >= 0; s = states[s].Next)
+        {
+            ref readonly var state = ref states[s];
+            if (
+                (state.AddTracked || state.RemoveTracked || state.FlipTracked)
+                && Archetype.IsInheritedTag(layout.InheritedSlot[state.Type])
+            )
+                return true;
+        }
+        return false;
+    }
+
     bool MovesArchetype(in TypeState state) =>
         state.Present != state.Before
         && layout.Class[state.Type] is StorageClass.Column or StorageClass.SignatureTag;
@@ -1543,11 +1581,11 @@ public sealed partial class World
     ref byte ApplyState(Entity entity, ref EntitySlot slot, ref TypeState state, ref byte incoming)
     {
         var type = state.Type;
+        if (state.Before && state.RemoveTracked)
+            PropagateRemoval(entity, type);
         if (!state.Present)
         {
             ReleaseSingleton(entity, type);
-            if (state.Before && state.RemoveTracked)
-                PropagateRemoval(entity, type);
             switch (layout.Class[type])
             {
                 case StorageClass.Sparse:
@@ -1601,6 +1639,8 @@ public sealed partial class World
             var storage = StoredSparse(type);
             var at = storage.SlotOf(entity.Index);
             ref var current = ref storage.RowRef(at);
+            if (state.Before && state.Added)
+                storage.ClearStamps(at);
             var overwritten =
                 !Unsafe.IsNullRef(ref incoming) && Overwrites(ref state, ref current, ref incoming);
             StampSparse(in state, overwritten, storage, at);
@@ -1613,12 +1653,16 @@ public sealed partial class World
             ? ref archetype.RowRef(typeSlot.Column, row)
             : ref Unsafe.NullRef<byte>();
         var written = state.Added;
+        if (state.Before && state.Added && typeSlot.Tracked >= 0)
+            archetype.ClearStamps(typeSlot.Tracked, row);
         if (
             !Unsafe.IsNullRef(ref cell)
             && !Unsafe.IsNullRef(ref incoming)
             && Overwrites(ref state, ref cell, ref incoming)
         )
             written = true;
+        if (state.Reported >= 0 && layout.ReplaceOnly[type])
+            ReportReplaced(ref state, ref cell);
         var enable = typeSlot.Enable;
         var flips = enable >= 0 && archetype.IsEnabled(enable, row) != state.Enable;
         if (flips)
@@ -1629,8 +1673,20 @@ public sealed partial class World
             && Archetype.IsInheritedTag(layout.InheritedSlot[type])
             && hierarchy.HasChildren(entity)
         )
+        {
+            using var scope = TrackingAs(state.FlipTracked || state.AddTracked);
             RefreshChildren(entity);
+        }
         return ref cell;
+    }
+
+    unsafe void ReportReplaced(ref TypeState state, ref byte now)
+    {
+        ref var reported = ref stage.Payload(state.Type).RowRef(state.Reported);
+        state.Replaced = !registry[state.Type].Ops.ValuesEqual(ref reported, ref now);
+        (state.ReplacedOld, state.ReplacedNew) = state.Replaced
+            ? observers.CaptureReplace(state.Type, ref reported, ref now)
+            : (-1, -1);
     }
 
     bool Overwrites(ref TypeState state, ref byte cell, ref byte incoming) =>
@@ -1659,6 +1715,7 @@ public sealed partial class World
             Added = true,
             Tracked = tracked,
             AddTracked = tracked,
+            Reported = -1,
             ReplacedOld = -1,
             ReplacedNew = -1,
         };
@@ -1673,6 +1730,7 @@ public sealed partial class World
             Enable = enabled,
             FlipTracked = tracked,
             AddTracked = tracked,
+            Reported = -1,
             ReplacedOld = -1,
             ReplacedNew = -1,
         };
@@ -1684,6 +1742,7 @@ public sealed partial class World
             Before = true,
             EnableBefore = enabledBefore,
             RemoveTracked = tracked,
+            Reported = -1,
             ReplacedOld = -1,
             ReplacedNew = -1,
         };
@@ -1712,19 +1771,21 @@ public sealed partial class World
     void ApplySide(Span<CommandRecord> records, ref int stale)
     {
         var log = attributed;
+        holdsRaises = false;
+        var raised = 0;
         foreach (var r in sideRecords)
         {
+            RaiseHeld(records, ref raised, r);
             ref readonly var record = ref records[r];
+            var entityGone = !allocator.IsCurrent(record.Entity);
+            if (entityGone && CancelledCreate(record.Entity))
+                continue;
             using var at = ApplyingAt(record.Position);
+            using var scope = TrackingAs(!record.Untracked);
             Replay(log, records, r);
-            if (!allocator.IsCurrent(record.Entity))
+            if (entityGone || (!record.Other.IsDefault && !allocator.IsCurrent(record.Other)))
             {
-                stale++;
-                DropRecordedValue(in record);
-            }
-            else if (!record.Other.IsDefault && !allocator.IsCurrent(record.Other))
-            {
-                if (!OntoReleased(in record))
+                if (!OntoReleased(in record, entityGone))
                     stale++;
                 DropRecordedValue(in record);
             }
@@ -1734,39 +1795,74 @@ public sealed partial class World
                 ApplyRecorded(in record);
             SettleEnds(in record);
         }
+        RaiseHeld(records, ref raised, records.Length);
+        // A tag or detach reaches entities no record names, so they raise where they were and where they end up.
+        foreach (var (entity, type) in heldRaises)
+        {
+            if (type == AncestorsOnly && allocator.IsCurrent(entity))
+                hierarchy.RaiseAncestors(entity, version);
+        }
         log?.EndReplay();
     }
 
-    // A write onto a released entity gets that entity's policy, as if it had landed before the release.
-    bool OntoReleased(in CommandRecord record)
+    void RaiseHeld(Span<CommandRecord> records, ref int from, int to)
     {
-        if (record.Kind == CommandKind.SetParent)
+        if (heldRaises.Count == 0)
+            return;
+        for (; from < to; from++)
         {
-            DestroyRecorded(record.Entity, LifecycleReason.Cascade);
+            ref readonly var record = ref records[from];
+            if (
+                !AppliesAsSide(record.Kind)
+                && record.Type != AncestorsOnly
+                && (!record.Untracked || record.TrackedEdit)
+                && allocator.IsCurrent(record.Entity)
+                && heldRaises.Contains((record.Entity, record.Type))
+            )
+                Propagate(record.Entity, record.Type, version);
+        }
+    }
+
+    bool CancelledCreate(Entity released) =>
+        released.Index < (uint)foldOf.Length
+        && foldOf[released.Index] is var mark and > 0
+        && folds[mark - 1].Entity == released
+        && folds[mark - 1].CreateCancelled;
+
+    // A write onto a destroyed entity gets that entity's policy, as if it had landed before the release; an extracted one has none.
+    bool OntoReleased(in CommandRecord record, bool entityGone)
+    {
+        var (gone, left) = entityGone
+            ? (record.Entity, record.Other)
+            : (record.Other, record.Entity);
+        if (record.Kind == CommandKind.SetParent && !entityGone)
+        {
+            if (record.Extracted)
+                ApplyRecorded(record with { Other = default, Payload = -1 });
+            else
+                DestroyRecorded(left, LifecycleReason.Cascade);
             return true;
         }
-        if (record.Kind is not (CommandKind.Relate or CommandKind.Retarget))
+        if (
+            record.Kind is not (CommandKind.Relate or CommandKind.Retarget)
+            || (entityGone && !layout.Edges[record.Type].Symmetric)
+            || !allocator.IsCurrent(left)
+        )
             return false;
         if (
-            Unrelatable(
-                record.Type,
-                record.Entity,
-                Lives(record.Entity, Liveness.Applying),
-                record.Other,
-                false
-            ) is
-            { } error
+            !record.Extracted
+            && Unrelatable(record.Type, left, IsLive(left), gone, false) is { } error
         )
         {
             commandFailures.Add(error);
             return true;
         }
         var store = RelationsOf(record.Type);
-        var steps = EdgeRules.WithoutLinksTo(StepsOf(in record), record.Other);
+        var steps = EdgeRules.WithoutLinksTo(StepsOf(in record), gone);
         var applied = store.Apply(in steps, ref Unsafe.NullRef<byte>(), default);
-        if (store.Policy != TargetPolicy.DestroySource)
+        if (record.Extracted || store.Policy != TargetPolicy.DestroySource)
             return applied;
-        DestroyRecorded(record.Entity, LifecycleReason.Cascade);
+        DestroyRecorded(left, LifecycleReason.Cascade);
         return true;
     }
 
@@ -1801,8 +1897,6 @@ public sealed partial class World
 
     void ApplyRecorded(in CommandRecord record)
     {
-        var depth = untrackedDepth;
-        untrackedDepth = record.Untracked ? 1 : 0;
         try
         {
             ApplySideRecord(in record);
@@ -1813,19 +1907,59 @@ public sealed partial class World
             DropRecordedValue(in record);
             commandFailures.Add(error);
         }
-        finally
+    }
+
+    internal void DropRecordedValues(CommandBuffer buffer)
+    {
+        foreach (ref readonly var record in buffer.records.AsSpan(0, buffer.count))
         {
-            untrackedDepth = depth;
+            if (buffer.refusedHandles.Count > 0 && OwnsValue(record.Kind) && record.Payload >= 0)
+                ForgetRefused(
+                    record.Type,
+                    ref buffer.Payload(record.Type).RowRef(record.Payload),
+                    buffer
+                );
+            DropRecordedValue(in record);
         }
     }
 
+    // The recorded value may be the stored one written back, whose buffers stay with the store.
     void DropRecordedValue(in CommandRecord record)
     {
-        if (OwnsValue(record.Kind) && record.Payload >= 0 && layout.OwnsBuffers[record.Type])
-            FreeBuffers(
-                record.Type,
-                ref buffersById[record.Buffer].Payload(record.Type).RowRef(record.Payload)
-            );
+        if (!OwnsValue(record.Kind) || record.Payload < 0 || !layout.OwnsBuffers[record.Type])
+            return;
+        ref var dropped = ref buffersById[record.Buffer]
+            .Payload(record.Type)
+            .RowRef(record.Payload);
+        ref var stored = ref StoredBeside(in record, ref dropped);
+        if (Unsafe.IsNullRef(ref stored))
+            FreeBuffers(record.Type, ref dropped);
+        else
+            FreeReplacedBuffers(record.Type, ref dropped, ref stored);
+    }
+
+    ref byte StoredBeside(in CommandRecord record, ref byte dropped)
+    {
+        var (entity, type) = (record.Entity, record.Type);
+        if (!allocator.IsCurrent(entity))
+            return ref Unsafe.NullRef<byte>();
+        switch (record.Kind)
+        {
+            case CommandKind.Set when StoredIn(allocator.Slots[entity.Index], entity, type):
+                return ref StoredValue(entity, type);
+            case CommandKind.Relate:
+                return ref RelationsOf(type).FindPayload(entity, record.Other);
+            case CommandKind.UpsertRow:
+                var rows = RowsOf(type);
+                for (var i = rows.SlotCount(entity) - 1; i >= 0; i--)
+                {
+                    ref var row = ref rows.SlotRef(entity, i);
+                    if (!Unsafe.IsNullRef(ref row) && SharesBuffer(type, ref row, ref dropped))
+                        return ref row;
+                }
+                break;
+        }
+        return ref Unsafe.NullRef<byte>();
     }
 
     EdgeSteps StepsOf(in CommandRecord record) =>

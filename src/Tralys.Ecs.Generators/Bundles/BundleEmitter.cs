@@ -16,19 +16,19 @@ static class BundleEmitter
             return null;
         var problems = new List<Problem>();
         var location = LocationInfo.From(type.Locations.FirstOrDefault());
-        var (containers, notPartial) = Symbols.Containers(type);
-        if (!Symbols.IsPartial(type) || notPartial is not null)
-            problems.Add(
-                new Problem(Diagnostics.NotPartial, location, Symbols.Name(notPartial ?? type))
-            );
+        var (containers, refused) = Symbols.Host(type, location);
+        if (refused is { } problem)
+            problems.Add(problem);
 
         var compilation = context.SemanticModel.Compilation;
+        var accessors = new FieldAccessors(compilation, type);
         var members = new List<BundleMember>();
         var present = new HashSet<string>();
         var requirements = new List<(ITypeSymbol Member, ITypeSymbol Required)>();
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+        foreach (var stored in StoredFields.Of(type))
         {
-            if (field.IsStatic || field.IsConst)
+            var field = stored.Symbol;
+            if (Symbols.IsCapturedParameter(field))
                 continue;
             var property = field.AssociatedSymbol as IPropertySymbol;
             if (field.AssociatedSymbol is not null && property is null)
@@ -60,12 +60,20 @@ static class BundleEmitter
                 continue;
             }
             var isTag = field.Type.GetAttributes().Any(a => Symbols.IsAttribute(a, Symbols.Tag));
+            // An explicit implementation has no name of its own, and through its interface the bundle would be boxed.
+            var accessor = property is { ExplicitInterfaceImplementations.IsEmpty: false }
+                ? accessors.For(type, stored)
+                : null;
             var name = "this." + Symbols.Identifier(member.Name);
             members.Add(
                 new BundleMember(
-                    property is null ? "in " + name : name,
+                    accessor is { } of
+                            ? $"in {of.Name}.Of(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in this))"
+                        : property is null ? "in " + name
+                        : name,
                     Symbols.Full(field.Type),
-                    isTag
+                    isTag,
+                    accessor?.Declaration
                 )
             );
             foreach (var attribute in field.Type.GetAttributes())
@@ -140,6 +148,11 @@ static class BundleEmitter
                     if (!member.IsTag)
                         writer.Line($"writer.Write({member.Argument});");
                 }
+            }
+            foreach (var member in model.Members.Items)
+            {
+                if (member.Accessor is { } accessor)
+                    writer.Line(accessor);
             }
         }
         for (var i = scopes.Count - 1; i >= 0; i--)

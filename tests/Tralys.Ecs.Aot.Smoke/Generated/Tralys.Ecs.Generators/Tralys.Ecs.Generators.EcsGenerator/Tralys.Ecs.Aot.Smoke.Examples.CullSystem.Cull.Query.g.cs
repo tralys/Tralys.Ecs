@@ -12,9 +12,9 @@ partial class CullSystem
 
     private static void RunCull(global::Tralys.Ecs.World world)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, Descriptor.Id);
-        var __kernel = new __Cull_Kernel();
-        var __act = new __Cull_Act { __world = world };
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, global::Tralys.Ecs.Aot.Smoke.Examples.CullSystem.Descriptor.Id);
+        __Cull_Kernel __kernel = new();
+        __Cull_Act __act = new() { __world = world };
         world.Query(__Cull_Query).Collect(ref __kernel, ref __act);
     }
 
@@ -22,14 +22,14 @@ partial class CullSystem
     {
         public void Execute(ref global::Tralys.Ecs.ChunkView __chunk)
         {
-            var __c0 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Aot.Smoke.Examples.Unit>(in __chunk, 0);
-            for (var __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
+            global::System.Span<global::Tralys.Ecs.Aot.Smoke.Examples.Unit> __c0 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Aot.Smoke.Examples.Unit>(in __chunk, 0);
+            for (ulong __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
             {
-                var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
+                int __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
                 if (!global::Tralys.Ecs.Generated.Plumbing.Visits(in __chunk, __i)) continue;
-                var __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
-                ref readonly var __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c0, 0, __i, __p);
-                var __hit = CullSystem.Cull(in __v0);
+                bool __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
+                ref readonly global::Tralys.Ecs.Aot.Smoke.Examples.Unit __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c0, 0, __i, __p);
+                bool __hit = global::Tralys.Ecs.Aot.Smoke.Examples.CullSystem.Cull(in __v0);
                 if (__hit)
                     global::Tralys.Ecs.Generated.Plumbing.Collect(in __chunk, __i);
             }
@@ -40,6 +40,6 @@ partial class CullSystem
     {
         public global::Tralys.Ecs.World __world;
 
-        public void Act(global::Tralys.Ecs.Entity __entity) => CullSystem.Die(new global::Tralys.Ecs.WorldEntity(__world, __entity));
+        public void Act(global::Tralys.Ecs.Entity __entity) => global::Tralys.Ecs.Aot.Smoke.Examples.CullSystem.Die(new global::Tralys.Ecs.WorldEntity(__world, __entity));
     }
 }

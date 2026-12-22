@@ -23,6 +23,9 @@ public sealed partial class World
     static readonly int unwatched = -1;
     readonly List<IndexStore> contested = [];
     readonly List<Exception> keyFailures = [];
+
+    // The leading failures are a walk's columns' own; no write its body makes answers for them.
+    int heldKeyFailures;
     IndexEdit[] indexEdits = [];
     long indexClock;
 
@@ -296,15 +299,22 @@ public sealed partial class World
             keyFailures.Add(error);
     }
 
-    // An observer's or a walk body's own write throws its key failures inside a batch too; conflicts wait for the batch.
+    // An observer's or a walk body's own write throws its key failures inside a batch too; conflicts wait for the batch or the walk.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ThrowIndexFailures()
     {
         if (
             (keyFailures.Count > 0 && (indexBatch == 0 || context.Iterating))
-            || (hasIndexes && contested.Count > 0 && indexBatch == 0)
+            || (contested.Count > 0 && indexBatch == 0 && !context.Walking)
         )
             ThrowHeld();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void HoldKeyFailures()
+    {
+        if (keyFailures.Count > 0 && context.Walking)
+            heldKeyFailures = keyFailures.Count;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -316,15 +326,23 @@ public sealed partial class World
 
     Exception? TakeIndexFailures()
     {
-        List<Exception>? failures = null;
-        if (keyFailures.Count > 0 && (indexBatch == 0 || context.Iterating))
-        {
-            failures = [.. keyFailures];
-            keyFailures.Clear();
-        }
-        if (indexBatch == 0 && contested.Count > 0 && TakeConflicts() is { } conflict)
-            (failures ??= []).Add(conflict);
-        return failures is null ? null : Joined(failures, Reindexing);
+        var failures = new List<Exception>();
+        if (indexBatch == 0 || context.Iterating)
+            TakeKeyFailures(failures);
+        if (indexBatch == 0 && TakeConflicts() is { } conflict)
+            failures.Add(conflict);
+        return failures.Count == 0 ? null : Joined(failures, Reindexing);
+    }
+
+    void TakeKeyFailures(List<Exception> into)
+    {
+        if (!context.Walking)
+            heldKeyFailures = 0;
+        var own = keyFailures.Count - heldKeyFailures;
+        if (own == 0)
+            return;
+        into.AddRange(keyFailures.GetRange(heldKeyFailures, own));
+        keyFailures.RemoveRange(heldKeyFailures, own);
     }
 
     const string Reindexing = "Reindexing failed in more than one way.";
@@ -341,13 +359,26 @@ public sealed partial class World
             ExceptionDispatchInfo.Throw(Joined(failures, Reindexing));
     }
 
+    // What a walk still records may settle a conflict, so its close judges them all.
     IndexConflictException? TakeConflicts()
     {
+        if (contested.Count == 0 || context.Walking)
+            return null;
         var found = new List<IndexConflict>();
         foreach (var store in contested)
             store.TakeConflicts(found);
-        contested.Clear();
+        contested.RemoveAll(static store => !store.HasConflicts);
         return found.Count == 0 ? null : new IndexConflictException(found);
+    }
+
+    // Kept, not dropped: once the waiting destroy or detach has landed, a third holder may still share the key.
+    internal bool ConflictWaits(Entity holder, Entity incoming, KeyLane lane)
+    {
+        if (!overlay.HasLifecycle)
+            return false;
+        var detached = lane == KeyLane.Live;
+        return AwayAsRecorded(holder, dying: true, detached)
+            || AwayAsRecorded(incoming, dying: true, detached);
     }
 
     internal void BeginIndexBatch() => indexBatch++;
@@ -356,9 +387,8 @@ public sealed partial class World
     {
         if (--indexBatch > 0)
             return null;
-        failures.AddRange(keyFailures);
-        keyFailures.Clear();
-        return contested.Count == 0 ? null : TakeConflicts();
+        TakeKeyFailures(failures);
+        return TakeConflicts();
     }
 
     internal Exception? ApplyIndexEdits(ReadOnlySpan<CommandBuffer> buffers)
@@ -420,5 +450,6 @@ public sealed partial class World
             store?.Clear();
         contested.Clear();
         keyFailures.Clear();
+        heldKeyFailures = 0;
     }
 }

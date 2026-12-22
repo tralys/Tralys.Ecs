@@ -316,8 +316,8 @@ public sealed class ChangeModelTests
         await Assert.That(mismatches).IsEmpty();
     }
 
-    // Inside an observer a value write lands in place until the component has a presence change waiting; from then on every write is
-    // recorded and playback reports the net change from what storage holds.
+    // Inside an observer a value write reports itself until the component has a presence change waiting; from then on playback reports the
+    // net change from the value it held then.
     [Test]
     public async Task Writes_inside_an_observer_report_as_the_model_does()
     {

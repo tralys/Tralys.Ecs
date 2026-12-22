@@ -156,4 +156,53 @@ public sealed class PendingOverlayTests
         edit.Value.Page = 5;
     }
 #pragma warning restore TECS0019
+
+    [Test]
+    public async Task An_edit_of_a_batched_value_left_open_past_its_batch_throws_beside_another_batch()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        var other = world.Create();
+
+        await Assert
+            .That(() => EditAcrossBatchClose(world, entity, other))
+            .Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task A_write_through_an_open_edit_after_a_set_that_enables_is_kept()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Permit { Code = 1 });
+        world.SetEnabled<Permit>(entity, false);
+
+        using (world.BeginDelivery())
+            EnableThenEdit(world, entity);
+        world.Playback();
+        world.PermitByCode().TryGet(3, out var holder);
+
+        await Assert.That((world.Get<Permit>(entity).Code, holder)).IsEqualTo((3, entity));
+    }
+
+#pragma warning disable TECS0019
+    static void EditAcrossBatchClose(World world, Entity entity, Entity other)
+    {
+        using var open = world.Batch(other);
+        open.Set(new Dialog { Page = 1 });
+        var batch = world.Batch(entity);
+        batch.Set(new Dialog { Page = 1 });
+        using var edit = world.Edit<Dialog>(entity);
+        batch.Dispose();
+        edit.Value.Page = 5;
+    }
+
+    static void EnableThenEdit(World world, Entity entity)
+    {
+        world.SetEnabled<Permit>(entity, true);
+        using var edit = world.Edit<Permit>(entity);
+        world.Set(entity, new Permit { Code = 2 });
+        edit.Value.Code = 3;
+    }
+#pragma warning restore TECS0019
 }

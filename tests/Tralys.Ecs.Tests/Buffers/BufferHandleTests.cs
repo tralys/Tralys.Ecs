@@ -1,3 +1,5 @@
+using Tralys.Ecs.Layouts;
+
 namespace Tralys.Ecs.Tests;
 
 public sealed partial class BufferHandleTests
@@ -84,5 +86,114 @@ public sealed partial class BufferHandleTests
             edit.Value.Stops = arena.Allocate(4);
 
         await Assert.That(arena.LiveCount).IsEqualTo(1);
+    }
+
+    [Query(Parallel = true)]
+    static void DropStops(ref Itinerary itinerary, ref Legs legs, ref Badge badge, [Arg] int number)
+    {
+        itinerary.Stops = default;
+        legs.Current = default;
+        badge.Number = number;
+    }
+
+    [Test]
+    public async Task A_parallel_write_refused_for_its_buffer_keeps_the_row_and_releases_the_other_terms()
+    {
+        using var world = TestWorlds.Create();
+        var arena = world.Buffers<int>();
+        var entity = world.Create();
+        world.Set(entity, new Position());
+        var stops = arena.Allocate(2);
+        world.Set(entity, new Itinerary { Stops = stops });
+        world.Set(entity, new Legs { Current = arena.Allocate(1) });
+        world.Set(entity, new Badge { Number = 1 });
+
+        await Assert.That(() => RunDropStops(world, 2)).Throws<InvalidOperationException>();
+
+        world.BadgeByNumber().TryGet(2, out var holder);
+        await Assert.That(world.Get<Itinerary>(entity).Stops).IsEqualTo(stops);
+        await Assert.That(holder).IsEqualTo(entity);
+    }
+
+    [Query(Parallel = true)]
+    static void HandOver(ref Itinerary itinerary, Commands commands, [Arg] Entity heir)
+    {
+        var stops = itinerary.Stops;
+        itinerary.Stops = default;
+        commands.Set(heir, new Itinerary { Stops = stops });
+    }
+
+    [Test]
+    public async Task A_parallel_write_refused_for_its_buffer_keeps_it_though_the_body_recorded_it_too()
+    {
+        using var world = TestWorlds.Create();
+        var arena = world.Buffers<int>();
+        var entity = world.Create();
+        world.Set(entity, new Position());
+        world.Set(entity, new Itinerary { Stops = arena.Allocate(2) });
+
+        await Assert
+            .That(() => RunHandOver(world, world.Create()))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(arena.TryGet(world.Get<Itinerary>(entity).Stops, out _)).IsTrue();
+    }
+
+    [Test]
+    public async Task An_edit_whose_component_goes_frees_the_buffer_it_replaced()
+    {
+        using var world = TestWorlds.Create();
+        var arena = world.Buffers<int>();
+        var entity = world.Create();
+        world.Set(entity, new Legs { Current = arena.Allocate(2) });
+
+        await Assert
+            .That(() => ReplaceThenRemove(world, entity))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(arena.LiveCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task An_edit_whose_component_is_disabled_leaves_the_buffer_it_still_holds()
+    {
+        using var world = TestWorlds.Create();
+        var arena = world.Buffers<int>();
+        var entity = world.Create();
+        world.Set(entity, new Pouch { Coins = arena.Allocate(2) });
+
+        await Assert
+            .That(() => DisableUnderEdit(world, entity))
+            .Throws<InvalidOperationException>();
+
+        world.TryGetStored<Pouch>(entity, out var pouch);
+        await Assert.That(arena.TryGet(pouch.Coins, out _)).IsTrue();
+    }
+
+#pragma warning disable TECS0019
+    static void DisableUnderEdit(World world, Entity entity)
+    {
+        using var edit = world.Edit<Pouch>(entity);
+        world.SetEnabled<Pouch>(entity, false);
+        world.Add<Disabled>(entity);
+    }
+
+    static void ReplaceThenRemove(World world, Entity entity)
+    {
+        using var edit = world.Edit<Legs>(entity);
+        edit.Value.Current = world.Buffers<int>().Allocate(3);
+        world.Remove<Legs>(entity);
+    }
+#pragma warning restore TECS0019
+
+    [Test]
+    public async Task An_allocation_that_fails_takes_no_slot()
+    {
+        using var world = TestWorlds.Create();
+        var arena = world.Buffers<long>();
+
+        await Assert.That(() => arena.Allocate(int.MaxValue)).Throws<OutOfMemoryException>();
+
+        await Assert.That(arena.LiveCount).IsEqualTo(0);
     }
 }

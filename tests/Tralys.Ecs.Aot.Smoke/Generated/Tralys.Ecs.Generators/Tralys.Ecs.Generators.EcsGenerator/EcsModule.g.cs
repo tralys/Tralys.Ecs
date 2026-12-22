@@ -2,7 +2,7 @@
 #nullable enable
 #pragma warning disable
 
-[assembly: global::Tralys.Ecs.Generated.ComponentModuleManifest(new string[] { "Tralys.Ecs.Aot.Smoke.Examples.Clock", "Tralys.Ecs.Aot.Smoke.Examples.Frozen", "Tralys.Ecs.Aot.Smoke.Examples.Item", "Tralys.Ecs.Aot.Smoke.Examples.Position", "Tralys.Ecs.Aot.Smoke.Examples.Selected", "Tralys.Ecs.Aot.Smoke.Examples.Targets", "Tralys.Ecs.Aot.Smoke.Examples.Unit", "Tralys.Ecs.Aot.Smoke.Examples.Velocity", "Tralys.Ecs.Aot.Smoke.Examples.Visible", "Tralys.Ecs.Downstream.Fixture.Crate<int>" })]
+[assembly: global::Tralys.Ecs.Generated.ComponentModuleManifest(new string[] { "Tralys.Ecs.Aot.Smoke.Examples.Clock", "Tralys.Ecs.Aot.Smoke.Examples.Frozen", "Tralys.Ecs.Aot.Smoke.Examples.Item", "Tralys.Ecs.Aot.Smoke.Examples.Position", "Tralys.Ecs.Aot.Smoke.Examples.Selected", "Tralys.Ecs.Aot.Smoke.Examples.Targets", "Tralys.Ecs.Aot.Smoke.Examples.Unit", "Tralys.Ecs.Aot.Smoke.Examples.Velocity", "Tralys.Ecs.Aot.Smoke.Examples.Visible", "Tralys.Ecs.Downstream.Fixture.Crate<int>", "Tralys.Ecs.Downstream.Fixture.Crate<System.Collections.Generic.KeyValuePair<Tralys.Ecs.Entity, int>>" })]
 
 namespace Tralys.Ecs.Aot.Smoke;
 
@@ -14,7 +14,7 @@ public static class EcsModule
     #else
     const bool Optimized = true;
     #endif
-    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [D0(), D1(), D2(), D3(), D4(), D5(), D6(), D7(), D8(), D9()], Sets(), optimized: Optimized);
+    public static readonly global::Tralys.Ecs.ComponentModule Module = new("Tralys.Ecs.Aot.Smoke", [D0(), D1(), D2(), D3(), D4(), D5(), D6(), D7(), D8(), D9(), D10()], Sets(), optimized: Optimized);
 
     /// <summary>This assembly's module and those of every assembly it references, for <c>Registry.Build(EcsModule.All)</c>.</summary>
     public static readonly global::Tralys.Ecs.ComponentModule[] All = [Module, .. global::Tralys.Ecs.Downstream.Fixture.EcsModule.All];
@@ -29,6 +29,7 @@ public static class EcsModule
             new global::Tralys.Ecs.SetOrder(typeof(global::Work), null, [], []),
         ];
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D0() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Clock>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Clock.__EcsInfo(
@@ -44,6 +45,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D1() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Frozen>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Frozen.__EcsInfo(
@@ -59,6 +61,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D2() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Item>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Item.__EcsInfo(
@@ -74,6 +77,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D3() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Position>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Position.__EcsInfo(
@@ -89,6 +93,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D4() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Selected>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Selected.__EcsInfo(
@@ -104,6 +109,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D5() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Targets>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Targets.__EcsInfo(
@@ -119,6 +125,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D6() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Unit>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Unit.__EcsInfo(
@@ -134,6 +141,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D7() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Velocity>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Velocity.__EcsInfo(
@@ -149,6 +157,7 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D8() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Aot.Smoke.Examples.Visible>(
             global::Tralys.Ecs.Aot.Smoke.Examples.Visible.__EcsInfo(
@@ -164,45 +173,176 @@ public static class EcsModule
             )
         );
 
+    [global::System.Obsolete]
     static global::Tralys.Ecs.ComponentDescriptor D9() =>
         global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Downstream.Fixture.Crate<int>>(
             global::Tralys.Ecs.Downstream.Fixture.Crate<int>.__EcsInfo(
                 "Tralys.Ecs.Downstream.Fixture.Crate<int>",
                 1,
                 2407947934363656286UL,
-                I9ReferencedFields(),
-                I9EntityRefs(),
-                I9EntityRefFlags(),
-                I9BufferHandles(),
-                I9BufferOps(),
+                I9.ReferencedFields(),
+                I9.EntityRefs(),
+                I9.EntityRefFlags(),
+                I9.BufferHandles(),
+                I9.BufferOps(),
                 ["int"]
-            )
+            ),
+            I9.Padding()
         );
 
-    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static int[] I9EntityRefs()
+    [global::System.Obsolete]
+    static class I9
     {
-        return [];
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] EntityRefs()
+        {
+            return [];
+        }
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] EntityRefFlags()
+        {
+            return [];
+        }
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] BufferHandles()
+        {
+            return [];
+        }
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] ReferencedFields()
+        {
+            return [];
+        }
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static global::Tralys.Ecs.Generated.BufferOps[] BufferOps() => [];
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] Padding()
+        {
+            global::Tralys.Ecs.Downstream.Fixture.Crate<int> v = default;
+            global::Tralys.Ecs.Generated.FieldBytes<global::Tralys.Ecs.Downstream.Fixture.Crate<int>> bytes = new(ref v);
+            try
+            {
+            bytes.Mark(in __EcsField0<int>.Of(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in v)));
+            bytes.Mark(in v.Item);
+            bytes.Close(in v);
+            }
+            catch (global::System.MissingFieldException)
+            {
+            bytes.Mark(in v);
+            }
+            return bytes.Padding();
+        }
+
+        [global::System.Obsolete] static class __EcsField0<T0> where T0 : unmanaged { [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "<Count>k__BackingField")] public static extern ref int Of(ref global::Tralys.Ecs.Downstream.Fixture.Crate<T0> v); }
     }
 
-    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static int[] I9EntityRefFlags()
-    {
-        return [];
-    }
+    [global::System.Obsolete]
+    static global::Tralys.Ecs.ComponentDescriptor D10() =>
+        global::Tralys.Ecs.Generated.Plumbing.CreateDescriptor<global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>>>(
+            global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>>.__EcsInfo(
+                "Tralys.Ecs.Downstream.Fixture.Crate<System.Collections.Generic.KeyValuePair<Tralys.Ecs.Entity, int>>",
+                1,
+                16307245250971647590UL,
+                I10.ReferencedFields(),
+                I10.EntityRefs(),
+                I10.EntityRefFlags(),
+                I10.BufferHandles(),
+                I10.BufferOps(),
+                ["global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>"]
+            ),
+            I10.Padding()
+        );
 
-    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static int[] I9BufferHandles()
+    [global::System.Obsolete]
+    static class I10
     {
-        return [];
-    }
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] EntityRefs()
+        {
+            global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>> v = default;
+            ref byte b = ref global::System.Runtime.CompilerServices.Unsafe.As<global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>>, byte>(ref v);
+            global::System.Collections.Generic.List<int> offsets = new(1);
+            offsets.Add((int)global::System.Runtime.CompilerServices.Unsafe.ByteOffset(ref b, ref global::System.Runtime.CompilerServices.Unsafe.As<global::Tralys.Ecs.Entity, byte>(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in __EcsField1<global::Tralys.Ecs.Entity, int>.Of(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in v.Item))))));
+            return offsets.ToArray();
+        }
 
-    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static global::Tralys.Ecs.Generated.BufferOps[] I9BufferOps() => [];
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] EntityRefFlags()
+        {
+            return [];
+        }
 
-    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    static int[] I9ReferencedFields()
-    {
-        return [];
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] BufferHandles()
+        {
+            return [];
+        }
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] ReferencedFields()
+        {
+            global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>> v = default;
+            ref byte b = ref global::System.Runtime.CompilerServices.Unsafe.As<global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>>, byte>(ref v);
+            global::System.Collections.Generic.List<int> offsets = new(3);
+            offsets.Add(-1);
+            offsets.Add(-1);
+            try { offsets.Add((int)global::System.Runtime.CompilerServices.Unsafe.ByteOffset(ref b, ref global::System.Runtime.CompilerServices.Unsafe.As<int, byte>(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in __EcsField3<global::Tralys.Ecs.Entity, int>.Of(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in v.Item)))))); } catch (global::System.MissingFieldException) { offsets.Add(-1); }
+            return offsets.ToArray();
+        }
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static global::Tralys.Ecs.Generated.BufferOps[] BufferOps() => [];
+
+        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+        [global::System.Obsolete]
+        public static int[] Padding()
+        {
+            global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>> v = default;
+            global::Tralys.Ecs.Generated.FieldBytes<global::Tralys.Ecs.Downstream.Fixture.Crate<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>>> bytes = new(ref v);
+            try
+            {
+            bytes.Mark(in __EcsField0<global::System.Collections.Generic.KeyValuePair<global::Tralys.Ecs.Entity, int>>.Of(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in v)));
+            try
+            {
+            bytes.Mark(in __EcsField1<global::Tralys.Ecs.Entity, int>.Of(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in v.Item)));
+            bytes.Mark(in __EcsField2<global::Tralys.Ecs.Entity, int>.Of(ref global::System.Runtime.CompilerServices.Unsafe.AsRef(in v.Item)));
+            bytes.Close(in v.Item);
+            }
+            catch (global::System.MissingFieldException)
+            {
+            bytes.Mark(in v.Item);
+            }
+            bytes.Close(in v);
+            }
+            catch (global::System.MissingFieldException)
+            {
+            bytes.Mark(in v);
+            }
+            return bytes.Padding();
+        }
+
+        [global::System.Obsolete] static class __EcsField1<T0, T1> { [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "key")] public static extern ref T0 Of(ref global::System.Collections.Generic.KeyValuePair<T0, T1> v); }
+
+        [global::System.Obsolete] static class __EcsField3<T0, T1> { [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_dummyPrimitive")] public static extern ref int Of(ref global::System.Collections.Generic.KeyValuePair<T0, T1> v); }
+
+        [global::System.Obsolete] static class __EcsField0<T0> where T0 : unmanaged { [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "<Count>k__BackingField")] public static extern ref int Of(ref global::Tralys.Ecs.Downstream.Fixture.Crate<T0> v); }
+
+        [global::System.Obsolete] static class __EcsField2<T0, T1> { [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "value")] public static extern ref T1 Of(ref global::System.Collections.Generic.KeyValuePair<T0, T1> v); }
     }
 }

@@ -12,6 +12,7 @@ internal struct EntitySlot
     public bool Detached;
     public bool DetachedSelf;
     public bool DestroyQueued;
+    public bool DestroyUntracked;
     public Archetype? Archetype;
     public int Row;
     public LifecycleReason DestroyReason;
@@ -60,6 +61,7 @@ internal sealed class EntityAllocator
         slot.Detached = false;
         slot.DetachedSelf = false;
         slot.DestroyQueued = false;
+        slot.DestroyUntracked = false;
         slot.Archetype = null;
         slot.DestroyReason = default;
         return new Entity(index, slot.Generation);

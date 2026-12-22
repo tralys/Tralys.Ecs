@@ -160,11 +160,18 @@ static class ComponentModelBuilder
                 );
         }
         CapturePolicies(type, location, problems);
-        var fields = kind == DeclKind.Tag ? [] : Fields(type, location, problems);
-        var walker = new LayoutWalker(compilation, type);
+        foreach (var attribute in type.GetAttributes())
+            Unnameable(attribute, location, type, problems);
+        var inline = kind == DeclKind.Tag ? null : StoredFields.InlineArray(type);
+        var accessors = new FieldAccessors(compilation, type);
+        var fields =
+            kind == DeclKind.Tag
+                ? []
+                : Fields(type, inline?.Length ?? 1, accessors, location, problems);
+        var walker = new LayoutWalker(compilation, type, accessors);
         if (kind != DeclKind.Tag)
             walker.Walk();
-        problems.AddRange(walker.Problems);
+        problems.AddRange(walker.Problems.Distinct());
 
         var indexes = new List<IndexModel>();
         var accessorVisibility =
@@ -172,6 +179,8 @@ static class ComponentModelBuilder
                 ? ""
                 : IndexModelBuilder.Build(type, kind, generic, indexAttributes, indexes, problems);
 
+        var obsolete =
+            Symbols.Mentions(type, Symbols.IsObsoleteError) || indexes.Exists(i => i.KeyIsObsolete);
         string? keyField = null;
         string? keyType = null;
         if (kind == DeclKind.Rows)
@@ -198,7 +207,15 @@ static class ComponentModelBuilder
                         $"marks the static field '{key.Name}' [RowKey], but each row holds its own key; make it an instance field"
                     )
                 );
-            else if (key.IsReadOnly || keys[0].IsBacking)
+            else if (keys[0].IsFixed)
+                problems.Add(
+                    Invalid(
+                        location,
+                        type,
+                        $"marks the fixed buffer '{key.Name}' [RowKey], but a buffer has no value to compare; make the key a plain field"
+                    )
+                );
+            else if (key.IsReadOnly || keys[0].IsUnspeakable)
                 problems.Add(
                     Invalid(
                         location,
@@ -218,6 +235,7 @@ static class ComponentModelBuilder
             if (key is not null && !generic && !Symbols.InGenericType(type))
                 accessorVisibility =
                     Symbols.Visibility(key.Type, Symbols.Visibility(type, "public")) ?? "";
+            obsolete |= key is not null && Symbols.Mentions(key.Type, Symbols.IsObsoleteError);
         }
 
         return new TypeModel(
@@ -246,10 +264,21 @@ static class ComponentModelBuilder
             new([.. passthrough]),
             keyField,
             keyType,
+            inline?.Length ?? 0,
+            obsolete,
             generic ? 0 : LayoutKey.Of(type, compilation.Assembly),
             location,
             new([.. problems])
-        );
+        )
+        {
+            Padding =
+                generic || kind == DeclKind.Tag
+                    ? null
+                    : PaddingWalker.Of(compilation, type, type, accessors),
+            ElementPaddings = generic
+                ? default
+                : new([.. PaddingWalker.OfElements(compilation, type, type, accessors)]),
+        };
     }
 
     static string? PresenceMaskProblem(ITypeSymbol key)
@@ -307,6 +336,8 @@ static class ComponentModelBuilder
             ? "has [PropagateChanges] with no direction; set ToAncestors, ToRelationSources or both"
         : facts.IsTag && facts.IsInherited && !facts.IsEnableable
             ? "sets Inherited, which only an enableable tag uses; add [Enableable] or drop Inherited"
+        : facts.IsTag && facts.Propagates && !facts.IsEnableable
+            ? "has [PropagateChanges], but adding a tag that is not enableable writes nothing to raise from; add [Enableable] or drop [PropagateChanges]"
         : facts.IsTracked && (facts.IsRelation || (facts.IsTag && !facts.IsEnableable))
             ? "is [Tracked], but a relation, a sparse tag or a tag that is not enableable has no change stamps; drop [Tracked] and watch it with Relation or Presence"
         : null;
@@ -316,6 +347,7 @@ static class ComponentModelBuilder
         : facts.IsSingleton ? "[Singleton]"
         : facts.IsReplaceOnly ? "[ReplaceOnly]"
         : facts.IsSparse ? "[Storage(StorageKind.Sparse)]"
+        : facts.HasRequirements ? "[Requires<T>]"
         : null;
 
     static void CapturePolicies(
@@ -352,51 +384,60 @@ static class ComponentModelBuilder
 
     static List<FieldModel> Fields(
         INamedTypeSymbol type,
+        int inlineLength,
+        FieldAccessors accessors,
         LocationInfo? location,
         List<Problem> problems
     )
     {
         var fields = new List<FieldModel>();
-        var parameters = Nesting(type).SelectMany(t => t.TypeParameters).ToList();
+        var parameters = Symbols.Nesting(type).SelectMany(t => t.TypeParameters).ToList();
         foreach (var field in StoredFields.Of(type))
         {
-            if (field.IsFixed)
-                continue;
             var uses = new List<PassthroughModel>();
             foreach (var attribute in field.Symbol.GetAttributes())
             {
+                Unnameable(attribute, location, type, problems);
                 if (Passthrough(attribute) is { } use)
                     uses.Add(use.Model);
             }
             var name = field.Name;
-            if (field.Symbol.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
+            if (field.IsPointer && !field.IsFixed)
             {
                 problems.Add(
                     Invalid(
                         location,
                         type,
-                        $"holds the pointer field '{name}', which generated metadata cannot describe; store it as nint"
+                        $"holds pointers in the field '{name}', which generated metadata cannot describe; store each as nint"
                     )
                 );
                 continue;
             }
-            var fieldType = field.Symbol.Type is ITypeParameterSymbol p
-                ? p.Name
-                : Symbols.Full(field.Symbol.Type);
-            var access = "v." + Symbols.Identifier(name);
+            var stored =
+                field.IsFixed && field.Symbol.Type is IPointerTypeSymbol buffer
+                    ? buffer.PointedAtType
+                    : field.Symbol.Type;
+            var access = "v." + Symbols.Identifier(name) + (field.IsFixed ? "[0]" : "");
             string? accessor = null;
-            if (field.IsBacking)
+            if (field.IsUnspeakable && accessors.For(type, field) is { } of)
             {
-                var method = "__EcsBacking_" + name;
-                access = method + "(ref v)";
-                accessor = field.Accessor(method, fieldType, Symbols.Full(type));
+                access = of.Name + ".Of(ref v)";
+                accessor = of.Declaration;
             }
             fields.Add(
                 new FieldModel(
                     name,
                     access,
-                    fieldType,
-                    TypeName(field.Symbol.Type, parameters),
+                    stored is ITypeParameterSymbol p
+                        ? Symbols.Identifier(p.Name)
+                        : Symbols.Full(stored),
+                    field.IsFixed
+                        ? Symbols.StringLiteral(
+                            $"fixed {Symbols.Full(stored)}[{field.Symbol.FixedSize}]"
+                        )
+                        : TypeName(stored, parameters),
+                    field.IsFixed ? field.Symbol.FixedSize : inlineLength,
+                    field.IsFixed,
                     field.Policy,
                     new([.. uses]),
                     accessor
@@ -430,8 +471,48 @@ static class ComponentModelBuilder
         return string.Join(" + ", parts);
     }
 
-    static IEnumerable<INamedTypeSymbol> Nesting(INamedTypeSymbol type) =>
-        type.ContainingType is { } outer ? Nesting(outer).Append(type) : [type];
+    static void Unnameable(
+        AttributeData attribute,
+        LocationInfo? location,
+        INamedTypeSymbol type,
+        List<Problem> problems
+    )
+    {
+        if (Passthrough(attribute) is not { } use)
+            return;
+        foreach (
+            var argument in attribute.ConstructorArguments.Concat(
+                attribute.NamedArguments.Select(pair => pair.Value)
+            )
+        )
+        {
+            if (FileLocal(argument) is { } local)
+                problems.Add(
+                    Invalid(
+                        location,
+                        type,
+                        $"passes the file-local type '{Symbols.Name(local)}' to [{use.Model.Attribute}], which generated metadata cannot name; drop 'file' from it"
+                    )
+                );
+        }
+    }
+
+    static ITypeSymbol? FileLocal(TypedConstant argument)
+    {
+        if (argument.IsNull)
+            return null;
+        if (argument.Kind == TypedConstantKind.Array)
+        {
+            foreach (var value in argument.Values)
+            {
+                if (FileLocal(value) is { } local)
+                    return local;
+            }
+        }
+        var named =
+            argument.Kind == TypedConstantKind.Type ? argument.Value as ITypeSymbol : argument.Type;
+        return named is not null && Symbols.Mentions(named, t => t.IsFileLocal) ? named : null;
+    }
 
     static (PassthroughModel Model, int? CategoryBit)? Passthrough(AttributeData attribute)
     {
@@ -520,10 +601,17 @@ static class ComponentModelBuilder
                 new Problem(Diagnostics.PresenceMaskKey, location, Symbols.Name(closed), why)
             );
 
-        var walker = new LayoutWalker(compilation, closed, compilation.Assembly, location);
+        var accessors = new FieldAccessors(compilation, compilation.Assembly);
+        var walker = new LayoutWalker(
+            compilation,
+            closed,
+            accessors,
+            compilation.Assembly,
+            location
+        );
         if (kind is not (null or DeclKind.Tag))
             walker.Walk();
-        problems.AddRange(walker.Problems);
+        problems.AddRange(walker.Problems.Distinct());
 
         return new InstanceModel(
             Symbols.Full(closed),
@@ -534,14 +622,22 @@ static class ComponentModelBuilder
                 declaring is null ? 1 : Symbols.Named(declaring, Symbols.Member.SchemaVersion, 1)
             ),
             kind ?? DeclKind.Component,
-            new([.. Nesting(closed).SelectMany(t => t.TypeArguments).Select(Symbols.Full)]),
+            new([.. Symbols.Nesting(closed).SelectMany(t => t.TypeArguments).Select(Symbols.Full)]),
             new([.. walker.EntityRefs]),
             new([.. walker.BufferHandles]),
             new([.. walker.ReferencedFields]),
             LayoutKey.Of(closed, compilation.Assembly),
             own ? Symbols.Full(open) : null,
             new([.. problems])
-        );
+        )
+        {
+            Padding = kind is null or DeclKind.Tag
+                ? null
+                : PaddingWalker.Of(compilation, closed, compilation.Assembly, accessors),
+            ElementPaddings = new([
+                .. PaddingWalker.OfElements(compilation, closed, compilation.Assembly, accessors),
+            ]),
+        };
     }
 
     // This run emits an own definition's IRow<TKey>, so the compilation it reads does not carry one yet.

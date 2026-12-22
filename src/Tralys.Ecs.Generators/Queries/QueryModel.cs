@@ -48,21 +48,26 @@ sealed record ParamModel(
     bool Sparse,
     string Modifier,
     string? Default = null,
-    bool IsParams = false
+    bool IsParams = false,
+    string CallerInfo = ""
 );
 
 sealed record TermModel(string Type, TermKind Kind, int Group);
 
 sealed record ActArgModel(ActArgKind Kind, string Name, string Modifier);
 
-sealed record HostLookup(string Name, bool IsStatic);
+sealed record HostLookup(string Access, bool IsStatic);
 
 sealed record QueryModel(
     string Namespace,
     EquatableArray<ContainerModel> Containers,
     string TypeKeyword,
     string TypeName,
-    string TypeHint,
+    string FullName,
+    string DisplayName,
+    bool IsUnsafe,
+    bool IsAnnotated,
+    EquatableArray<string> TypeParameters,
     bool IsSystem,
     string Method,
     string Accessibility,

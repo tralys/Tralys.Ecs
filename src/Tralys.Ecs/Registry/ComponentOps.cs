@@ -8,6 +8,8 @@ internal static class ComponentType<T>
     where T : struct
 {
     internal static int Index = -1;
+
+    internal static int[]? Padding;
 }
 
 internal readonly unsafe struct ComponentOps(
@@ -63,9 +65,15 @@ internal static class ComponentOpsOf<T>
 
     public static bool Equals(ref byte a, ref byte b) =>
         !RuntimeHelpers.IsReferenceOrContainsReferences<T>()
-        && MemoryMarshal
-            .CreateReadOnlySpan(ref a, Unsafe.SizeOf<T>())
-            .SequenceEqual(MemoryMarshal.CreateReadOnlySpan(ref b, Unsafe.SizeOf<T>()));
+        && (
+            MemoryMarshal
+                .CreateReadOnlySpan(ref a, Unsafe.SizeOf<T>())
+                .SequenceEqual(MemoryMarshal.CreateReadOnlySpan(ref b, Unsafe.SizeOf<T>()))
+            || (
+                ComponentType<T>.Padding is { } padding
+                && Padding.SameData(ref a, ref b, Unsafe.SizeOf<T>(), padding)
+            )
+        );
 }
 
 internal abstract class ColumnOps(int size, bool managed)

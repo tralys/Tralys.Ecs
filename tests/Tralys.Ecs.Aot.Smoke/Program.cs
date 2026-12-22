@@ -2,6 +2,7 @@ using Tralys.Ecs;
 using Tralys.Ecs.Downstream.Fixture;
 
 [assembly: ComponentInstance<Crate<int>>]
+[assembly: ComponentInstance<Crate<KeyValuePair<Entity, int>>>]
 
 var registry = Registry.Build(Tralys.Ecs.Aot.Smoke.EcsModule.All);
 using var world = World.Create(registry);
@@ -23,6 +24,11 @@ Check(
         && crateFields.Single(f => f.Name == "Count").Offset
             != crateFields.Single(f => f.Name == "Item").Offset,
     "a closed generic's auto-property is found through its accessor"
+);
+
+Check(
+    registry.Get<Crate<KeyValuePair<Entity, int>>>().EntityRefOffsets.Length == 1,
+    "an entity in a private field typed by a type parameter is found through its accessor"
 );
 
 var owner = world.Create();

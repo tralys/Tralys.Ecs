@@ -317,8 +317,11 @@ public readonly ref struct TrackedSpan<T>
         this.world = world;
         this.buffer = buffer;
         var type = ComponentType<T>.Index;
+        // Not the slot: a row whose component is only recorded is compared though its archetype has no column.
         compares =
-            tracked >= 0 || world.layout.IndexBase[type] >= 0 || world.layout.OwnsBuffers[type];
+            ((buffer is null || world.Tracking) && world.registry[type].IsStamped)
+            || world.layout.IndexBase[type] >= 0
+            || world.layout.OwnsBuffers[type];
         refreshes = ref world.RefreshCounter(type, buffer is null);
     }
 
@@ -336,7 +339,7 @@ public readonly ref struct TrackedSpan<T>
     public ColumnEdit<T> Edit(int row)
     {
         ref var value = ref Open(row, archetype.IsPending(start + row), false, out var write);
-        return new ColumnEdit<T>(Slot(row, ref value, write.Recorded, write.Refreshes));
+        return new ColumnEdit<T>(world, Slot(row, ref value, write.Recorded, write.Refreshes));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -386,6 +389,7 @@ public readonly ref struct TrackedSpan<T>
     {
         var slot = Slot(row, ref value, write.Recorded, write.Refreshes);
         WriteScope.Release(ref slot, 0, in write.Before);
+        world.HoldKeyFailures();
     }
 
     ComponentSlot<T> Slot(int row, ref T value, bool recorded, int refreshes) =>
@@ -414,12 +418,14 @@ public readonly ref struct TrackedSpan<T>
 public ref struct ColumnEdit<T>
     where T : struct, IMutableComponent
 {
+    readonly World world;
     readonly ComponentSlot<T> slot;
     readonly T before;
     bool disposed;
 
-    internal ColumnEdit(ComponentSlot<T> slot)
+    internal ColumnEdit(World world, ComponentSlot<T> slot)
     {
+        this.world = world;
         this.slot = slot;
         before = WriteScope.Before<T, ComponentSlot<T>>(ref Unsafe.AsRef(in this.slot), 0);
     }
@@ -435,6 +441,7 @@ public ref struct ColumnEdit<T>
             return;
         disposed = true;
         WriteScope.Release(ref Unsafe.AsRef(in slot), 0, in before);
+        world.HoldKeyFailures();
     }
 }
 
@@ -485,6 +492,7 @@ public readonly ref struct SparseTerm<T>
             out var write
         );
         return new SparseEdit<T>(
+            world,
             Slot(write.Slot, ref value, write.Recorded, entity, write.Refreshes),
             !Unsafe.IsNullRef(ref value)
         );
@@ -555,6 +563,7 @@ public readonly ref struct SparseTerm<T>
             return;
         var released = Slot(write.Slot, ref value, write.Recorded, entity, write.Refreshes);
         WriteScope.Release(ref released, 0, in write.Before);
+        world.HoldKeyFailures();
     }
 
     ComponentSlot<T> Slot(int slot, ref T value, bool recorded, Entity entity, int refreshes) =>
@@ -583,13 +592,15 @@ public readonly ref struct SparseTerm<T>
 public ref struct SparseEdit<T>
     where T : struct, IComponent
 {
+    readonly World world;
     readonly ComponentSlot<T> slot;
     readonly T before;
     readonly bool held;
     bool disposed;
 
-    internal SparseEdit(ComponentSlot<T> slot, bool held)
+    internal SparseEdit(World world, ComponentSlot<T> slot, bool held)
     {
+        this.world = world;
         this.slot = slot;
         this.held = held;
         before = held
@@ -618,7 +629,9 @@ public ref struct SparseEdit<T>
         if (disposed)
             return;
         disposed = true;
-        if (held)
-            WriteScope.Release(ref Unsafe.AsRef(in slot), 0, in before);
+        if (!held)
+            return;
+        WriteScope.Release(ref Unsafe.AsRef(in slot), 0, in before);
+        world.HoldKeyFailures();
     }
 }

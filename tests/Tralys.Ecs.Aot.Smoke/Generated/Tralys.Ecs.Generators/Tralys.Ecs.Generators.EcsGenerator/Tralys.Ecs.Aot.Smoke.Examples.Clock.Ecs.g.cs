@@ -7,6 +7,7 @@ namespace Tralys.Ecs.Aot.Smoke.Examples;
 partial struct Clock : global::Tralys.Ecs.IMutableComponent, global::Tralys.Ecs.ISingleton
 {
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static global::Tralys.Ecs.Generated.ComponentInfo __EcsInfo(string name, int schemaVersion, ulong layoutHash, int[] referencedFields, int[] entityRefs, int[] entityRefFlags, int[] bufferHandles, global::Tralys.Ecs.Generated.BufferOps[] bufferOps, string[] typeArguments)
     {
         global::Tralys.Ecs.Aot.Smoke.Examples.Clock v = default;
@@ -39,27 +40,32 @@ partial struct Clock : global::Tralys.Ecs.IMutableComponent, global::Tralys.Ecs.
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsEntityRefs()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsEntityRefFlags()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsBufferHandles()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static global::Tralys.Ecs.Generated.BufferOps[] __EcsBufferOps() => [];
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsReferencedFields()
     {
         return [];

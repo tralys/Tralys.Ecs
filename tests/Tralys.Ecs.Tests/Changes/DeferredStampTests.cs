@@ -167,4 +167,29 @@ public sealed class DeferredStampTests
 
         await Assert.That(waiting).IsEqualTo(stored);
     }
+
+    [Test]
+    public async Task A_recorded_untracked_re_add_drops_the_stamp_of_the_value_it_replaces()
+    {
+        using var world = TestWorlds.Create();
+        var entity = world.Create();
+        world.Set(entity, new Position { X = 1 });
+        world.Set(entity, new Dialog { Page = 1 });
+
+        using (world.BeginDelivery())
+        using (world.Untracked())
+        {
+            world.Remove<Position>(entity);
+            world.Set(entity, new Position { X = 2 });
+            world.Remove<Dialog>(entity);
+            world.Set(entity, new Dialog { Page = 2 });
+        }
+        world.Playback();
+
+        await Assert
+            .That(
+                (world.Changes.VersionOf<Position>(entity), world.Changes.VersionOf<Dialog>(entity))
+            )
+            .IsEqualTo((0UL, 0UL));
+    }
 }

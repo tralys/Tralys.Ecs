@@ -46,39 +46,28 @@ static class ModuleEmitter
             if (model.Kind != DeclKind.Tag && !model.IsGenericDefinition)
             {
                 writer.Line();
-                Offsets(
-                    writer,
-                    model.FullName,
-                    "public static",
-                    "__EcsEntityRefs",
-                    model.EntityRefs,
-                    At
-                );
+                Offsets(writer, model.FullName, "__EcsEntityRefs", model.EntityRefs, At);
                 writer.Line();
                 Offsets(
                     writer,
                     model.FullName,
-                    "public static",
                     "__EcsEntityRefFlags",
                     model.EntityRefs,
                     HasValueAt
                 );
                 writer.Line();
-                Offsets(
-                    writer,
-                    model.FullName,
-                    "public static",
-                    "__EcsBufferHandles",
-                    model.BufferHandles,
-                    At
-                );
+                Offsets(writer, model.FullName, "__EcsBufferHandles", model.BufferHandles, At);
                 writer.Line();
-                BufferOps(writer, "public static", "__EcsBufferOps", model.BufferHandles);
+                BufferOps(writer, "__Ecs", model.BufferHandles, model.ElementPaddings);
+                if (model.Padding is { } padding)
+                {
+                    writer.Line();
+                    Padding(writer, "__EcsPadding", padding);
+                }
                 writer.Line();
                 Offsets(
                     writer,
                     model.FullName,
-                    "public static",
                     "__EcsReferencedFields",
                     model.ReferencedFields,
                     At,
@@ -90,6 +79,25 @@ static class ModuleEmitter
                     IndexEmitter.Keyer(writer, model, index);
                 }
             }
+            Accessors(
+                writer,
+                model
+                    .Fields.Items.Select(f => f.Accessor)
+                    .OfType<string>()
+                    .Concat(
+                        model.IsGenericDefinition
+                            ? []
+                            :
+                            [
+                                .. Declarations(
+                                    model.EntityRefs,
+                                    model.BufferHandles,
+                                    model.ReferencedFields
+                                ),
+                                .. Declarations(model.Padding, model.ElementPaddings),
+                            ]
+                    )
+            );
             if (
                 model.Kind == DeclKind.Rows
                 && model.KeyType is { } key
@@ -98,6 +106,7 @@ static class ModuleEmitter
             {
                 var field = Symbols.Identifier(keyField);
                 writer.Line();
+                writer.Line(Source.Obsolete);
                 writer.Line(
                     $"{key} global::Tralys.Ecs.IRow<{key}>.RowKey {{ readonly get => this.{field}; set => this.{field} = value; }}"
                 );
@@ -124,6 +133,8 @@ static class ModuleEmitter
         var name = model.RowsMethod;
         var arguments = $"<{key}, {model.FullName}>";
         var read = Effects.Declare(Effects.None);
+        if (model.IsObsolete)
+            writer.Line(Source.Obsolete);
         using (writer.Block($"{model.AccessorVisibility} static class {accessor}"))
         {
             writer.Line(read);
@@ -190,19 +201,42 @@ static class ModuleEmitter
         writer.Line($"ref byte b = ref {Unsafe}.As<{fullName}, byte>(ref v);");
     }
 
-    static string Offset(string type, string access) =>
-        $"(int){Unsafe}.ByteOffset(ref b, ref {Unsafe}.As<{type}, byte>(ref {Unsafe}.AsRef(in {access})))";
+    static string Offset(string type, string access, RootModel? root = null) =>
+        $"(int){Unsafe}.ByteOffset(ref {(root is null ? "b" : $"{Unsafe}.As<{root.Type}, byte>(ref {root.Name})")}, ref {Unsafe}.As<{type}, byte>(ref {Unsafe}.AsRef(in {access})))";
+
+    static IEnumerable<string> Declarations(params EquatableArray<RefModel>[] refs) =>
+        refs.SelectMany(r => r.Items).SelectMany(r => r.Accessors.Items);
+
+    static IEnumerable<string> Declarations(
+        PaddingModel? padding,
+        EquatableArray<ElementPaddingModel> elements
+    ) =>
+        elements
+            .Items.Select(e => e.Padding)
+            .Prepend(padding)
+            .OfType<PaddingModel>()
+            .SelectMany(p => p.Accessors.Items);
+
+    static void Accessors(CodeWriter writer, IEnumerable<string> declarations)
+    {
+        foreach (var declaration in declarations.Distinct())
+        {
+            writer.Line();
+            writer.Line(declaration);
+        }
+    }
 
     static void Info(CodeWriter writer, TypeModel model)
     {
+        var fields = model.Fields.Items;
         writer.Line(Source.Hidden);
+        writer.Line(Source.Obsolete);
         using (
             writer.Block(
-                $"public static global::Tralys.Ecs.Generated.ComponentInfo {InfoName}({string.Join(", ", InfoParameters)})"
+                $"public static {(fields.Any(f => f.IsFixed) ? "unsafe " : "")}global::Tralys.Ecs.Generated.ComponentInfo {InfoName}({string.Join(", ", InfoParameters)})"
             )
         )
         {
-            var fields = model.Fields.Items;
             if (!fields.IsEmpty)
                 Prologue(writer, model.FullName);
             writer.Line("return new()");
@@ -248,7 +282,7 @@ static class ModuleEmitter
                             foreach (var field in fields)
                             {
                                 writer.Line(
-                                    $"new(\"{field.Name}\", {Offset(field.Type, field.Access)}, global::System.Runtime.CompilerServices.Unsafe.SizeOf<{field.Type}>(), {field.TypeName}, "
+                                    $"new(\"{field.Name}\", {Offset(field.Type, field.Access)}, {(field.Length == 1 ? "" : field.Length + " * ")}{Unsafe}.SizeOf<{field.Type}>(), {field.TypeName}, "
                                         + $"(global::Tralys.Ecs.CapturePolicy){field.Capture}, {Passthrough(field.Passthrough)}),"
                                 );
                             }
@@ -260,24 +294,20 @@ static class ModuleEmitter
                 writer.Line("EntityRefHasValueOffsets = entityRefFlags,");
                 writer.Line("BufferHandleOffsets = bufferHandles,");
                 writer.Line("BufferOps = bufferOps,");
+                if (model.InlineLength > 0)
+                    writer.Line($"InlineLength = {model.InlineLength},");
                 if (model.Kind == DeclKind.Rows && model.KeyType is { } key)
                     writer.Line(
                         $"RowFactory = global::Tralys.Ecs.Generated.RowStoreFactory.For<{key}, {model.FullName}>(),"
                     );
             }
             writer.Line("};");
-            foreach (var field in fields)
-            {
-                if (field.Accessor is { } accessor)
-                    writer.Line(accessor);
-            }
         }
     }
 
     static void Offsets(
         CodeWriter writer,
         string fullName,
-        string modifiers,
         string name,
         EquatableArray<RefModel> refs,
         Func<RefModel, string?> offsetOf,
@@ -285,17 +315,20 @@ static class ModuleEmitter
     )
     {
         writer.Line(Source.Hidden);
-        using (writer.Block($"{modifiers} int[] {name}()"))
+        writer.Line(Source.Obsolete);
+        using (writer.Block($"public static int[] {name}()"))
         {
             var offsets = refs.Items.Select(offsetOf).ToList();
-            if (offsets.All(o => o is null))
+            if (offsets.Count == 0 || (!mayBeAbsent && offsets.All(o => o is null)))
             {
                 writer.Line("return [];");
                 return;
             }
             Prologue(writer, fullName);
+            foreach (var root in refs.Items.Select(r => r.Root).OfType<RootModel>().Distinct())
+                writer.Line($"{root.Type} {root.Name} = default;");
             writer.Line(
-                $"var offsets = new global::System.Collections.Generic.List<int>({refs.Items.Length});"
+                $"global::System.Collections.Generic.List<int> offsets = new({refs.Items.Length});"
             );
             for (var i = 0; i < offsets.Count; i++)
             {
@@ -308,34 +341,58 @@ static class ModuleEmitter
                 writer.Line(guard is null ? add : $"if ({guard}) {add}");
             }
             writer.Line("return offsets.ToArray();");
-            foreach (var accessor in refs.Items.SelectMany(r => r.Accessors.Items).Distinct())
-                writer.Line(accessor);
         }
     }
 
-    static string At(RefModel slot) => Offset(slot.Type, slot.Access);
+    static string? At(RefModel slot) =>
+        slot.Access is null ? null : Offset(slot.Type, slot.Access, slot.Root);
 
     static string? HasValueAt(RefModel slot) =>
         slot.HasValue is null ? null : Offset("bool", slot.HasValue);
 
     static void BufferOps(
         CodeWriter writer,
-        string modifiers,
-        string name,
-        EquatableArray<RefModel> handles
+        string tables,
+        EquatableArray<RefModel> handles,
+        EquatableArray<ElementPaddingModel> elements
     )
     {
+        var names = new Dictionary<string, string>();
+        foreach (var element in elements.Items)
+            names[element.Handle] = $"{tables}ElementPadding{names.Count}";
         writer.Line(Source.Hidden);
+        writer.Line(Source.Obsolete);
         writer.Line(
-            $"{modifiers} global::Tralys.Ecs.Generated.BufferOps[] {name}() => ["
+            $"public static global::Tralys.Ecs.Generated.BufferOps[] {tables}BufferOps() => ["
                 + string.Join(
                     ", ",
                     handles.Items.Select(h =>
-                        $"global::Tralys.Ecs.Generated.BufferOps.For<{h.Type}>()"
+                        $"global::Tralys.Ecs.Generated.BufferOps.For<{h.Type}>({(names.TryGetValue(h.Type, out var name) ? name + "()" : "")})"
                     )
                 )
                 + "];"
         );
+        foreach (var element in elements.Items)
+        {
+            writer.Line();
+            Padding(writer, names[element.Handle], element.Padding);
+        }
+    }
+
+    static void Padding(CodeWriter writer, string name, PaddingModel padding)
+    {
+        writer.Line(Source.Hidden);
+        writer.Line(Source.Obsolete);
+        using (writer.Block($"public static int[] {name}()"))
+        {
+            writer.Line($"{padding.Type} v = default;");
+            writer.Line(
+                $"global::Tralys.Ecs.Generated.FieldBytes<{padding.Type}> bytes = new(ref v);"
+            );
+            foreach (var mark in padding.Marks.Items)
+                writer.Line(mark);
+            writer.Line("return bytes.Padding();");
+        }
     }
 
     public static string Passthrough(EquatableArray<PassthroughModel> uses)
@@ -354,7 +411,7 @@ static class ModuleEmitter
         IReadOnlyList<TypeModel> types,
         IReadOnlyList<InstanceModel> instances,
         IReadOnlyList<string> sets,
-        EquatableArray<string> referenced
+        IReadOnlyList<string> referenced
     )
     {
         var writer = new CodeWriter();
@@ -390,7 +447,7 @@ static class ModuleEmitter
                 "/// <summary>This assembly's module and those of every assembly it references, for <c>Registry.Build(EcsModule.All)</c>.</summary>"
             );
             writer.Line(
-                $"public static readonly global::Tralys.Ecs.ComponentModule[] All = [Module{string.Concat(referenced.Items.Select(r => $", .. global::{r}.EcsModule.All"))}];"
+                $"public static readonly global::Tralys.Ecs.ComponentModule[] All = [Module{string.Concat(referenced.Select(r => $", .. global::{r}.EcsModule.All"))}];"
             );
             if (sets.Count > 0)
             {
@@ -421,14 +478,15 @@ static class ModuleEmitter
                     type.Version,
                     type.Layout,
                     tables,
-                    default
+                    default,
+                    type.Padding is not null
                 );
             }
             foreach (var instance in instances)
             {
                 writer.Line();
                 var at = n++;
-                var tables = instance.Kind == DeclKind.Tag ? null : $"I{at}";
+                var tables = instance.Kind == DeclKind.Tag ? null : $"I{at}.";
                 Descriptor(
                     writer,
                     at,
@@ -437,49 +495,47 @@ static class ModuleEmitter
                     instance.Version,
                     instance.Layout,
                     tables,
-                    instance.TypeArguments
+                    instance.TypeArguments,
+                    instance.Padding is not null
                 );
                 if (tables is null)
                     continue;
                 writer.Line();
-                Offsets(
-                    writer,
-                    instance.FullName,
-                    "static",
-                    $"{tables}EntityRefs",
-                    instance.EntityRefs,
-                    At
-                );
-                writer.Line();
-                Offsets(
-                    writer,
-                    instance.FullName,
-                    "static",
-                    $"{tables}EntityRefFlags",
-                    instance.EntityRefs,
-                    HasValueAt
-                );
-                writer.Line();
-                Offsets(
-                    writer,
-                    instance.FullName,
-                    "static",
-                    $"{tables}BufferHandles",
-                    instance.BufferHandles,
-                    At
-                );
-                writer.Line();
-                BufferOps(writer, "static", $"{tables}BufferOps", instance.BufferHandles);
-                writer.Line();
-                Offsets(
-                    writer,
-                    instance.FullName,
-                    "static",
-                    $"{tables}ReferencedFields",
-                    instance.ReferencedFields,
-                    At,
-                    mayBeAbsent: true
-                );
+                writer.Line(Source.Obsolete);
+                using (writer.Block($"static class I{at}"))
+                {
+                    void Table(
+                        string name,
+                        EquatableArray<RefModel> refs,
+                        Func<RefModel, string?> offsetOf,
+                        bool mayBeAbsent = false
+                    )
+                    {
+                        Offsets(writer, instance.FullName, name, refs, offsetOf, mayBeAbsent);
+                        writer.Line();
+                    }
+                    Table("EntityRefs", instance.EntityRefs, At);
+                    Table("EntityRefFlags", instance.EntityRefs, HasValueAt);
+                    Table("BufferHandles", instance.BufferHandles, At);
+                    Table("ReferencedFields", instance.ReferencedFields, At, mayBeAbsent: true);
+                    BufferOps(writer, "", instance.BufferHandles, instance.ElementPaddings);
+                    if (instance.Padding is { } padding)
+                    {
+                        writer.Line();
+                        Padding(writer, "Padding", padding);
+                    }
+                    Accessors(
+                        writer,
+                        [
+                            .. Declarations(
+                                instance.EntityRefs,
+                                instance.BufferHandles,
+                                instance.ReferencedFields
+                            ),
+                            .. Declarations(instance.Padding, instance.ElementPaddings),
+                        ]
+                    );
+                }
             }
         }
         return writer.ToString();
@@ -493,9 +549,11 @@ static class ModuleEmitter
         int version,
         ulong layout,
         string? tables,
-        EquatableArray<string> typeArguments
+        EquatableArray<string> typeArguments,
+        bool padded
     )
     {
+        writer.Line(Source.Obsolete);
         writer.Line($"static global::Tralys.Ecs.ComponentDescriptor D{n}() =>");
         using (writer.Indented())
         {
@@ -517,7 +575,9 @@ static class ModuleEmitter
                         $"[{string.Join(", ", typeArguments.Items.Select(Symbols.StringLiteral))}]"
                     );
                 }
-                writer.Line(")");
+                writer.Line(padded ? ")," : ")");
+                if (padded)
+                    writer.Line($"{tables}Padding()");
             }
             writer.Line(");");
         }

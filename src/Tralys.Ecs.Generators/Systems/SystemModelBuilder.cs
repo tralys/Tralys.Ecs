@@ -9,7 +9,6 @@ sealed record SystemModel(
     EquatableArray<ContainerModel> Containers,
     string Keyword,
     string TypeName,
-    string TypeHint,
     string DisplayName,
     EquatableArray<string> Lookups,
     EquatableArray<Problem> Problems,
@@ -17,13 +16,24 @@ sealed record SystemModel(
     EquatableArray<string> Sets,
     EquatableArray<string> After,
     EquatableArray<string> Before,
-    bool Reachable,
-    EquatableArray<string> Published
+    bool Runs,
+    EquatableArray<string> Published,
+    Unnameable? Unnameable
 )
 {
-    public SetMember? Member =>
-        !Sets.Items.IsEmpty && Reachable ? new SetMember(FullName, DisplayName, Sets) : null;
+    /// <summary>The system as a member of its sets, named from inside <paramref name="scopes"/>; null when nothing there can name it, or it
+    /// cannot run.</summary>
+    public SetMember? MemberIn(EquatableArray<string> scopes) =>
+        Runs
+        && !Sets.Items.IsEmpty
+        && (Unnameable is null || (Unnameable.Within is { } type && scopes.Items.Contains(type)))
+            ? new SetMember(FullName, DisplayName, Sets)
+            : null;
 }
+
+/// <summary>Why only code inside the type <paramref name="Within"/>, or none when it is null, can name a system, and where the system is
+/// declared.</summary>
+sealed record Unnameable(string Reason, string? Within, LocationInfo? Location);
 
 /// <summary>A system and its set, then each set that holds the one before.</summary>
 sealed record SetMember(string FullName, string DisplayName, EquatableArray<string> Sets)
@@ -42,10 +52,12 @@ static class SystemModelBuilder
             return null;
         var problems = new List<Problem>();
         var location = LocationInfo.From(type.Locations.FirstOrDefault());
-        var (containers, notPartial) = Symbols.Containers(type);
-        if (!Symbols.IsPartial(type) || notPartial is not null)
+        var (containers, refused) = Symbols.Host(type, location);
+        if (refused is { } unextendable)
+            problems.Add(unextendable);
+        if (Symbols.Taken(type, "Descriptor", "system") is { } taken)
             problems.Add(
-                new Problem(Diagnostics.NotPartial, location, Symbols.Name(notPartial ?? type))
+                new Problem(Diagnostics.InvalidDeclaration, location, Symbols.Name(type), taken)
             );
         if (!Symbols.DerivesFrom(type, Symbols.SystemBase))
             problems.Add(
@@ -64,7 +76,7 @@ static class SystemModelBuilder
             {
                 switch (member)
                 {
-                    case IFieldSymbol field when IsLookup(field.Type):
+                    case IFieldSymbol field when Lookups.IsField(field):
                         var (bound, assignable) = LookupMember(field);
                         if (field.IsStatic)
                         {
@@ -78,13 +90,18 @@ static class SystemModelBuilder
                             );
                             break;
                         }
-                        if (!own && !Symbols.Has(current, Symbols.System))
+                        if (
+                            !own
+                            && !Lookups.IsClosed(bound)
+                            && !Symbols.Has(current, Symbols.System)
+                        )
                             problems.Add(
                                 new Problem(
                                     Diagnostics.UnboundLookupField,
                                     location,
                                     bound.Name,
-                                    Symbols.Name(current)
+                                    Symbols.Name(current),
+                                    UnmarkedSystem(current)
                                 )
                             );
                         if (!own)
@@ -99,7 +116,7 @@ static class SystemModelBuilder
                                 )
                             );
                         else
-                            lookups.Add(bound.Name);
+                            lookups.Add(Lookups.Access(bound));
                         break;
                 }
             }
@@ -121,12 +138,13 @@ static class SystemModelBuilder
             compilation.IsSymbolAccessibleWithin(set, compilation.Assembly)
         );
         var (after, before) = EdgesThatHold(type);
+        var runs = !type.IsAbstract && !Symbols.IsInFile(type);
+        var unnameable = runs ? Unnameable(type, location) : null;
         return new SystemModel(
             Symbols.Namespace(type),
             containers,
             type.IsRecord ? "record" : "class",
             Symbols.DeclarationName(type),
-            Source.HintName(Symbols.Name(type)),
             Symbols.Name(type),
             new([.. lookups]),
             new([.. problems]),
@@ -134,14 +152,21 @@ static class SystemModelBuilder
             new([.. sets]),
             after,
             before,
-            Reachable(type),
-            Reachable(type) && Symbols.Visibility(type, "public") == "public" && published >= 0
+            runs,
+            runs
+            && unnameable is null
+            && Symbols.Visibility(type, "public") == "public"
+            && published >= 0
                 ? new([.. sets.Skip(published)])
-                : default
+                : default,
+            unnameable
         );
     }
 
-    public static (ISymbol Member, bool Assignable) LookupMember(IFieldSymbol field) =>
+    public static string UnmarkedSystem(INamedTypeSymbol type) =>
+        $"'{Symbols.Name(type)}' is not marked [System]; mark it [System]";
+
+    static (ISymbol Member, bool Assignable) LookupMember(IFieldSymbol field) =>
         field.AssociatedSymbol is IPropertySymbol property
             ? (property, property.SetMethod is { IsInitOnly: false })
             : (field, !field.IsReadOnly);
@@ -167,30 +192,26 @@ static class SystemModelBuilder
         return (new([.. after]), new([.. before]));
     }
 
-    static bool Reachable(INamedTypeSymbol type)
+    static Unnameable? Unnameable(INamedTypeSymbol type, LocationInfo? location)
     {
-        for (
-            INamedTypeSymbol? current = type;
-            current is not null;
-            current = current.ContainingType
-        )
-        {
-            if (
-                current.DeclaredAccessibility
-                is not (
-                    Accessibility.Public
-                    or Accessibility.Internal
-                    or Accessibility.ProtectedOrInternal
-                )
-            )
-                return false;
-        }
-        return type.TypeParameters.Length == 0 && !Symbols.InGenericType(type) && !type.IsAbstract;
+        if (type.TypeParameters.Length > 0 || Symbols.InGenericType(type))
+            return new("is generic or sits in a generic type", null, location);
+        var hidden = Symbols
+            .Nesting(type)
+            .LastOrDefault(t =>
+                t.DeclaredAccessibility
+                    is not (
+                        Accessibility.Public
+                        or Accessibility.Internal
+                        or Accessibility.ProtectedOrInternal
+                    )
+            );
+        return hidden is null
+            ? null
+            : new(
+                "is not public or internal, or sits in a type that is not",
+                hidden.ContainingType is { } outer ? Symbols.Full(outer) : null,
+                location
+            );
     }
-
-    static bool IsLookup(ITypeSymbol type) =>
-        Symbols.Is(type, Symbols.Lookup)
-        || Symbols.Is(type, Symbols.IndexLookup)
-        || Symbols.Is(type, Symbols.RefLookup)
-        || Symbols.Is(type, Symbols.ViewLookup);
 }

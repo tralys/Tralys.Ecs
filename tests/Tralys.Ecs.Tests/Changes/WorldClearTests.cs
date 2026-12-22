@@ -75,4 +75,30 @@ public sealed class WorldClearTests
             .That((after.Index, world.Exists(before), after == before))
             .IsEqualTo((before.Index, false, false));
     }
+
+    interface ISpare : IWorldAttachment;
+
+    sealed record Tally(int Start) : ISpare
+    {
+        public int Clears;
+
+        public void OnWorldCleared(World world) => Clears++;
+
+        public void OnWorldRestored(World world, in RestoreInfo info) { }
+    }
+
+    [Test]
+    public async Task Replacing_an_attachment_leaves_an_equal_one_in_another_slot_attached()
+    {
+        using var world = TestWorlds.Create();
+        var kept = new Tally(1);
+        var replaced = new Tally(1);
+        world.SetAttachment(kept);
+        world.SetAttachment<ISpare>(replaced);
+        world.SetAttachment<ISpare>(new Tally(2));
+
+        world.Clear();
+
+        await Assert.That((kept.Clears, replaced.Clears)).IsEqualTo((1, 0));
+    }
 }

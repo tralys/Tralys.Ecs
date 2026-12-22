@@ -134,14 +134,15 @@ static class IndexModelBuilder
             var key = KeyOf(method);
             keys.Add(key);
             keyType = Symbols.Full(key);
+            var call = $"{Symbols.Full(type)}.{Symbols.Identifier(keyFrom)}";
             var pass = method.Parameters[0].RefKind == RefKind.None ? "" : "in ";
             if (method.Parameters.Length == 2)
             {
-                tryCall = $"{Symbols.Full(type)}.{keyFrom}({pass}v, out var k)";
+                tryCall = $"{call}({pass}v, out {keyType} k)";
                 expression = "k";
             }
             else
-                expression = $"{Symbols.Full(type)}.{keyFrom}({pass}v)";
+                expression = $"{call}({pass}v)";
         }
         else
         {
@@ -151,7 +152,7 @@ static class IndexModelBuilder
                 if (
                     StoredFields
                         .Of(type)
-                        .Where(f => f.Name == field)
+                        .Where(f => f.Name == field && f.IsReadable)
                         .Select(f => f.Symbol.Type)
                         .FirstOrDefault()
                     is not { } key
@@ -174,10 +175,7 @@ static class IndexModelBuilder
         var ordered = kind == 2;
         foreach (var key in keys)
         {
-            var refused =
-                ordered ? Incomparable(key)
-                : IsEquatable(key) ? null
-                : key;
+            var refused = Refused(key, ordered ? IsComparable : IsEquatable);
             if (refused is null)
                 continue;
             problems.Add(
@@ -209,6 +207,7 @@ static class IndexModelBuilder
             keys.Count == 1 && keys[0].IsReferenceType,
             expression,
             tryCall,
+            keys.Exists(key => Symbols.Mentions(key, Symbols.IsObsoleteError)),
             ordered ? new([.. Order(keys[0], "")]) : new([])
         );
     }
@@ -283,14 +282,14 @@ static class IndexModelBuilder
         || type.TypeKind == TypeKind.Enum
         || Implements(type, "IEquatable");
 
-    // A tuple is IComparable whatever it holds, so each of its items must be comparable itself.
-    static ITypeSymbol? Incomparable(ITypeSymbol type)
+    // A tuple is equatable and comparable whatever it holds, so each of its items must be itself.
+    static ITypeSymbol? Refused(ITypeSymbol type, Func<ITypeSymbol, bool> allowed)
     {
         if (type is not INamedTypeSymbol { IsTupleType: true } tuple)
-            return IsComparable(type) ? null : type;
+            return allowed(type) ? null : type;
         foreach (var item in tuple.TupleElements)
         {
-            if (Incomparable(Underlying(item.Type) ?? item.Type) is { } refused)
+            if (Refused(Underlying(item.Type) ?? item.Type, allowed) is { } refused)
                 return refused;
         }
         return null;

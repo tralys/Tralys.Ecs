@@ -130,7 +130,7 @@ public sealed partial class World
         var holder = SingletonEntity<T>();
         if (holder.IsDefault)
         {
-            if (!IsLive(singletonOwner))
+            if (!Lives(singletonOwner, Liveness.Recorded))
             {
                 CheckWritable();
                 singletonOwner = NewEntity();

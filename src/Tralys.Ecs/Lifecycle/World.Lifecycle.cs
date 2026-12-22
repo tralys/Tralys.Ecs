@@ -155,9 +155,10 @@ public sealed partial class World
     }
 
     /// <summary>Marks the entity pending destroy: still readable by handle, excluded from queries by default, finalised by the next playback
-    /// that finalises destroys. Inside a query walk the mark waits until the walk closes; for an entity an observer created, or while it has
-    /// changes waiting, it waits for the next playback, or for the dispose of the entity's open <see cref="EntityBatch"/>; the target policy
-    /// is checked then.</summary>
+    /// that finalises destroys. Inside a query walk the mark waits until the walk closes; for an entity an observer created, while it has
+    /// changes waiting, or while a waiting destroy, cancel, reparent or edge decides what goes with it or what a target policy says of it,
+    /// it waits for the next playback, or for the dispose of the entity's open <see cref="EntityBatch"/>; the target policy is checked
+    /// then.</summary>
     /// <exception cref="TargetPolicyException">The entity, a descendant, or a source its destroy cascades to is the target of a
     /// <see cref="TargetPolicy.Throw"/> relation whose source is live and is not destroyed with it.</exception>
     [Effect(Effects.Structural | Effects.Mutates)]
@@ -213,7 +214,7 @@ public sealed partial class World
             return;
         ref var slot = ref allocator.Slots[entity.Index];
         // Guarded at playback, once the round's reparents have landed.
-        if (RecordsLifecycle(slot))
+        if (RecordsLifecycle(slot) || DestroyWaits(entity))
         {
             Record(CommandKind.Destroy, entity, reason: reason);
             return;
@@ -223,6 +224,9 @@ public sealed partial class World
         CheckTargetPolicy(entity);
         MarkDestroyed(entity, ref slot, reason);
     }
+
+    bool DestroyWaits(Entity root) =>
+        (overlay.HasLifecycle || overlay.HasEdges) && DoomWaits(root, undecided: LifeWaits(root));
 
     static bool OwnsDestroy(in EntitySlot slot) => slot.State == LifecycleState.PendingDestroy;
 
@@ -237,8 +241,10 @@ public sealed partial class World
     {
         slot.State = LifecycleState.PendingDestroy;
         slot.DestroyReason = reason;
+        slot.DestroyUntracked = !Tracking;
         slot.Archetype?.SetPendingDestroy(slot.Row, true);
-        hierarchy.RaiseAncestors(entity, version);
+        changes.structuralChanges++;
+        RaiseAncestors(entity);
         if (!slot.DestroyQueued)
         {
             slot.DestroyQueued = true;
@@ -258,7 +264,8 @@ public sealed partial class World
 
     /// <summary>Takes the entity out of pending destroy, and returns false if it was not pending destroy. An entity pending only through
     /// an ancestor is spared by unparenting it. Inside a query walk the cancel waits until the walk closes, and for an entity an observer
-    /// created, while it has changes waiting, or while an ancestor's destroy, cancel or reparent waits, until the next playback; it then
+    /// created, while it has changes waiting, while an ancestor's destroy, cancel or reparent waits, or while a waiting change decides what
+    /// a target policy says of the revival, until the next playback; it then
     /// returns whether the changes waiting before it leave the entity dying, itself or through an ancestor. A destroy observer cannot rescue
     /// what a finalising playback is releasing: the cancel does nothing and returns false.</summary>
     /// <exception cref="TargetPolicyException">The spared entity or a descendant spared with it is the source of a
@@ -353,9 +360,10 @@ public sealed partial class World
     {
         slot.State = LifecycleState.Alive;
         slot.DestroyReason = default;
+        slot.DestroyUntracked = false;
         attributed?.TagDestroy(entity.Index, default);
         slot.Archetype?.SetPendingDestroy(slot.Row, false);
-        hierarchy.RaiseAncestors(entity, version);
+        RaiseAncestors(entity);
         RefreshAllIndexes(entity);
         if (hierarchy.HasChildren(entity))
             RefreshChildren(entity);
@@ -469,7 +477,7 @@ public sealed partial class World
                 if (archetype.Detached == detached)
                     continue;
                 MoveTo(entity, ref slot, Partitioned(archetype, detached));
-                hierarchy.RaiseAncestors(entity, version);
+                RaiseAncestors(entity);
                 EmitLifecycle(entity, detached ? LogKind.Detached : LogKind.Reattached, reason);
                 RefreshAllIndexes(entity);
             }
@@ -489,6 +497,7 @@ public sealed partial class World
         foreach (var entity in finalising)
         {
             attributed?.BeginReplay(attributed.DestroyTag(entity.Index));
+            using var scope = TrackingAs(!allocator.Slots[entity.Index].DestroyUntracked);
             Release(entity, ReleaseReason(entity), LogKind.Destroyed);
         }
         attributed?.EndReplay();
@@ -506,6 +515,7 @@ public sealed partial class World
             ref var slot = ref allocator.Current(source);
             if (Unsafe.IsNullRef(ref slot) || OwnsDestroy(slot))
                 continue;
+            using var scope = TrackingAs(!slot.DestroyUntracked);
             MarkDestroyed(source, ref slot, LifecycleReason.Cascade, tag: false);
         }
         finalising.Clear();
@@ -604,6 +614,8 @@ public sealed partial class World
         ReleaseIndexes(entity, held);
         if (placed)
             changes.Append(kind, entity, -1, reason);
+        else
+            changes.ForgetUnplaced(entity);
         ForgetReleased(entity.Index);
         allocator.Free(entity.Index);
     }

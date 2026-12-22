@@ -78,7 +78,7 @@ public readonly struct BufferHandle<T> : IEquatable<BufferHandle<T>>, IOwnedBuff
 }
 
 /// <summary>Per-world storage for variable-length buffers of <typeparamref name="T"/>. Freed slots bump their generation, so a stale handle
-/// never reaches the slot's next buffer. Arrays are pooled by power-of-two size.</summary>
+/// never reaches the slot's next buffer. Arrays are pooled by power-of-two size, up to 2^30 elements.</summary>
 public sealed class BufferArena<T> : IBufferArena
     where T : unmanaged
 {
@@ -108,6 +108,7 @@ public sealed class BufferArena<T> : IBufferArena
     {
         world.CheckWritable();
         ArgumentOutOfRangeException.ThrowIfNegative(length);
+        var array = Rent(length);
         int slot;
         if (free.Count > 0)
             slot = free.Pop();
@@ -119,7 +120,7 @@ public sealed class BufferArena<T> : IBufferArena
             entries[slot].Generation = 1;
         }
         ref var entry = ref entries[slot];
-        entry.Array = Rent(length);
+        entry.Array = array;
         entry.Length = length;
         return new BufferHandle<T>(slot, entry.Generation);
     }
@@ -259,6 +260,8 @@ public sealed class BufferArena<T> : IBufferArena
 
     T[] Rent(int length)
     {
+        if (length > 1 << 30)
+            return new T[length];
         var capacity = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(length, 4));
         var size = BitOperations.Log2((uint)capacity);
         if (pools[size] is { Count: > 0 } pool)
@@ -270,8 +273,11 @@ public sealed class BufferArena<T> : IBufferArena
         return new T[capacity];
     }
 
-    void Return(T[] array) =>
-        (pools[BitOperations.Log2((uint)array.Length)] ??= new Stack<T[]>()).Push(array);
+    void Return(T[] array)
+    {
+        if (array.Length <= 1 << 30)
+            (pools[BitOperations.Log2((uint)array.Length)] ??= new Stack<T[]>()).Push(array);
+    }
 }
 
 internal interface IBufferArena
@@ -320,7 +326,13 @@ public sealed partial class World
             ops[i].Free(this, ref Unsafe.Add(ref value, offsets[i]));
     }
 
-    [OwnedBy(typeof(World), nameof(ReleaseBuffers), nameof(FreeSuperseded))]
+    [OwnedBy(
+        typeof(World),
+        nameof(ReleaseBuffers),
+        nameof(FreeSuperseded),
+        nameof(DropRecordedValue),
+        nameof(FreeReplacedByEdit)
+    )]
     internal void FreeReplacedBuffers(int type, ref byte before, ref byte after)
     {
         var descriptor = registry[type];
@@ -334,23 +346,39 @@ public sealed partial class World
         }
     }
 
-    // A parallel body can neither allocate nor free (freeing would race the arena), so a handle may only move between fields there.
     [OwnedBy(
         typeof(ComponentSlot<>),
         typeof(PlaybackSlot<>),
         typeof(RowStore<,>.Slot),
         typeof(RelationStore<>.PayloadSlot)
     )]
-    internal void ReleaseBuffers<T>(int type, in T before, in T after, bool parallel)
+    internal void ReleaseBuffers<T>(int type, in T before, in T after)
+        where T : struct =>
+        FreeReplacedBuffers(
+            type,
+            ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before)),
+            ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in after))
+        );
+
+    // Whatever took the value away freed its own buffers; one an open edit replaced is named only by the value it began with.
+    internal void FreeReplacedByEdit<T>(Entity entity, in T original)
+        where T : struct
+    {
+        var type = registry.IndexOf<T>();
+        ref var before = ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in original));
+        ref var stored = ref LocateStored<T>(entity, type, out _);
+        if (Unsafe.IsNullRef(ref stored))
+            FreeBuffers(type, ref before);
+        else
+            FreeReplacedBuffers(type, ref before, ref Unsafe.As<T, byte>(ref stored));
+    }
+
+    // A parallel body can neither allocate nor free (freeing would race the arena), so a handle may only move between fields there.
+    internal InvalidOperationException? BuffersRefused<T>(int type, in T before, in T after)
         where T : struct
     {
         ref var outgoing = ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in before));
         ref var incoming = ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in after));
-        if (!parallel)
-        {
-            FreeReplacedBuffers(type, ref outgoing, ref incoming);
-            return;
-        }
         var descriptor = registry[type];
         var offsets = descriptor.BufferHandleOffsets;
         var ops = descriptor.BufferOps;
@@ -370,10 +398,59 @@ public sealed partial class World
                     ref Unsafe.Add(ref incoming, offsets[i])
                 )
             )
-                throw new InvalidOperationException(
-                    $"A parallel query dropped or took in a buffer handle of {descriptor.Name}, which would leak or alias a buffer; do it in a serial run."
+                return new(
+                    $"A parallel query dropped or took in a buffer handle of {descriptor.Name}, which would leak or alias a buffer; the row keeps the value it had. Do it in a serial run."
                 );
         }
+        return null;
+    }
+
+    bool SharesBuffer(int type, ref byte value, ref byte other)
+    {
+        var descriptor = registry[type];
+        var offsets = descriptor.BufferHandleOffsets;
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            ref var handle = ref Unsafe.Add(ref other, offsets[i]);
+            if (
+                Unsafe.ReadUnaligned<ulong>(ref handle) != 0
+                && Holds(descriptor, ref value, descriptor.BufferOps[i].HandleType, ref handle)
+            )
+                return true;
+        }
+        return false;
+    }
+
+    // A handle a refused write put back belongs to its row again, wherever the body also recorded it.
+    void ForgetRefused(int type, ref byte value, CommandBuffer buffer)
+    {
+        var descriptor = registry[type];
+        var offsets = descriptor.BufferHandleOffsets;
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            ref var handle = ref Unsafe.Add(ref value, offsets[i]);
+            var named = (
+                descriptor.BufferOps[i].HandleType,
+                Unsafe.ReadUnaligned<ulong>(ref handle)
+            );
+            if (buffer.refusedHandles.Contains(named))
+                Unsafe.WriteUnaligned(ref handle, 0UL);
+        }
+    }
+
+    internal void NoteRefused<T>(int type, in T kept, CommandBuffer buffer)
+        where T : struct
+    {
+        var descriptor = registry[type];
+        var offsets = descriptor.BufferHandleOffsets;
+        ref var value = ref Unsafe.As<T, byte>(ref Unsafe.AsRef(in kept));
+        for (var i = 0; i < offsets.Length; i++)
+            buffer.refusedHandles.Add(
+                (
+                    descriptor.BufferOps[i].HandleType,
+                    Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref value, offsets[i]))
+                )
+            );
     }
 
     static bool Holds(

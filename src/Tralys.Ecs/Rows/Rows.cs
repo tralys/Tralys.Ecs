@@ -228,7 +228,8 @@ public readonly ref struct Rows<TKey, TRow>
         readonly RowStore<TKey, TRow>.Block? block;
         readonly Entity owner;
         readonly int end;
-        readonly bool counted;
+        readonly RowStore<TKey, TRow>.Lease? lease;
+        readonly int leased;
         readonly int generation;
         int index;
 
@@ -247,9 +248,11 @@ public readonly ref struct Rows<TKey, TRow>
             owner = block.Owner;
             end = block.Count;
             // A partitioned body cannot write rows, so only a serial walk needs compaction held off; workers must not share the counter.
-            counted = world is not null && !world.context.Partitioned;
-            if (counted)
-                generation = RowStore<TKey, TRow>.BeginIteration(block);
+            if (store is null || world is null || world.context.Partitioned)
+                return;
+            generation = block.Generation;
+            lease = store.BeginIteration(block);
+            leased = lease.Generation;
         }
 
         /// <summary>The current row by <c>ref readonly</c>.</summary>
@@ -267,7 +270,7 @@ public readonly ref struct Rows<TKey, TRow>
 
         readonly void CheckGeneration(RowStore<TKey, TRow>.Block held)
         {
-            if (counted && held.Generation != generation)
+            if (lease is not null && held.Generation != generation)
                 throw new InvalidOperationException(
                     "The entity's rows were released or reloaded while this enumeration was open."
                 );
@@ -316,12 +319,13 @@ public readonly ref struct Rows<TKey, TRow>
             store.Remove(block, index, default);
         }
 
-        /// <summary>Ends the iteration; rows removed during it are compacted once no other iteration or edit is open.</summary>
+        /// <summary>Ends the iteration; rows removed during it are compacted once no other iteration or edit is open. A second dispose, of
+        /// this enumerator or any copy of it, does nothing.</summary>
         [Effect(Effects.MovesRowBlocks)]
         public void Dispose()
         {
-            if (counted && block is not null)
-                store?.EndIteration(block, generation);
+            if (lease is not null && block is not null)
+                store?.EndIteration(block, generation, lease, leased);
         }
     }
 }
@@ -340,6 +344,8 @@ public ref struct RowEdit<TKey, TRow>
     readonly int at;
     readonly int moves;
     readonly int generation;
+    readonly RowStore<TKey, TRow>.Lease? lease;
+    readonly int leased;
     readonly bool added;
     readonly TRow original;
 
@@ -357,7 +363,9 @@ public ref struct RowEdit<TKey, TRow>
         owner = block.Owner;
         moves = block.Moves;
         original = block.Rows[at];
-        generation = store.BeginEdit(block);
+        generation = block.Generation;
+        lease = store.BeginEdit(block);
+        leased = lease.Generation;
     }
 
     internal RowEdit(RowStore<TKey, TRow> store, PayloadStore<TRow> waiting, int at)
@@ -417,7 +425,7 @@ public ref struct RowEdit<TKey, TRow>
     }
 
     /// <summary>Stamps the row if its value changed and, for a row the edit added, notifies add observers; for a waiting write both
-    /// happen when it applies. A second dispose does nothing; a key whose <c>Equals</c> throws restores the row and is thrown.</summary>
+    /// happen when it applies. A second dispose, of this edit or any copy of it, does nothing; a key whose <c>Equals</c> throws restores the row and is thrown.</summary>
     /// <exception cref="InvalidOperationException">The entity's rows were released or moved while the edit was open, its waiting write
     /// applied while it was open, or the edit changed the row's key, which restores the row as it was opened.</exception>
     [Effect(Effects.Mutates | Effects.MovesRowBlocks)]
@@ -437,7 +445,7 @@ public ref struct RowEdit<TKey, TRow>
             }
             return;
         }
-        if (block is not { } held)
+        if (block is not { } held || lease is null || !rows.End(lease, leased))
             return;
         CheckOwner(held);
         try

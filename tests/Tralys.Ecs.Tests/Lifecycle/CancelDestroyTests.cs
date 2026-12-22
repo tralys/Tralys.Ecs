@@ -339,4 +339,115 @@ public sealed class CancelDestroyTests
 
         await Assert.That(world.Introspection.StructuralChanges).IsGreaterThan(before);
     }
+
+    [Test]
+    public async Task A_cancel_of_an_entity_a_walk_created_under_a_dying_parent_makes_it_a_root()
+    {
+        using var world = TestWorlds.Create();
+        world.Set(world.Create(), new Position());
+        var parent = world.Create();
+        world.Destroy(parent);
+
+        Entity created = default;
+        var cancelled = false;
+        foreach (var chunk in world.Query(QueryDesc.Builder().Read<Position>().Build()))
+        foreach (var _ in chunk.Rows)
+        {
+            created = world.Create();
+            world.SetParent(created, parent);
+            cancelled = world.CancelDestroy(created);
+        }
+        world.Playback();
+
+        await Assert
+            .That((cancelled, world.IsLive(created), world.Exists(parent)))
+            .IsEqualTo((true, true, false));
+    }
+
+    [Test]
+    public async Task A_cancel_waits_behind_the_cancel_that_takes_a_descendant_out()
+    {
+        using var world = TestWorlds.Create();
+        var root = world.Create();
+        var middle = world.Create();
+        world.SetParent(middle, root);
+        var child = world.Create();
+        world.SetParent(child, middle);
+        world.Destroy(root);
+
+        using (world.BeginDelivery())
+        {
+            world.Set(child, new Position());
+            world.CancelDestroy(child);
+            world.CancelDestroy(root);
+        }
+        world.Playback();
+
+        await Assert
+            .That((world.IsLive(root), world.IsLive(child), world.Parent(child)))
+            .IsEqualTo((true, true, default(Entity)));
+    }
+
+    sealed class ActsOnce(Action act) : IDestroyObserver
+    {
+        bool acted;
+
+        public void OnDestroy(in ObserverContext context, Entity entity)
+        {
+            if (acted)
+                return;
+            acted = true;
+            act();
+        }
+    }
+
+    [Test]
+    public async Task What_a_destroy_observer_records_onto_an_extracted_root_gets_no_target_policy()
+    {
+        using var world = TestWorlds.Create();
+        var root = world.Create();
+        var adopted = world.Create();
+        var home = world.Create();
+        world.SetParent(adopted, home);
+        Entity crew = default;
+        world.Observers.OnDestroy(
+            new ActsOnce(() =>
+            {
+                world.Set(adopted, new Position());
+                world.SetParent(adopted, root);
+                crew = world.Create();
+                world.Relate(crew, root, new CrewOf());
+            })
+        );
+
+        world.Extract([root]);
+        var parentWaiting = world.ParentAsRecorded(adopted);
+        world.Playback();
+
+        await Assert.That((world.IsLive(adopted), world.IsLive(crew))).IsEqualTo((true, true));
+        await Assert.That((parentWaiting, world.Parent(adopted))).IsEqualTo(default);
+    }
+
+    [Test]
+    public async Task A_child_tied_to_the_dying_entity_it_is_extracted_from_is_left_behind()
+    {
+        using var world = TestWorlds.Create();
+        var parent = world.Create();
+        var root = world.Create();
+        world.SetParent(root, parent);
+        var guest = world.Create();
+        world.Observers.OnDestroy(
+            new ActsOnce(() =>
+            {
+                world.SetParent(guest, root);
+                world.Relate(guest, root, new Escorts());
+                world.Destroy(parent);
+            })
+        );
+
+        var failures = world.Extract([root]).ObserverFailures;
+
+        await Assert.That(failures).IsNull();
+        await Assert.That((world.Exists(root), world.IsLive(guest))).IsEqualTo((false, true));
+    }
 }

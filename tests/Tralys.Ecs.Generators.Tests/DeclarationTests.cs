@@ -85,6 +85,37 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task A_hashed_tuple_key_is_refused_for_what_its_items_are_not_for_their_names()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(KeyFrom = nameof(CellOf))]
+            public partial struct Place
+            {
+                public int Map, Cell;
+                static (int Map, int Cell) CellOf(in Place place) => (place.Map, place.Cell);
+            }
+            [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(KeyFrom = nameof(PathOf))]
+            public partial struct Route
+            {
+                public int Map;
+                static (int[] Path, int Map) PathOf(in Route route) => ([route.Map], route.Map);
+            }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => d.GetMessage()))
+            .IsEquivalentTo([
+                "The hashed index on 'App.Route' keys on 'int[]', which is not IEquatable<T>; implement it or key on another field",
+            ]);
+    }
+
+    [Test]
     public async Task Tracked_is_an_error_only_on_a_type_with_nothing_to_stamp()
     {
         var diagnostics = await Analyze(
@@ -154,6 +185,37 @@ public sealed class DeclarationTests
             .IsEquivalentTo([
                 "Field 'App.Unit.Squad' of 'App.Unit' holds entities in 'App.Squad', where entity-reference offsets cannot reach them; keep them in a BufferHandle<Entity> or a relation",
             ]);
+    }
+
+    [Test]
+    public async Task Entities_are_held_only_where_a_type_argument_can_be_read_back()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            public interface IRule<T> { bool Allows(T target); }
+            public interface ISource<T> { T Next(); }
+            [Tralys.Ecs.Component] public partial struct Trigger
+            {
+                public System.Action<Tralys.Ecs.Entity> OnHit;
+                public System.Collections.Generic.IComparer<Tralys.Ecs.Entity> Order;
+                public IRule<Tralys.Ecs.Entity> Rule;
+                public ISource<Tralys.Ecs.Entity> Source;
+                public System.Memory<Tralys.Ecs.Entity> Targets;
+            }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert
+            .That(
+                diagnostics
+                    .Where(d => d.Id == "TECS0005")
+                    .Select(d => d.GetMessage().Split('\'')[1])
+            )
+            .IsEquivalentTo(["App.Trigger.Source", "App.Trigger.Targets"]);
     }
 
     static async Task<IEnumerable<string>> Analyze(string source) =>
@@ -327,6 +389,133 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task A_lookup_read_but_bound_by_nothing_is_an_error_where_it_is_declared()
+    {
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            public abstract class Base(World world) : SystemBase
+            {
+                Lookup<Hp> unbound;
+                Lookup<Hp> assigned;
+                readonly Lookup<Hp> initialized = new(world);
+                Lookup<Hp> nested;
+                protected Lookup<Hp> open;
+                protected bool Any(Entity entity) =>
+                    unbound.Has(entity) || assigned.Has(entity) || initialized.Has(entity) || nested.Has(entity) || open.Has(entity);
+                protected void Bind(World to) => assigned = new(to);
+                protected sealed class Binder { public static void Bind(Base system, World to) => system.nested = new(to); }
+            }
+            public sealed partial class Medic
+            {
+                Lookup<Hp> bound;
+                readonly Lookup<Hp> fixed_;
+                [Query] void Heal(Entity entity, in Hp hp) => _ = bound.Has(entity) && fixed_.Has(entity);
+            }
+            """,
+            [],
+            new LookupBindingAnalyzer()
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => (d.Id, d.GetMessage().Split('\'')[1])))
+            .IsEquivalentTo([("TECS0025", "unbound"), ("TECS0023", "fixed_")]);
+    }
+
+    [Test]
+    public async Task A_captured_constructor_parameter_is_neither_a_lookup_to_bind_nor_a_bundle_field()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            [System] public sealed partial class Healer(Lookup<Hp> healths) : SystemBase
+            {
+                protected override void OnRun(in RunContext context) => healths.Has(default);
+            }
+            public sealed partial class Medic(Lookup<Hp> healths)
+            {
+                [Query] void Heal(Entity entity, in Hp hp) => healths.Has(entity);
+            }
+            [Bundle] public partial struct Launch(int scale) { public Hp Hp = default; public int Scale => scale; }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_file_local_host_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            [SystemSet] public sealed class Play;
+            file static partial class Scans { [Query] static void Heal(ref Hp hp) => hp.Value++; }
+            [System, InSet<Play>] file sealed partial class Healer : SystemBase { protected override void OnRun(in RunContext context) { } }
+            file static partial class Outer { [View, Part<Hp>] public readonly partial struct Body; }
+            [Bundle] file partial struct Spawn { public Hp Hp; }
+            [Schedule, Set<Play>] file sealed partial class Game;
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => (d.Id, d.GetMessage().Split('\'')[1])))
+            .IsEquivalentTo([
+                ("TECS0013", "Scans.Heal"),
+                ("TECS0042", "App.Healer"),
+                ("TECS0042", "App.Outer.Body"),
+                ("TECS0042", "App.Spawn"),
+                ("TECS0042", "App.Game"),
+            ]);
+    }
+
+    [Test]
+    public async Task A_type_taking_the_name_of_a_member_the_generator_adds_is_an_error()
+    {
+        GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [SystemSet] public sealed class Play;
+            [Schedule, Set<Play>] public sealed partial class Declaration;
+            [System] public sealed partial class Descriptor : SystemBase { protected override void OnRun(in RunContext context) { } }
+            """,
+            [],
+            out var diagnostics
+        );
+
+        await Assert.That(diagnostics.Select(d => d.Id)).IsEquivalentTo(["TECS0042", "TECS0042"]);
+    }
+
+    [Test]
+    public async Task A_private_top_level_set_leaves_the_rest_generated()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Declarations",
+            """
+            namespace App;
+            [Tralys.Ecs.Component] public partial struct Hp { public int Value; }
+            [Tralys.Ecs.SystemSet] private sealed class Play;
+            """,
+            []
+        );
+
+        await Assert.That(compilation.SyntaxTrees.Count()).IsGreaterThan(1);
+    }
+
+    [Test]
     public async Task A_category_bit_outside_0_to_63_is_an_error()
     {
         var diagnostics = await Analyze(
@@ -442,7 +631,7 @@ public sealed class DeclarationTests
     }
 
     [Test]
-    public async Task Only_a_marker_interface_written_on_a_declared_type_is_an_error()
+    public async Task A_marker_interface_written_by_hand_is_an_error_and_a_declared_or_derived_one_is_not()
     {
         var (_, diagnostics) = await GeneratorHarness.Diagnose(
             "Declarations",
@@ -451,6 +640,7 @@ public sealed class DeclarationTests
             public interface IStat : Tralys.Ecs.IComponent;
             [Tralys.Ecs.Component, Tralys.Ecs.Tracked] public partial struct Health { public int Value; }
             [Tralys.Ecs.Component] public partial struct Mana : Tralys.Ecs.ITracked { public int Value; }
+            public struct Follows : Tralys.Ecs.IRelation;
             """,
             [],
             new ComponentShapeAnalyzer()
@@ -464,7 +654,7 @@ public sealed class DeclarationTests
                         d.Location.SourceTree?.GetText().ToString(d.Location.SourceSpan) ?? ""
                     )
             )
-            .IsEquivalentTo(["Tralys.Ecs.ITracked"]);
+            .IsEquivalentTo(["Tralys.Ecs.ITracked", "Follows"]);
     }
 
     [Test]
@@ -497,6 +687,77 @@ public sealed class DeclarationTests
     }
 
     [Test]
+    public async Task Names_the_compiler_reads_as_one_hint_each_keep_their_file()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace Game.AI
+            {
+                [Tralys.Ecs.Component] public partial struct Brain { public int Value; }
+                [Tralys.Ecs.Component] public partial struct Link<T> { public T Value; }
+                [Tralys.Ecs.Component] public partial struct Link_T_ { public int Value; }
+                public partial class Think
+                {
+                    public void Run(Tralys.Ecs.World world) { RunStep(world); Runstep(world); }
+                    [Tralys.Ecs.Query] void Step(in Brain brain) { }
+                    [Tralys.Ecs.Query] void step(in Brain brain) { }
+                }
+                public partial class Cull
+                {
+                    public void Run(Tralys.Ecs.World world) { RunDead(world); Rundead(world); }
+                    [Tralys.Ecs.Query] void Dead(in Brain brain) { }
+                    [Tralys.Ecs.Collect(Act = nameof(Take))] bool dead(in Brain brain) => true;
+                    void Take(Tralys.Ecs.Entity entity) { }
+                }
+            }
+            namespace Game.Ai
+            {
+                [Tralys.Ecs.Component] public partial struct Brain { public int Value; }
+            }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task An_index_or_row_key_only_the_assembly_sees_compiles()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            record struct Key(int Value);
+            class Hidden;
+            public class Outer<T> { public record struct Key(int Value); }
+            [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct Badge { internal Key Id; }
+            [Tralys.Ecs.Rows] public partial struct Entry { [Tralys.Ecs.RowKey] internal Outer<Hidden>.Key Id; }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_component_and_its_fields_marked_obsolete_as_an_error_compile()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            [System.Obsolete("", true)] public struct Old { public Tralys.Ecs.Entity Target; }
+            [System.Obsolete("", true), Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))]
+            public partial struct Relic { public int Id; public Old Old; }
+            [Tralys.Ecs.Rows]
+            public partial struct Entry { [Tralys.Ecs.RowKey, System.Obsolete("", true)] public int Id; }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
     public async Task Types_methods_namespaces_and_an_assembly_named_by_keywords_compile()
     {
         var errors = Errors(
@@ -505,10 +766,12 @@ public sealed class DeclarationTests
             namespace App.@event;
             public partial class @class
             {
-                [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id))] public partial struct @struct { public int Id; }
+                [Tralys.Ecs.Component, Tralys.Ecs.UniqueIndex(nameof(Id)), Tralys.Ecs.MultiIndex(KeyFrom = nameof(@lock)), Tralys.Ecs.OrderedIndex(nameof(Id), Name = "default")]
+                public partial struct @struct { public int Id; static int @lock(in @struct value) => value.Id; }
             }
             [Tralys.Ecs.Rows] public partial struct @base { [Tralys.Ecs.RowKey] public int Slot; }
             [Tralys.Ecs.Tag] public partial struct @readonly;
+            [Tralys.Ecs.Component] public partial struct @file { public Tralys.Ecs.Entity Id; }
             [Tralys.Ecs.Bundle] public partial struct @fixed { public @readonly Flag; }
             [Tralys.Ecs.View, Tralys.Ecs.Part<@class.@struct>] public readonly partial struct @checked;
             public static partial class @static
@@ -516,6 +779,108 @@ public sealed class DeclarationTests
                 [Tralys.Ecs.Query] static void Touch(in @class.@struct value) { }
                 [Tralys.Ecs.Collect(Act = nameof(@do))] static bool @lock(in @class.@struct value) => true;
                 static void @do(Tralys.Ecs.Entity entity) { }
+            }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task Emitted_code_compiles_beside_a_type_named_var()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            public struct @var;
+            [Component] public partial struct Hp { public int Value; }
+            [Component] public partial struct Aim { public BufferHandle<int> Path; public byte Kind; public double Turn; }
+            [View, Part<Hp>(Optional = true)] public readonly partial struct Body;
+            public partial class Scans
+            {
+                [Query] void All(Entity entity, ref Hp hp, OptionalRef<Aim> aim, WorldReader reader, Up<Aim> above) { }
+                [Collect(Act = nameof(Take))] bool Low(in Hp hp) => true;
+                void Take(Entity entity) { }
+            }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task A_member_implementing_an_interface_explicitly_is_bound_and_written()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            public interface IHurts { Hp Hp { get; } }
+            public interface IReads { Lookup<Hp> Health { get; set; } }
+            [Bundle] public partial struct Unit : IHurts { Hp IHurts.Hp { get; } }
+            [System] public sealed partial class Heals : SystemBase, IReads
+            {
+                Lookup<Hp> IReads.Health { get; set; }
+                protected override void OnRun(in RunContext context) { }
+            }
+            """
+        );
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task Two_kinds_of_handle_sharing_an_offset_are_refused_and_two_of_one_kind_are_not()
+    {
+        var (_, diagnostics) = await GeneratorHarness.Diagnose(
+            "Overlaid",
+            """
+            using System.Runtime.InteropServices;
+            using Tralys.Ecs;
+            namespace App;
+            [StructLayout(LayoutKind.Explicit)]
+            public struct Same { [FieldOffset(0)] public Entity A; [FieldOffset(0)] public Entity B; [FieldOffset(0)] public ulong Bits; }
+            [StructLayout(LayoutKind.Explicit)]
+            public struct Mixed { [FieldOffset(0)] public BufferHandle<int> A; [FieldOffset(0)] public BufferHandle<long> B; }
+            [Component] public partial struct Kept { public Same Slot; }
+            [Component] public partial struct Refused { public Mixed Slot; }
+            """,
+            []
+        );
+
+        await Assert
+            .That(diagnostics.Select(d => (d.Id, d.GetMessage().Split('\'')[1])))
+            .IsEquivalentTo([("TECS0042", "App.Refused")]);
+    }
+
+    [Test]
+    public async Task A_host_whose_name_a_nearer_member_or_type_parameter_takes_compiles()
+    {
+        var errors = Errors(
+            "Declarations",
+            """
+            namespace App;
+            using Tralys.Ecs;
+            [Component] public partial struct Hp { public int Value; }
+            [System] public sealed partial class Run : SystemBase
+            {
+                [Query] static void Heal(in Hp hp, [Arg] int Descriptor) { }
+                protected override void OnRun(in RunContext context) => RunHeal(context.World, 1);
+            }
+            public static partial class Act
+            {
+                [Collect(Act = nameof(Do))] static bool Pick(in Hp hp) => true;
+                static void Do(Entity entity) { }
+            }
+            public class Named { public class Medic; }
+            public partial class Medic : Named { [Query] void Heal(in Hp hp) { } }
+            public partial class Links<TRelation> where TRelation : struct, IRelation
+            {
+                [Query] static void Heal(in Hp hp, [Arg] TRelation edge) { }
             }
             """
         );

@@ -1,5 +1,9 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Tralys.Ecs.Generators.CodeGen;
 
 namespace Tralys.Ecs.Generators.Metadata;
 
@@ -11,14 +15,41 @@ static class LayoutKey
     public static ulong Of(ITypeSymbol type, IAssemblySymbol own)
     {
         var text = new StringBuilder();
-        Append(text, type, own, 0);
-        var hash = 14695981039346656037UL;
-        foreach (var c in text.ToString())
-            hash = (hash ^ c) * 1099511628211UL;
-        return hash;
+        Append(text, type, own, 0, new(SymbolEqualityComparer.Default));
+        return Source.Hash(text.ToString());
     }
 
-    static void Append(StringBuilder text, ITypeSymbol type, IAssemblySymbol own, int depth)
+    /// <summary>Whether a struct's fields alone fix its layout: C#'s default for a struct, or a tuple's, which the runtime chooses.</summary>
+    public static bool IsDefault(ITypeSymbol type)
+    {
+        if (type.IsTupleType)
+            return true;
+        var definition = type.OriginalDefinition;
+        if (definition.ContainingModule.GetMetadata() is not { } module)
+            return !definition
+                .GetAttributes()
+                .Any(a =>
+                    a.AttributeClass?.ToDisplayString() == StructLayout && Spelled(a) != (0, 0, 0)
+                );
+        var row = module
+            .GetMetadataReader()
+            .GetTypeDefinition(
+                (TypeDefinitionHandle)MetadataTokens.EntityHandle(definition.MetadataToken)
+            );
+        return (row.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.SequentialLayout
+            && row.GetLayout().IsDefault;
+    }
+
+    const string StructLayout = "System.Runtime.InteropServices.StructLayoutAttribute";
+
+    // A type met inside itself is marked rather than written out again, which would double the text with every field that names it.
+    static void Append(
+        StringBuilder text,
+        ITypeSymbol type,
+        IAssemblySymbol own,
+        int depth,
+        HashSet<ITypeSymbol> within
+    )
     {
         if (type.SpecialType != SpecialType.None)
         {
@@ -28,7 +59,7 @@ static class LayoutKey
         if (type is IPointerTypeSymbol pointer)
         {
             text.Append('*');
-            Append(text, pointer.PointedAtType, own, depth + 1);
+            Append(text, pointer.PointedAtType, own, depth + 1, within);
             return;
         }
         if (!type.IsValueType)
@@ -56,8 +87,13 @@ static class LayoutKey
         )
         {
             text.Append("buffer<");
-            Append(text, named.TypeArguments[0], own, depth + 1);
+            Append(text, named.TypeArguments[0], own, depth + 1, within);
             text.Append('>');
+            return;
+        }
+        if (!within.Add(type))
+        {
+            text.Append('^');
             return;
         }
         var referenced = !SymbolEqualityComparer.Default.Equals(
@@ -72,7 +108,7 @@ static class LayoutKey
                 text.Append('<');
                 foreach (var argument in metadata.TypeArguments)
                 {
-                    Append(text, argument, own, depth + 1);
+                    Append(text, argument, own, depth + 1, within);
                     text.Append(',');
                 }
                 text.Append('>');
@@ -87,7 +123,7 @@ static class LayoutKey
                         .Append(attribute.ConstructorArguments.FirstOrDefault().Value)
                         .Append(']');
                     break;
-                case "System.Runtime.InteropServices.StructLayoutAttribute" when !referenced:
+                case StructLayout when !referenced:
                     AppendLayout(text, attribute);
                     break;
             }
@@ -114,19 +150,18 @@ static class LayoutKey
                 )
                     text.Append('[').Append(attribute).Append(']');
             }
-            Append(text, field.Symbol.Type, own, depth + 1);
+            Append(text, field.Symbol.Type, own, depth + 1, within);
             text.Append(';');
         }
         text.Append('}');
+        within.Remove(type);
     }
 
     // Sequential with no Pack or Size is what a struct gets without the attribute, so spelling it out keeps the key.
     static void AppendLayout(StringBuilder text, AttributeData layout)
     {
-        var kind = Convert.ToInt32(layout.ConstructorArguments.FirstOrDefault().Value ?? 0);
-        var pack = Symbols.Named(layout, "Pack", 0);
-        var size = Symbols.Named(layout, "Size", 0);
-        if (kind == 0 && pack == 0 && size == 0)
+        var (kind, pack, size) = Spelled(layout);
+        if ((kind, pack, size) == (0, 0, 0))
             return;
         text.Append("[layout:")
             .Append(kind)
@@ -136,4 +171,11 @@ static class LayoutKey
             .Append(size)
             .Append(']');
     }
+
+    static (int Kind, int Pack, int Size) Spelled(AttributeData layout) =>
+        (
+            Convert.ToInt32(layout.ConstructorArguments.FirstOrDefault().Value ?? 0),
+            Symbols.Named(layout, "Pack", 0),
+            Symbols.Named(layout, "Size", 0)
+        );
 }

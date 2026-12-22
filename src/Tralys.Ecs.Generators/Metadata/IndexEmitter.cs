@@ -15,9 +15,10 @@ static class IndexEmitter
             : "key is not null";
         var order = index.Order.Items;
         writer.Line(Source.Hidden);
+        writer.Line(Source.Obsolete);
         using (
             writer.Block(
-                $"public readonly struct __EcsIndex{index.Ordinal} : global::Tralys.Ecs.Generated.IIndexKey<{model.FullName}, {index.KeyType}>"
+                $"{model.AccessorVisibility} readonly struct __EcsIndex{index.Ordinal} : global::Tralys.Ecs.Generated.IIndexKey<{model.FullName}, {index.KeyType}>"
                     + (
                         order.Length == 0
                             ? ""
@@ -31,7 +32,7 @@ static class IndexEmitter
                     + (
                         index.TryCall is null
                             ? $"{{ key = {index.KeyExpression}; return {present ?? "true"}; }}"
-                            : $"{{ var found = {index.TryCall}; key = {index.KeyExpression}; return found{(present is null ? "" : " && " + present)}; }}"
+                            : $"{{ bool found = {index.TryCall}; key = {index.KeyExpression}; return found{(present is null ? "" : " && " + present)}; }}"
                     )
             );
             if (order.Length > 0)
@@ -49,7 +50,7 @@ static class IndexEmitter
         }
         using (writer.Block(signature))
         {
-            writer.Line($"var order = {order[0]};");
+            writer.Line($"int order = {order[0]};");
             for (var i = 1; i < order.Count; i++)
             {
                 writer.Line("if (order != 0) return order;");
@@ -61,6 +62,8 @@ static class IndexEmitter
     public static void Accessors(CodeWriter writer, TypeModel model, string accessor)
     {
         var read = Effects.Declare(Effects.None);
+        if (model.IsObsolete)
+            writer.Line(Source.Obsolete);
         using (writer.Block($"{model.AccessorVisibility} static class {accessor}"))
         {
             foreach (var index in model.Indexes.Items)
@@ -74,7 +77,7 @@ static class IndexEmitter
                 );
                 writer.Line(read);
                 writer.Line(
-                    $"public static {view} {index.Name}(this global::Tralys.Ecs.IndexLookup<{model.FullName}> lookup) => "
+                    $"public static {view} {Symbols.Identifier(index.Name)}(this global::Tralys.Ecs.IndexLookup<{model.FullName}> lookup) => "
                         + $"{call}(global::Tralys.Ecs.Generated.Plumbing.WorldOf(lookup), {index.Ordinal});"
                 );
             }

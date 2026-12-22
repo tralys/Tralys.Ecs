@@ -39,6 +39,8 @@ internal abstract class RelationStore(World world, int type, ComponentDescriptor
     public abstract Entity EdgeTarget(Entity source, int edge);
 
     public abstract ref byte EdgePayload(Entity source, int edge);
+
+    public abstract ref byte FindPayload(Entity source, Entity target);
 }
 
 internal sealed class RelationStore<R> : RelationStore
@@ -95,7 +97,7 @@ internal sealed class RelationStore<R> : RelationStore
         void IReleaseSlot<R>.ReleaseBuffers(int row, in R before)
         {
             if (world.layout.OwnsBuffers[type])
-                world.ReleaseBuffers(type, in before, in payload, parallel: false);
+                world.ReleaseBuffers(type, in before, in payload);
         }
 
         void IReleaseSlot<R>.Stamp(int row) => Raise(world, ref node);
@@ -193,6 +195,12 @@ internal sealed class RelationStore<R> : RelationStore
     {
         ref var node = ref Find(sources, sourceMap, source);
         return ref Unsafe.As<R, byte>(ref edges.At(node.List, edge).Payload);
+    }
+
+    public override ref byte FindPayload(Entity source, Entity target)
+    {
+        var at = IndexOf(source, target);
+        return ref at >= 0 ? ref EdgePayload(source, at) : ref Unsafe.NullRef<byte>();
     }
 
     public ulong RelatedVersionOf(Entity source)

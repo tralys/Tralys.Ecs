@@ -4,7 +4,9 @@ namespace Tralys.Ecs;
 
 public sealed partial class World
 {
-    /// <summary>Resets the world to empty (entities, ids, generations, sparse data and logs) and keeps its storage capacity. Attachments get OnWorldCleared.</summary>
+    /// <summary>Empties the world (entities, their data, waiting commands and logs) and keeps its storage capacity. A handle from before
+    /// stays dead: its slot comes back under a later generation. Attachments get
+    /// <see cref="IWorldAttachment.OnWorldCleared"/>.</summary>
     /// <exception cref="InvalidOperationException">An iteration or a playback is open.</exception>
     /// <exception cref="AggregateException">More than one attachment's hook threw.</exception>
     [Effect(

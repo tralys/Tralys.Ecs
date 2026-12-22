@@ -77,4 +77,40 @@ public sealed partial class WorldHarnessTests
         await Assert.That(harness.Tick).IsEqualTo(1);
         await Assert.That(pulse.Runs).IsEqualTo(2);
     }
+
+    [System]
+    sealed partial class Reaper : SystemBase
+    {
+        public Entity Victim;
+
+        protected override void OnRun(in RunContext context) => context.World.Destroy(Victim);
+    }
+
+    [Test]
+    public async Task Quiescence_waits_for_a_destroy_marked_after_the_ticks_finalising_point()
+    {
+        using var world = TestWorlds.Create();
+        var victim = world.Create();
+        var schedule = new ScheduleBuilder<Clock>(
+            new ScheduleDeclaration(
+                "Reaping",
+                [],
+                [
+                    new PlaybackPointDeclaration(
+                        "Reap",
+                        [],
+                        [typeof(Reaper)],
+                        finalizesDestroys: true
+                    ),
+                ]
+            )
+        )
+            .Add(new Reaper { Victim = victim })
+            .Build(world);
+        var harness = new WorldHarness<Clock>(tick => new Clock(tick)).Add(schedule);
+
+        harness.RunUntilQuiescent(maxTicks: 10);
+
+        await Assert.That(world.Exists(victim)).IsFalse();
+    }
 }

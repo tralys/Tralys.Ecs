@@ -36,6 +36,13 @@ internal sealed class RowStore<TKey, TRow> : RowStore
 {
     const int IndexAbove = 8;
 
+    // Shared by every copy of an enumerator or edit, so only the first dispose ends it.
+    internal sealed class Lease
+    {
+        public int Generation;
+        public Lease? Next;
+    }
+
     internal sealed class Block(bool stamped, bool listed) : IMoveCount
     {
         public readonly bool Stamped = stamped;
@@ -59,6 +66,9 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         // Bumped whenever rows move, so an open edit can tell its ref went stale.
         [Effect(Effects.MovesRowBlocks)]
         public int Moves;
+
+        // Bumped whenever a row is added, removed or moved, so a reader can tell its walk went stale.
+        public int Edits;
         public ulong Presence;
         public Dictionary<TKey, int>? Index;
 
@@ -76,6 +86,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Editing = 0;
             Generation++;
             Moves++;
+            Edits++;
         }
 
         public void Release()
@@ -144,6 +155,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
     ulong[] raisedOrder = new ulong[8];
     int raisedCount;
     bool walking;
+    Lease? idle;
 
     public RowStore(World world, int type)
         : base(type)
@@ -307,6 +319,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Grow(block);
         var at = block.Count++;
         block.Live++;
+        block.Edits++;
         ref var row = ref block.Rows[at];
         row = default;
         row.RowKey = key;
@@ -359,11 +372,28 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             );
     }
 
-    public int BeginEdit(Block block)
+    public Lease BeginEdit(Block block)
     {
         Serial();
         block.Editing++;
-        return block.Generation;
+        return Lent();
+    }
+
+    Lease Lent()
+    {
+        var lease = idle ?? new Lease();
+        idle = lease.Next;
+        return lease;
+    }
+
+    public bool End(Lease lease, int leased)
+    {
+        if (lease.Generation != leased)
+            return false;
+        lease.Generation++;
+        lease.Next = idle;
+        idle = lease;
+        return true;
     }
 
     public void EndEdit(Block block, int generation)
@@ -453,6 +483,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         var departing = block.Rows[at];
         var key = departing.RowKey;
         block.Live--;
+        block.Edits++;
         if (presence)
             block.Presence &= ~Bit(key);
         if (block.Index is { } index)
@@ -499,16 +530,17 @@ internal sealed class RowStore<TKey, TRow> : RowStore
             Compact(block);
     }
 
-    public static int BeginIteration(Block block)
-    {
-        block.Iterating++;
-        return block.Generation;
-    }
-
-    public void EndIteration(Block block, int generation)
+    public Lease BeginIteration(Block block)
     {
         Serial();
-        if (block.Generation != generation)
+        block.Iterating++;
+        return Lent();
+    }
+
+    public void EndIteration(Block block, int generation, Lease lease, int leased)
+    {
+        Serial();
+        if (!End(lease, leased) || block.Generation != generation)
             return;
         if (--block.Iterating == 0 && block.Editing == 0 && block.Live != block.Count)
             Compact(block);
@@ -570,6 +602,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         Array.Clear(block.Dead, to, block.Count - to);
         block.Count = to;
         block.Moves++;
+        block.Edits++;
         if (block.Index is not null)
             BuildIndex(block);
     }
@@ -690,12 +723,7 @@ internal sealed class RowStore<TKey, TRow> : RowStore
         void IReleaseSlot<TRow>.ReleaseBuffers(int row, in TRow before)
         {
             if (store.ownsBuffers)
-                store.world.ReleaseBuffers(
-                    store.Type,
-                    in before,
-                    in block.Rows[row],
-                    parallel: false
-                );
+                store.world.ReleaseBuffers(store.Type, in before, in block.Rows[row]);
         }
 
         void IReleaseSlot<TRow>.Stamp(int row)

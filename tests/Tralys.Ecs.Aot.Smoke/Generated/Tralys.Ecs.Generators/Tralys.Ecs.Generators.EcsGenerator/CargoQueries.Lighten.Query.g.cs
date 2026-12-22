@@ -13,8 +13,8 @@ partial class CargoQueries
 
     internal static void RunLighten(global::Tralys.Ecs.World world)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
-        var __kernel = new __Lighten_Kernel();
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
+        __Lighten_Kernel __kernel = new();
         world.Query(__Lighten_Query).RunParallel(ref __kernel);
     }
 
@@ -23,33 +23,33 @@ partial class CargoQueries
 
     internal static void RunLightenFor(global::Tralys.Ecs.World world, global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> entities)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
-        var __kernel = new __Lighten_Kernel();
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
+        __Lighten_Kernel __kernel = new();
         world.Query(__Lighten_Query).RunFor(ref __kernel, entities);
     }
 
     internal static void RunLightenForSubtree(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity root)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
-        var __kernel = new __Lighten_Kernel();
-        using var __scope = world.SnapshotSubtree(root);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
+        __Lighten_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotSubtree(root);
         world.Query(__Lighten_Query).RunFor(ref __kernel, __scope.Span);
     }
 
     internal static void RunLightenChildrenOf(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity parent)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
-        var __kernel = new __Lighten_Kernel();
-        using var __scope = world.SnapshotChildren(parent);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
+        __Lighten_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotChildren(parent);
         world.Query(__Lighten_Query).RunFor(ref __kernel, __scope.Span);
     }
 
     internal static void RunLightenTargetsOf<TRelation>(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity source)
         where TRelation : struct, global::Tralys.Ecs.IRelation
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
-        var __kernel = new __Lighten_Kernel();
-        using var __scope = world.SnapshotTargets<TRelation>(source);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Lighten_Owner);
+        __Lighten_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotTargets<TRelation>(source);
         world.Query(__Lighten_Query).RunFor(ref __kernel, __scope.Span);
     }
 
@@ -57,29 +57,29 @@ partial class CargoQueries
     {
         public void Execute(ref global::Tralys.Ecs.ChunkView __chunk)
         {
-            var __t0 = global::Tralys.Ecs.Generated.Plumbing.Tracked<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0);
+            global::Tralys.Ecs.TrackedSpan<global::Tralys.Ecs.Downstream.Fixture.Cargo> __t0 = global::Tralys.Ecs.Generated.Plumbing.Tracked<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0);
             scoped ref global::Tralys.Ecs.Downstream.Fixture.Cargo __v0 = ref global::System.Runtime.CompilerServices.Unsafe.NullRef<global::Tralys.Ecs.Downstream.Fixture.Cargo>();
             global::Tralys.Ecs.Generated.TermWrite<global::Tralys.Ecs.Downstream.Fixture.Cargo> __w0 = default;
-            var __at = -1;
+            int __at = -1;
             try
             {
-                for (var __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
+                for (ulong __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
                 {
-                    var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
+                    int __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
                     if (!global::Tralys.Ecs.Generated.Plumbing.Visits(in __chunk, __i)) continue;
-                    var __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
+                    bool __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
                     __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Edit(in __t0, __i, __p, out __w0);
                     __at = __i;
-                    CargoQueries.Lighten(ref __v0);
-                    __at = -1;
+                    global::CargoQueries.Lighten(ref __v0);
                     if (global::Tralys.Ecs.Generated.Plumbing.Owes(in __t0, in __w0, in __v0)) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, in __w0);
+                    __at = -1;
                 }
             }
             catch
             {
                 if (__at >= 0)
                 {
-                    var __i = __at;
+                    int __i = __at;
                     if (global::Tralys.Ecs.Generated.Plumbing.Owes(in __t0, in __w0, in __v0)) global::Tralys.Ecs.Generated.Plumbing.Release(in __t0, __i, ref __v0, in __w0);
                 }
                 throw;

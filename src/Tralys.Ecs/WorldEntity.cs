@@ -134,7 +134,13 @@ public readonly struct WorldEntity(World world, Entity entity) : IEquatable<Worl
         [CallerFilePath] string file = "",
         [CallerLineNumber] int line = 0
     )
-        where T : struct, IComponent => Bound.SetOrRemove(Entity, value, file: file, line: line);
+        where T : struct, IComponent
+    {
+        if (value.HasValue)
+            Set(value.GetValueOrDefault(), file: file, line: line);
+        else
+            Remove<T>(file: file, line: line);
+    }
 
     /// <inheritdoc cref="Tralys.Ecs.World.Remove{T}"/>
     [Effect(Effects.Structural | Effects.MovesEntities | Effects.Mutates)]

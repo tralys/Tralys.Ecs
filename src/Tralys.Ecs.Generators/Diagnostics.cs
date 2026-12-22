@@ -176,7 +176,7 @@ static class Diagnostics
         Scheduling,
         DiagnosticSeverity.Error,
         "Lookup field is never bound",
-        "Lookup field '{0}' of '{1}' is never bound to a world, because '{1}' is not marked [System]; mark it [System]"
+        "Lookup field '{0}' of '{1}' is never bound to a world, because {2}"
     );
 
     public static readonly DiagnosticDescriptor InvalidIndex = Make(

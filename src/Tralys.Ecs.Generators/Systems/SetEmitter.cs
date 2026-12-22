@@ -46,7 +46,7 @@ static class SetEmitter
                     "is generic or sits in a generic type, so its assembly cannot describe it once for every schedule; declare it outside one"
                 )
             );
-        else if (named.Exists(InFile))
+        else if (named.Exists(t => t is INamedTypeSymbol set && Symbols.IsInFile(set)))
             problems.Add(
                 new Problem(
                     Diagnostics.InvalidOrdering,
@@ -58,6 +58,9 @@ static class SetEmitter
         var nameable = named.TrueForAll(t =>
             compilation.IsSymbolAccessibleWithin(t, compilation.Assembly)
         );
+        // A top-level type no code can name is a compile error already.
+        if (!nameable && type.ContainingType is null)
+            return null;
         var holders = new List<HolderModel>();
         if (!nameable)
         {
@@ -103,7 +106,9 @@ static class SetEmitter
 
     public static void Emit(SourceProductionContext context, EquatableArray<SetModel> sets)
     {
-        foreach (var holder in Holders(sets))
+        var holders = Holders(sets);
+        var hints = HintNames.Of(holders.Select(NameOf));
+        foreach (var holder in holders)
         {
             var writer = new CodeWriter();
             writer.Line(Source.Header);
@@ -133,12 +138,11 @@ static class SetEmitter
             }
             for (var i = scopes.Count - 1; i >= 0; i--)
                 scopes[i].Dispose();
-            context.AddSource(
-                Source.HintName(holder.Self.FullName.Replace("global::", "")) + ".Sets.g.cs",
-                writer.ToString()
-            );
+            context.AddSource(hints.For(NameOf(holder)) + ".Sets.g.cs", writer.ToString());
         }
     }
+
+    static string NameOf(Holder holder) => holder.Self.FullName.Replace("global::", "");
 
     sealed class Holder(string @namespace, HolderModel[] path)
     {
@@ -174,19 +178,5 @@ static class SetEmitter
             }
         }
         return [.. byName.Values.OrderBy(h => h.Self.FullName, StringComparer.Ordinal)];
-    }
-
-    static bool InFile(ITypeSymbol type)
-    {
-        for (
-            var current = type as INamedTypeSymbol;
-            current is not null;
-            current = current.ContainingType
-        )
-        {
-            if (current.IsFileLocal)
-                return true;
-        }
-        return false;
     }
 }

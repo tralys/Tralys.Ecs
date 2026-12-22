@@ -13,8 +13,8 @@ partial class CargoQueries
 
     internal static global::WeightSum RunTotal(global::Tralys.Ecs.World world)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
-        var __kernel = new __Total_Kernel();
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
+        __Total_Kernel __kernel = new();
         return world.Query(__Total_Query).Reduce<global::WeightSum, __Total_Kernel>(ref __kernel);
     }
 
@@ -23,33 +23,33 @@ partial class CargoQueries
 
     internal static global::WeightSum RunTotalFor(global::Tralys.Ecs.World world, global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> entities)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
-        var __kernel = new __Total_Kernel();
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
+        __Total_Kernel __kernel = new();
         return world.Query(__Total_Query).ReduceFor<global::WeightSum, __Total_Kernel>(ref __kernel, entities);
     }
 
     internal static global::WeightSum RunTotalForSubtree(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity root)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
-        var __kernel = new __Total_Kernel();
-        using var __scope = world.SnapshotSubtree(root);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
+        __Total_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotSubtree(root);
         return world.Query(__Total_Query).ReduceFor<global::WeightSum, __Total_Kernel>(ref __kernel, __scope.Span);
     }
 
     internal static global::WeightSum RunTotalChildrenOf(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity parent)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
-        var __kernel = new __Total_Kernel();
-        using var __scope = world.SnapshotChildren(parent);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
+        __Total_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotChildren(parent);
         return world.Query(__Total_Query).ReduceFor<global::WeightSum, __Total_Kernel>(ref __kernel, __scope.Span);
     }
 
     internal static global::WeightSum RunTotalTargetsOf<TRelation>(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity source)
         where TRelation : struct, global::Tralys.Ecs.IRelation
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
-        var __kernel = new __Total_Kernel();
-        using var __scope = world.SnapshotTargets<TRelation>(source);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __Total_Owner);
+        __Total_Kernel __kernel = new();
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotTargets<TRelation>(source);
         return world.Query(__Total_Query).ReduceFor<global::WeightSum, __Total_Kernel>(ref __kernel, __scope.Span);
     }
 
@@ -57,15 +57,15 @@ partial class CargoQueries
     {
         public void Execute(ref global::Tralys.Ecs.ChunkView __chunk, ref global::WeightSum __acc)
         {
-            var __c0 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0);
-            var __a = __acc;
-            for (var __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
+            global::System.Span<global::Tralys.Ecs.Downstream.Fixture.Cargo> __c0 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0);
+            global::WeightSum __a = __acc;
+            for (ulong __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
             {
-                var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
+                int __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
                 if (!global::Tralys.Ecs.Generated.Plumbing.Visits(in __chunk, __i)) continue;
-                var __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
-                ref readonly var __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c0, 0, __i, __p);
-                CargoQueries.Total(in __v0, ref __a);
+                bool __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
+                ref readonly global::Tralys.Ecs.Downstream.Fixture.Cargo __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c0, 0, __i, __p);
+                global::CargoQueries.Total(in __v0, ref __a);
             }
             __acc = __a;
         }

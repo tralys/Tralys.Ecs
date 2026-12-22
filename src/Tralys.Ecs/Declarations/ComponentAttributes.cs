@@ -93,7 +93,8 @@ public sealed class CaptureAttribute(CapturePolicy policy) : Attribute
 }
 
 /// <summary>Writes to this component, and its removal, raise the descendant version of its ancestors, the related version of relation
-/// sources, or both; name at least one. Only a component takes it: a rows or relation type is rejected.</summary>
+/// sources, or both; name at least one. A component or an enableable tag takes it: a rows or relation type, or a tag that is not enableable,
+/// is rejected.</summary>
 [AttributeUsage(AttributeTargets.Struct, Inherited = false)]
 public sealed class PropagateChangesAttribute : Attribute
 {
@@ -199,8 +200,8 @@ public enum TargetPolicy
     DestroySource,
 
     /// <summary>A target cannot be destroyed while a live source that is not destroyed with it points at it. <see cref="World.Destroy"/>,
-    /// <see cref="World.SetParent"/> and <see cref="World.Relate{R}"/> throw at the call; finalisation checks again before releasing
-    /// anything.</summary>
+    /// <see cref="World.SetParent"/> and <see cref="World.Relate{R}"/> throw at the call, or as they apply where they wait; finalisation
+    /// checks again before releasing anything.</summary>
     Throw,
 }
 

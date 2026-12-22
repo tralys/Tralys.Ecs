@@ -161,8 +161,8 @@ public sealed class ChangeTracking
     /// <summary>The newest version at which anything below <paramref name="root"/> changed: a write to or removal of a
     /// <see cref="PropagateChangesAttribute"/> component, a child gained, lost or reordered, a descendant marked or spared pending destroy, detached or reattached, or an inherited
     /// tag (<see cref="TagAttribute.Inherited"/>) added, removed, enabled or disabled on an ancestor so that it takes or loses effect on a
-    /// descendant, each as it applies. A descendant's own write of that tag counts only when the tag is declared
-    /// <see cref="PropagateChangesAttribute"/>.</summary>
+    /// descendant, each as it applies and outside <see cref="World.Untracked"/>. A descendant's own write of that tag counts only when the
+    /// tag is declared <see cref="PropagateChangesAttribute"/>.</summary>
     [Effect(Effects.None)]
     public ulong DescendantVersionOf(Entity root)
     {
@@ -207,6 +207,13 @@ public sealed class ChangeTracking
             structuralChanges++;
         if (Wants(type, kind))
             AppendWanted(kind, entity, type, reason, detail);
+    }
+
+    // An entity released before it was placed logs nothing, but a handle to it may already be marked.
+    internal void ForgetUnplaced(Entity entity)
+    {
+        foreach (var queue in queues)
+            queue.Push(new WatchEvent(entity, -1, LogKind.Destroyed));
     }
 
     void AppendWanted(LogKind kind, Entity entity, int type, LifecycleReason reason, ulong detail)

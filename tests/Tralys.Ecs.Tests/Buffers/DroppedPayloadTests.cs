@@ -2,8 +2,23 @@ using Tralys.Ecs.Downstream.Fixture;
 
 namespace Tralys.Ecs.Tests;
 
-public sealed class DroppedPayloadTests
+public sealed partial class DroppedPayloadTests
 {
+    [Query(Parallel = true)]
+    static void Assign(
+        Entity entity,
+        in Label label,
+        Commands commands,
+        [Arg] BufferHandle<int> fresh,
+        [Arg] BufferHandle<int> stored
+    )
+    {
+        if (label.Text == "boom")
+            throw new ApplicationException("the body failed");
+        commands.LegRows(entity).Set(new Leg { Slot = 1, Stops = stored });
+        commands.Set(entity, new Route { Stops = fresh });
+    }
+
     [Test]
     public async Task A_buffered_add_removed_in_the_same_batch_frees_its_buffers()
     {
@@ -124,5 +139,24 @@ public sealed class DroppedPayloadTests
         await Assert
             .That((arena.TryGet(kept, out _), arena.TryGet(dropped, out _)))
             .IsEqualTo((true, false));
+    }
+
+    [Test]
+    public async Task A_parallel_run_that_throws_frees_what_it_recorded_but_not_a_stored_value_written_back()
+    {
+        using var world = TestWorlds.Create(new WorldOptions { ChunkCapacity = 1 });
+        var arena = world.Buffers<int>();
+        var entity = world.Create();
+        world.Set(entity, new Label { Text = "ok" });
+        var stored = arena.Allocate(1);
+        world.LegRows(entity).Set(new Leg { Slot = 1, Stops = stored });
+        world.Set(world.Create(), new Label { Text = "boom" });
+        var fresh = arena.Allocate(2);
+
+        await Assert.That(() => RunAssign(world, fresh, stored)).Throws<ApplicationException>();
+
+        await Assert
+            .That((arena.TryGet(fresh, out _), arena.TryGet(stored, out _)))
+            .IsEqualTo((false, true));
     }
 }

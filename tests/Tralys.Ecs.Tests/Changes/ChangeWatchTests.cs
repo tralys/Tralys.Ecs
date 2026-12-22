@@ -423,4 +423,26 @@ public sealed class ChangeWatchTests
 
         await Assert.That(owed.IsMarked(follower, Owed.Followers)).IsFalse();
     }
+
+    [Test]
+    public async Task A_mark_on_an_entity_created_and_destroyed_before_playback_is_forgotten()
+    {
+        using var world = TestWorlds.Create();
+        using var watch = world.Changes.Watch<Owed, EveryHealth>(
+            "unplaced",
+            static w => w.Component<Health>(Owed.Health)
+        );
+        var owed = new ChangeSet<Owed>(world);
+
+        using (world.BeginDelivery())
+        {
+            var created = world.Create();
+            owed.Mark(created, Owed.Health);
+            world.Destroy(created);
+        }
+        world.Playback();
+        watch.Collect(owed);
+
+        await Assert.That(owed.Count).IsEqualTo(0);
+    }
 }

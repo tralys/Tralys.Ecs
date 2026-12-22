@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace Tralys.Ecs;
 
 internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage rightImage)
@@ -260,54 +258,11 @@ internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage right
         return types;
     }
 
-    bool SameValue(int type, Value a, Value b)
+    unsafe bool SameValue(int type, Value a, Value b)
     {
         var descriptor = registry[type];
         var ops = descriptor.Column;
         var plan = CapturePlan.For(descriptor);
-        if (ops.Managed)
-            return SameManaged(ops, plan, a, b);
-        ref var x = ref RowBytes.At(a.Values, a.Row, ops.Size);
-        ref var y = ref RowBytes.At(b.Values, b.Row, ops.Size);
-        for (var offset = 0; offset < ops.Size; )
-        {
-            if (plan.Refs.Contains(offset))
-            {
-                if (
-                    !SameRef(
-                        ImageRef.At(ref x, offset),
-                        left.Image,
-                        ImageRef.At(ref y, offset),
-                        right.Image
-                    )
-                )
-                    return false;
-                offset += Unsafe.SizeOf<Entity>();
-                continue;
-            }
-            if (Array.IndexOf(plan.Buffers, offset) is var buffer and >= 0)
-            {
-                if (
-                    !SameBuffer(
-                        ImageRef.BufferAt(ref x, offset),
-                        ImageRef.BufferAt(ref y, offset),
-                        plan.EntityBuffers[buffer]
-                    )
-                )
-                    return false;
-                offset += BufferHandle<byte>.Size;
-                continue;
-            }
-            if (Unsafe.Add(ref x, offset) != Unsafe.Add(ref y, offset))
-                return false;
-            offset++;
-        }
-        return true;
-    }
-
-    // Refs and buffer handles are compared decoded, then blanked in copies so the type's equality sees only the other fields.
-    bool SameManaged(ColumnOps ops, CapturePlan plan, Value a, Value b)
-    {
         ref var x = ref RowBytes.At(a.Values, a.Row, ops.Size);
         ref var y = ref RowBytes.At(b.Values, b.Row, ops.Size);
         foreach (var offset in plan.Refs)
@@ -329,36 +284,43 @@ internal sealed class CaptureComparer(CaptureImage leftImage, CaptureImage right
                 !SameBuffer(
                     ImageRef.BufferAt(ref x, offset),
                     ImageRef.BufferAt(ref y, offset),
-                    plan.EntityBuffers[i]
+                    descriptor.BufferOps[plan.BufferOps[i]]
                 )
             )
                 return false;
         }
-        var copyA = ops.Create(1);
-        var copyB = ops.Create(1);
-        ops.Store(copyA, 0, ref x);
-        ops.Store(copyB, 0, ref y);
-        ref var cx = ref RowBytes.At(copyA, 0, ops.Size);
-        ref var cy = ref RowBytes.At(copyB, 0, ops.Size);
-        foreach (var offset in plan.Refs)
+        if (plan.Refs.Length > 0 || plan.Buffers.Length > 0)
         {
-            ImageRef.At(ref cx, offset) = default;
-            ImageRef.At(ref cy, offset) = default;
+            a = Blanked(ops, plan, ref x);
+            b = Blanked(ops, plan, ref y);
         }
-        foreach (var offset in plan.Buffers)
-        {
-            ImageRef.ClearBuffer(ref cx, offset);
-            ImageRef.ClearBuffer(ref cy, offset);
-        }
-        return ops.ManagedEqual(copyA, 0, copyB, 0);
+        return ops.Managed
+            ? ops.ManagedEqual(a.Values, a.Row, b.Values, b.Row)
+            : descriptor.Ops.ValuesEqual(
+                ref RowBytes.At(a.Values, a.Row, ops.Size),
+                ref RowBytes.At(b.Values, b.Row, ops.Size)
+            );
     }
 
-    bool SameBuffer(int a, int b, bool entities)
+    // Refs and buffer handles are compared decoded, so the type's equality must see only the other fields.
+    static Value Blanked(ColumnOps ops, CapturePlan plan, ref byte value)
+    {
+        var copy = ops.Create(1);
+        ops.Store(copy, 0, ref value);
+        ref var blanked = ref RowBytes.At(copy, 0, ops.Size);
+        foreach (var offset in plan.Refs)
+            ImageRef.At(ref blanked, offset) = default;
+        foreach (var offset in plan.Buffers)
+            ImageRef.ClearBuffer(ref blanked, offset);
+        return new Value(copy, 0);
+    }
+
+    bool SameBuffer(int a, int b, in BufferOps ops)
     {
         if (a < 0 || b < 0)
             return a == b;
-        if (!entities)
-            return left.Image.Buffers[a].AsSpan().SequenceEqual(right.Image.Buffers[b]);
+        if (!ops.HoldsEntities)
+            return ops.SameContents(left.Image.Buffers[a], right.Image.Buffers[b]);
         var x = ImageRef.Entities(left.Image.Buffers[a]);
         var y = ImageRef.Entities(right.Image.Buffers[b]);
         if (x.Length != y.Length)

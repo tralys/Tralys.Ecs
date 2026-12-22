@@ -131,6 +131,7 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
     {
         var name = $"{world.registry[Type].Name}.{Declaration.Name}";
         var start = into.Count;
+        var kept = 0;
         for (var i = 0; i < conflictCount; i++)
         {
             ref readonly var conflict = ref conflicts[i];
@@ -143,12 +144,17 @@ internal sealed class UniqueStore<TKey> : KeyedIndexStore<TKey, UniqueStore<TKey
             var holder = Heads(entry.Lane)[entry.Key].Holder;
             if (holder == conflict.Incoming)
                 continue;
+            if (world.ConflictWaits(holder, conflict.Incoming, entry.Lane))
+            {
+                conflicts[kept++] = conflict;
+                continue;
+            }
             var found = new IndexConflict(name, conflict.Key, holder, conflict.Incoming);
             if (!into.Skip(start).Contains(found))
                 into.Add(found);
         }
-        Array.Clear(conflicts, 0, conflictCount);
-        conflictCount = 0;
+        Array.Clear(conflicts, kept, conflictCount - kept);
+        conflictCount = kept;
     }
 
     Dictionary<TKey, Head> Heads(KeyLane lane) => lane == KeyLane.Detached ? detached ??= [] : live;

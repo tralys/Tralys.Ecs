@@ -38,6 +38,40 @@ public sealed class DeclaredOrderTests
     }
 
     [Test]
+    public async Task A_system_its_schedule_cannot_name_is_an_error_in_a_listed_set_only()
+    {
+        var compilation = GeneratorHarness.Compile(
+            "Unnameable",
+            """
+            using Tralys.Ecs;
+            namespace App;
+            [SystemSet] public sealed class Play;
+            [SystemSet] public sealed class Loose;
+            public abstract class Silent : SystemBase { protected override void OnRun(in RunContext context) { } }
+            public static partial class Host
+            {
+                [Schedule, Set<Play>] sealed partial class Game;
+                [System, InSet<Play>] sealed partial class Beside : Silent;
+                static partial class Deeper { [System, InSet<Play>] sealed partial class Hidden : Silent; }
+                [System, InSet<Loose>] sealed partial class Free : Silent;
+            }
+            [System, InSet<Play>] public partial class Generic<T> : Silent;
+            """,
+            [],
+            out var diagnostics
+        );
+        var declaration = compilation.SyntaxTrees.Single(t => t.FilePath.Contains("Game.Schedule"));
+
+        await Assert
+            .That(diagnostics.Select(d => (d.Id, d.GetMessage().Split('\'')[1])))
+            .IsEquivalentTo([
+                ("TECS0059", "App.Host.Deeper.Hidden"),
+                ("TECS0059", "App.Generic<T>"),
+            ]);
+        await Assert.That(declaration.ToString()).Contains("[typeof(global::App.Host.Beside)]");
+    }
+
+    [Test]
     public async Task A_system_in_a_set_nested_in_a_schedule_set_is_declared_from_either_assembly()
     {
         var remote = GeneratorHarness

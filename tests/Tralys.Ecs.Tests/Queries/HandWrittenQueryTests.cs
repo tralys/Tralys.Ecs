@@ -182,4 +182,26 @@ public sealed class HandWrittenQueryTests
 
         await Assert.That((arena.TryGet(old, out _), arena.LiveCount)).IsEqualTo((false, 1));
     }
+
+    [Test]
+    public async Task Disposing_an_enumerator_through_a_copy_leaves_the_walk_around_it_open()
+    {
+        using var world = TestWorlds.Create();
+        world.Set(world.Create(), new Position());
+        var query = world.Query(QueryDesc.Builder().Read<Position>().Build());
+
+        await Assert
+            .That(() =>
+            {
+                foreach (var chunk in query)
+                {
+                    var inner = query.GetEnumerator();
+                    var copy = inner;
+                    inner.Dispose();
+                    copy.Dispose();
+                    world.Playback();
+                }
+            })
+            .Throws<InvalidOperationException>();
+    }
 }

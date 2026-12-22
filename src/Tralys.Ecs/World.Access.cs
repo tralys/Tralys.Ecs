@@ -330,15 +330,12 @@ public sealed partial class World
     {
         At(file, line);
         CheckWritable();
-        ref var slot = ref Slot(entity);
+        Slot(entity);
         var type = registry.IndexOf<T>();
         ref var current = ref LocateStored<T>(entity, type, out var location);
         if (Unsafe.IsNullRef(ref current) || location.Disabled)
             ThrowNotReplaceable<T>(entity, !Unsafe.IsNullRef(ref current));
-        if (Records(slot, location, structural: false))
-            RecordSet(entity, type, value);
-        else
-            Overwrite(entity, type, ref current, location, value);
+        Overwrite(entity, type, ref current, location, value);
         ThrowIndexFailures();
     }
 
@@ -371,10 +368,12 @@ public sealed partial class World
         ref var slot = ref Slot(entity);
         var type = registry.IndexOf<T>();
         ref var current = ref Prepare<T>(entity, type, ref slot, out var location, out var kind);
-        if (kind == WriteKind.Overwrite)
-            Overwrite(entity, type, ref current, location, value);
-        else
+        if (kind is WriteKind.Add or WriteKind.Record)
             RecordSet(entity, type, value);
+        else
+            Overwrite(entity, type, ref current, location, value);
+        if (kind == WriteKind.Enable)
+            RecordFlip(entity, type, true);
         ThrowIndexFailures();
     }
 
@@ -407,10 +406,7 @@ public sealed partial class World
         }
         if (location.Disabled)
             Structural();
-        kind =
-            Records(slot, location, structural: location.Disabled) ? WriteKind.Record
-            : location.Disabled ? WriteKind.Enable
-            : WriteKind.Overwrite;
+        kind = location.Disabled ? WriteKind.Enable : WriteKind.Overwrite;
         return ref current;
     }
 
@@ -419,7 +415,15 @@ public sealed partial class World
     {
         if (location.Kind == LocationKind.Tag)
             return;
-        var slot = new ComponentSlot<T>(this, entity, type, ref current, in location);
+        var written = location;
+        // Playback reports the write with the waiting flip, as one net change from the value kept here.
+        if (location.FlipRecorded)
+        {
+            written.Disabled = true;
+            if (overlay.ReportedOf(entity.Index, type) < 0)
+                overlay.KeepReported(entity.Index, type, stage.Payloads<T>(type).Add(current));
+        }
+        var slot = new ComponentSlot<T>(this, entity, type, ref current, in written);
         var before = WriteScope.Before<T, ComponentSlot<T>>(ref slot, 0);
         current = value;
         WriteScope.Release(ref slot, 0, in before);
@@ -623,7 +627,7 @@ public sealed partial class World
     {
         Vacating(type, ref value);
         var change = ComponentChange.Destroyed(present);
-        var departed = Departed(change, type, ref value);
+        var departed = Departed(change, type, ref AsReported(entity, type, ref value));
         Hear(change, entity, type, reason, departed, -1, -1, ref Unsafe.NullRef<byte>());
     }
 
@@ -663,13 +667,21 @@ public sealed partial class World
                 return true;
         }
         if (RecordsStructure(slot))
-        {
-            Record(enabled ? CommandKind.Enable : CommandKind.Disable, entity, type);
-            RefreshIndexes(entity, type);
-        }
+            RecordFlip(entity, type, enabled);
         else
             Flip(entity, ref slot, type, enabled);
         return true;
+    }
+
+    ref byte AsReported(Entity entity, int type, ref byte stored) =>
+        ref overlay.ReportedOf(entity.Index, type) is var kept and >= 0
+            ? ref stage.Payload(type).RowRef(kept)
+            : ref stored;
+
+    void RecordFlip(Entity entity, int type, bool enabled)
+    {
+        Record(enabled ? CommandKind.Enable : CommandKind.Disable, entity, type);
+        RefreshIndexes(entity, type);
     }
 
     void Flip(Entity entity, ref EntitySlot slot, int type, bool enabled)

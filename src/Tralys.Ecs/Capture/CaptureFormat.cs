@@ -199,8 +199,13 @@ internal static class CaptureFormat
         Mix(descriptor.LayoutHash);
         foreach (var field in descriptor.Fields)
         {
+            // LayoutHash holds a fixed buffer's element type and length.
+            if (field.IsFixedBuffer)
+                continue;
             Mix((ulong)field.Offset);
-            Mix((ulong)field.Size);
+            Mix((ulong)(field.Size / Math.Max(1, descriptor.InlineLength)));
+            if (descriptor.InlineLength > 0 && field.Capture == CapturePolicy.Skip)
+                Mix((ulong)field.Size);
         }
         foreach (var offset in descriptor.EntityRefOffsets)
             Mix((ulong)offset);
@@ -559,6 +564,8 @@ internal static class CaptureFormat
                 foreach (var target in record.Targets)
                     Reference(target);
                 Values(record.Type, record.Payloads);
+                if (registry.Layout.Edges[record.Type].Symmetric)
+                    Mirrored(record);
             }
             var parents = new int[image.Sources.Length];
             Array.Fill(parents, -1);
@@ -576,6 +583,7 @@ internal static class CaptureFormat
                 Require(
                     registry[record.Type].Kind == DescriptorKind.Rows && recorded.Add(record.Type)
                 );
+                Keys(record);
                 Values(record.Type, record.Values);
             }
             foreach (var count in holders.Values)
@@ -625,6 +633,83 @@ internal static class CaptureFormat
             foreach (var local in locals)
                 Require(seen.Add(local));
             Hold(type, locals.Length);
+        }
+
+        // Restore links an edge between two captured entities from each end as recorded, and gives both ends one buffer.
+        void Mirrored(RelationRecord record)
+        {
+            var ends = new Dictionary<(int Source, int Target), int>();
+            for (var k = 0; k < record.Sources.Length; k++)
+            {
+                if (ImageRef.TryLocal(record.Targets[k], out var target))
+                    Require(ends.TryAdd((record.Sources[k], target), k));
+            }
+            var descriptor = registry[record.Type];
+            var plan = CapturePlan.For(descriptor);
+            var size = descriptor.Column.Size;
+            foreach (var ((source, target), k) in ends)
+            {
+                Require(ends.TryGetValue((target, source), out var other));
+                Require(SameFields(descriptor, plan, record.Payloads, k, other));
+                foreach (var offset in plan.Buffers)
+                    Require(
+                        Contents(ref RowBytes.At(record.Payloads, k, size), offset)
+                            .SequenceEqual(
+                                Contents(ref RowBytes.At(record.Payloads, other, size), offset)
+                            )
+                    );
+            }
+        }
+
+        static unsafe bool SameFields(
+            ComponentDescriptor descriptor,
+            CapturePlan plan,
+            Array payloads,
+            int left,
+            int right
+        )
+        {
+            var ops = descriptor.Column;
+            var ends = ops.Create(2);
+            ops.Store(ends, 0, ref RowBytes.At(payloads, left, ops.Size));
+            ops.Store(ends, 1, ref RowBytes.At(payloads, right, ops.Size));
+            ref var a = ref RowBytes.At(ends, 0, ops.Size);
+            ref var b = ref RowBytes.At(ends, 1, ops.Size);
+            foreach (var offset in plan.Buffers)
+            {
+                ImageRef.ClearBuffer(ref a, offset);
+                ImageRef.ClearBuffer(ref b, offset);
+            }
+            return descriptor.Ops.ValuesEqual(ref a, ref b);
+        }
+
+        ReadOnlySpan<byte> Contents(ref byte value, int offset) =>
+            ImageRef.BufferAt(ref value, offset) is var buffer and >= 0
+                ? image.Buffers[buffer]
+                : default;
+
+        void Keys(RowRecord record)
+        {
+            var descriptor = registry[record.Type];
+            if (!RowKeys.HasPresenceMask(descriptor))
+                return;
+            var key = descriptor.Fields.First(f => f.Name == descriptor.KeyField);
+            for (var row = 0; row < record.Values.Length; row++)
+            {
+                ref var at = ref Unsafe.Add(
+                    ref RowBytes.At(record.Values, row, descriptor.Column.Size),
+                    key.Offset
+                );
+                Require(
+                    key.Size switch
+                    {
+                        1 => RowKeys.TryBit(at, out _),
+                        2 => RowKeys.TryBit(Unsafe.ReadUnaligned<short>(ref at), out _),
+                        4 => RowKeys.TryBit(Unsafe.ReadUnaligned<int>(ref at), out _),
+                        _ => RowKeys.TryBit(Unsafe.ReadUnaligned<long>(ref at), out _),
+                    }
+                );
+            }
         }
 
         static void Acyclic(int[] parents)

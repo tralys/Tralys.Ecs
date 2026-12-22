@@ -188,8 +188,9 @@ public readonly struct ExtractResult
     /// write, or null. Extract reports them here instead of throwing, so the image is not lost.</summary>
     public IndexConflictException? Conflict { get; }
 
-    /// <summary>Every exception a destroy observer threw while the subset left, or null. The subset left regardless, and Extract reports
-    /// them here instead of throwing, so the image is not lost.</summary>
+    /// <summary>Every exception a destroy observer threw while the subset left, and a <see cref="TargetPolicyException"/> for each destroy
+    /// spared because a child it left behind lives on as a source of its target; null when there is none. The subset left regardless, and
+    /// Extract reports them here instead of throwing, so the image is not lost.</summary>
     public AggregateException? ObserverFailures { get; }
 
     /// <summary>Every exception an index key threw from its own <c>KeyFrom</c>, equality, hash or order while the subset left, or null; each

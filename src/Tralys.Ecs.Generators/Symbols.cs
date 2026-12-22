@@ -303,6 +303,8 @@ static class Symbols
                 facts.IsTracked = true;
             else if (IsAttribute(attribute, Singleton))
                 facts.IsSingleton = true;
+            else if (IsAttribute(attribute, Requires))
+                facts.HasRequirements = true;
             else if (IsAttribute(attribute, PropagateChanges))
             {
                 facts.Propagates = true;
@@ -344,11 +346,7 @@ static class Symbols
             return Visibility(array.ElementType, access);
         if (type is not INamedTypeSymbol named)
             return access;
-        for (
-            INamedTypeSymbol? current = named;
-            current is not null;
-            current = current.ContainingType
-        )
+        foreach (var current in Nesting(named))
         {
             if (current.IsFileLocal)
                 return null;
@@ -363,9 +361,9 @@ static class Symbols
                 default:
                     return null;
             }
+            foreach (var argument in current.TypeArguments)
+                access = Visibility(argument, access);
         }
-        foreach (var argument in named.TypeArguments)
-            access = Visibility(argument, access);
         return access;
     }
 
@@ -388,6 +386,43 @@ static class Symbols
                     )
                 )
         );
+
+    /// <summary>A type after each type it is nested in, outermost first.</summary>
+    public static IEnumerable<INamedTypeSymbol> Nesting(INamedTypeSymbol type) =>
+        type.ContainingType is { } outer ? Nesting(outer).Append(type) : [type];
+
+    /// <summary>Whether <paramref name="holds"/> of the type, a type it is nested in, an element type or a type argument of any of them.</summary>
+    public static bool Mentions(ITypeSymbol type, Func<INamedTypeSymbol, bool> holds) =>
+        type switch
+        {
+            IArrayTypeSymbol array => Mentions(array.ElementType, holds),
+            INamedTypeSymbol named => Nesting(named)
+                .Any(t => holds(t) || t.TypeArguments.Any(a => Mentions(a, holds))),
+            _ => false,
+        };
+
+    /// <summary>Whether naming the type takes an <c>unsafe</c> context.</summary>
+    public static bool MentionsPointer(ITypeSymbol type) =>
+        type switch
+        {
+            IPointerTypeSymbol or IFunctionPointerTypeSymbol => true,
+            IArrayTypeSymbol array => MentionsPointer(array.ElementType),
+            INamedTypeSymbol named => named.TypeArguments.Any(MentionsPointer),
+            _ => false,
+        };
+
+    /// <summary>The field the compiler keeps a primary-constructor parameter in; no code can name it.</summary>
+    public static bool IsCapturedParameter(IFieldSymbol field) =>
+        field is { IsImplicitlyDeclared: true, AssociatedSymbol: null };
+
+    /// <summary>Marked <c>[Obsolete(error: true)]</c>, so only an obsolete member may name it.</summary>
+    public static bool IsObsoleteError(INamedTypeSymbol type) =>
+        type.GetAttributes()
+            .Any(a =>
+                a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute"
+                && a.ConstructorArguments.Length == 2
+                && a.ConstructorArguments[1].Value is true
+            );
 
     public static bool InGenericType(INamedTypeSymbol type)
     {
@@ -424,26 +459,23 @@ static class Symbols
                 )
                 .Select(m => m.Text)
         );
-        var keyword = syntax switch
-        {
-            RecordDeclarationSyntax record => record.ClassOrStructKeyword.IsKind(
-                SyntaxKind.StructKeyword
-            )
-                ? "record struct"
-                : "record",
-            StructDeclarationSyntax => "struct",
-            ClassDeclarationSyntax => "class",
-            InterfaceDeclarationSyntax => "interface",
-            _ => "struct",
-        };
+        var keyword = Kind(syntax);
         return modifiers.Length == 0 ? keyword : modifiers + " " + keyword;
     }
+
+    // The syntax spells a kind this compiler version has no node type for, such as union.
+    static string Kind(TypeDeclarationSyntax syntax) =>
+        syntax is RecordDeclarationSyntax record
+            ? record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword)
+                ? "record struct"
+                : "record"
+            : syntax.Keyword.Text;
 
     /// <summary>A type header with <c>partial</c> where C# requires it: after modifiers such as <c>readonly</c>, before the type kind.</summary>
     public static string Partial(string keyword)
     {
         var padded = " " + keyword + " ";
-        foreach (var kind in new[] { "record", "struct", "class", "interface" })
+        foreach (var kind in new[] { "record", "struct", "class", "interface", "union" })
         {
             var at = padded.IndexOf(" " + kind + " ", StringComparison.Ordinal);
             if (at >= 0)
@@ -452,11 +484,15 @@ static class Symbols
         return "partial " + keyword;
     }
 
-    public static bool IsPartial(INamedTypeSymbol type) =>
-        type.DeclaringSyntaxReferences.Any(r =>
-            r.GetSyntax() is TypeDeclarationSyntax syntax
-            && syntax.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))
-        );
+    public static bool IsPartial(INamedTypeSymbol type) => PartialDeclaration(type) is not null;
+
+    static TypeDeclarationSyntax? PartialDeclaration(INamedTypeSymbol type) =>
+        type
+            .DeclaringSyntaxReferences.Select(r => r.GetSyntax())
+            .OfType<TypeDeclarationSyntax>()
+            .FirstOrDefault(syntax =>
+                syntax.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))
+            );
 
     public static string DeclarationName(INamedTypeSymbol type) =>
         type.TypeParameters.Length == 0
@@ -466,6 +502,38 @@ static class Symbols
                 + string.Join(", ", type.TypeParameters.Select(p => Identifier(p.Name)))
                 + ">";
 
+    /// <summary>The types <paramref name="type"/> is nested in, and why the generator cannot add a part to it, or null when it can.</summary>
+    public static (EquatableArray<ContainerModel> Containers, Problem? Refused) Host(
+        INamedTypeSymbol type,
+        LocationInfo? location
+    )
+    {
+        var (containers, notPartial) = Containers(type);
+        if (IsInFile(type))
+            return (
+                containers,
+                new Problem(
+                    Diagnostics.InvalidDeclaration,
+                    location,
+                    Name(type),
+                    "is file-local, so no generated file can add its members; drop 'file'"
+                )
+            );
+        return IsPartial(type) && notPartial is null
+            ? (containers, null)
+            : (containers, new Problem(Diagnostics.NotPartial, location, Name(notPartial ?? type)));
+    }
+
+    public static bool IsInFile(INamedTypeSymbol type) => Nesting(type).Any(t => t.IsFileLocal);
+
+    /// <summary>How <paramref name="type"/> already takes the name of the property the generator adds to every
+    /// <paramref name="kind"/>, or null when it is free.</summary>
+    public static string? Taken(INamedTypeSymbol type, string property, string kind) =>
+        type.Name == property || type.TypeParameters.Any(p => p.Name == property)
+            ? $"takes the name '{property}', which a member of every {kind} has; rename it"
+        : type.GetMembers(property).IsEmpty ? null
+        : $"declares '{property}', which the generator adds to every {kind}; rename it";
+
     public static (
         EquatableArray<ContainerModel> Containers,
         INamedTypeSymbol? NotPartial
@@ -474,15 +542,9 @@ static class Symbols
         var chain = new List<ContainerModel>();
         for (var outer = type.ContainingType; outer is not null; outer = outer.ContainingType)
         {
-            if (!IsPartial(outer))
+            if (PartialDeclaration(outer) is not { } syntax)
                 return (default, outer);
-            var keyword = outer.TypeKind switch
-            {
-                TypeKind.Struct => outer.IsRecord ? "record struct" : "struct",
-                TypeKind.Interface => "interface",
-                _ => outer.IsRecord ? "record" : "class",
-            };
-            chain.Insert(0, new ContainerModel(keyword, DeclarationName(outer)));
+            chain.Insert(0, new ContainerModel(Kind(syntax), DeclarationName(outer)));
         }
         return (new EquatableArray<ContainerModel>([.. chain]), null);
     }
@@ -562,7 +624,10 @@ static class Symbols
         Convert.ToString(value, global::System.Globalization.CultureInfo.InvariantCulture) ?? "";
 
     public static string Identifier(string name) =>
-        SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
+        SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None
+        && SyntaxFacts.GetContextualKeywordKind(name) == SyntaxKind.None
+            ? name
+            : "@" + name;
 
     public static string StringLiteral(string text) =>
         SymbolDisplay.FormatLiteral(text, quote: true);
@@ -581,6 +646,7 @@ sealed class ComponentFacts
     public bool IsReplaceOnly;
     public bool IsTracked;
     public bool IsSingleton;
+    public bool HasRequirements;
     public bool Propagates;
     public bool ToAncestors;
     public bool ToRelationSources;

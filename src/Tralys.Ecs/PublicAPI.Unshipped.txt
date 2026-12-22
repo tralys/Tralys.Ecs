@@ -1,1 +1,12 @@
 #nullable enable
+static Tralys.Ecs.Generated.BufferOps.For<THandle>(int[]! elementPadding) -> Tralys.Ecs.Generated.BufferOps
+Tralys.Ecs.Generated.ComponentInfo.InlineLength.get -> int
+Tralys.Ecs.Generated.ComponentInfo.InlineLength.init -> void
+Tralys.Ecs.Generated.FieldBytes<T>
+Tralys.Ecs.Generated.FieldBytes<T>.Close<TStruct>(ref readonly TStruct value) -> void
+Tralys.Ecs.Generated.FieldBytes<T>.FieldBytes() -> void
+Tralys.Ecs.Generated.FieldBytes<T>.FieldBytes(ref T value) -> void
+Tralys.Ecs.Generated.FieldBytes<T>.Mark(ref readonly System.DateTimeOffset field) -> void
+Tralys.Ecs.Generated.FieldBytes<T>.Mark<TField>(ref readonly TField field) -> void
+Tralys.Ecs.Generated.FieldBytes<T>.Padding() -> int[]!
+static Tralys.Ecs.Generated.Plumbing.CreateDescriptor<T>(Tralys.Ecs.Generated.ComponentInfo! info, int[]! padding) -> Tralys.Ecs.ComponentDescriptor!

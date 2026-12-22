@@ -7,7 +7,7 @@ public sealed partial class World
     internal long runSequence;
     internal SystemId currentSystem;
 
-    /// <summary>The world's change version. It advances before every system run, every playback and every cursor read, so a write is never stamped with a version a consumer has already read.</summary>
+    /// <summary>The world's change version. It advances before every system run, every playback, every run of a <c>Changed</c> query and every cursor read, so a write is never stamped with a version a consumer has already read.</summary>
     public ulong Version => version;
 
     internal bool Tracking => untrackedDepth == 0;
@@ -24,7 +24,26 @@ public sealed partial class World
         version++;
     }
 
-    /// <summary>Writes inside the scope stamp nothing; indexes are still maintained.</summary>
+    // Playback applies a record in the scope it was made in, whatever scope the playback runs in.
+    internal TrackingScope TrackingAs(bool tracked) => new(this, tracked);
+
+    internal readonly ref struct TrackingScope
+    {
+        readonly World world;
+        readonly int depth;
+
+        public TrackingScope(World world, bool tracked)
+        {
+            this.world = world;
+            depth = world.untrackedDepth;
+            world.untrackedDepth = tracked ? 0 : 1;
+        }
+
+        public void Dispose() => world.untrackedDepth = depth;
+    }
+
+    /// <summary>Writes inside the scope stamp nothing, and no write, move, detach or destroy made in it raises a descendant or related
+    /// version; indexes are still maintained.</summary>
     [Effect(Effects.Mutates)]
     public UntrackedScope Untracked()
     {

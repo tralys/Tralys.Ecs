@@ -21,8 +21,10 @@ public sealed partial class World
     /// are removed without applying their <see cref="TargetPolicy"/>: leaving a world is not dying in it. Children the subset leaves behind
     /// are first unparented as <see cref="SetParent(Entity, Entity, int, string, int)"/> would, every one of them, so an index conflict that
     /// causes throws once they all are, before anything is removed; a child a destroy observer gives the subset is unparented the same way
-    /// before the removal. A destroy
-    /// observer that throws does not stop the removal; its exception is reported in <see cref="ExtractResult.ObserverFailures"/>. An index
+    /// before the removal, and what such an observer records onto a leaving entity, a move under it or an edge to it, leaves the child a root
+    /// and the edge unmade. A destroy
+    /// observer that throws does not stop the removal; its exception is reported in <see cref="ExtractResult.ObserverFailures"/>, beside a
+    /// <see cref="TargetPolicyException"/> for each destroy spared because unparenting revived a source of its target. An index
     /// key that throws leaves its entity out of that index and is reported in <see cref="ExtractResult.KeyFailures"/>, or thrown with the
     /// unparenting's conflict when that stops the extract.</summary>
     /// <exception cref="ArgumentException">A root is not alive, or the categories keep a component and drop one it requires.</exception>
@@ -69,12 +71,15 @@ public sealed partial class World
         List<Exception>? errors;
         try
         {
-            // Not frozen: a write recorded onto a leaving entity would get a dying target's policy at playback, and leaving is not dying.
             errors = NotifyDestroying(ReleaseOrder(sources), reason, freeze: false);
             LeaveBehind(image, reason);
             attributed?.BeginReplay(tag);
             foreach (var entity in ReleaseOrder(sources))
                 Release(entity, reason, LogKind.Extracted);
+            NoteExtracted(stage);
+            foreach (var buffer in submitted)
+                NoteExtracted(buffer);
+            SpareRevived(ref errors);
         }
         finally
         {
@@ -103,8 +108,31 @@ public sealed partial class World
                     left.Add(child);
             }
         }
+        // Unjudged: the edge a target policy would refuse the revival for may leave with the subset.
         foreach (var child in left)
-            Reparent(child, default, -1, reason);
+            Move(child, default, -1, reason);
+    }
+
+    // Nothing waited before the extract, so what a record names that is gone has left.
+    void NoteExtracted(CommandBuffer buffer)
+    {
+        foreach (ref var record in buffer.records.AsSpan(0, buffer.count))
+        {
+            for (var i = 0; i < record.Operands; i++)
+            {
+                var named = record.Operand(i);
+                record.Extracted |=
+                    !named.IsDefault && !named.IsPlaceholder && !allocator.IsCurrent(named);
+            }
+        }
+    }
+
+    void SpareRevived(ref List<Exception>? errors)
+    {
+        commandFailures.Clear();
+        if (SpareViolatingRoots(pendingDestroys, pendingDestroys.Count))
+            (errors ??= []).AddRange(commandFailures);
+        commandFailures.Clear();
     }
 }
 

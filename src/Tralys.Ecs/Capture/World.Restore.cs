@@ -361,14 +361,19 @@ internal sealed class Restorer
             ref var value = ref Staged(ops, values, k, payload);
             Patch(record.Type, ref value, source, edge);
             world.CheckRelatable(record.Type, source, target);
-            store.Apply(
-                world
-                    .layout.Edges[record.Type]
-                    .Normalize(EdgeWrite.Relate, source, target, default),
-                ref value,
-                Reason
-            );
+            store.Apply(Links(record, k, source, target), ref value, Reason);
         }
+    }
+
+    // The image holds an edge between two of its entities from both ends when the relation is symmetric, each in its own source's order.
+    EdgeSteps Links(RelationRecord record, int edge, Entity source, Entity target)
+    {
+        var rules = world.layout.Edges[record.Type];
+        if (!rules.Symmetric || rules.Exclusive || !ImageRef.TryLocal(record.Targets[edge], out _))
+            return rules.Normalize(EdgeWrite.Relate, source, target, default);
+        var link = new EdgeSteps();
+        link.Add(EdgeStepKind.Link, source, target);
+        return link;
     }
 
     void RestoreRows(RowRecord record, Array values)
@@ -407,10 +412,21 @@ internal sealed class Restorer
         for (var i = 0; i < image.Relations.Length; i++)
         {
             var record = image.Relations[i];
+            var ends =
+                world.layout.Edges[record.Type].Symmetric && world.layout.OwnsBuffers[record.Type]
+                    ? new Dictionary<(int Source, int Target), ulong[]>()
+                    : null;
             for (var k = 0; k < record.Sources.Length; k++)
             {
-                if (!record.Targets[k].IsDefault && !Lost(record.Targets[k]))
+                if (record.Targets[k].IsDefault || Lost(record.Targets[k]))
+                    continue;
+                if (ends is null || !ImageRef.TryLocal(record.Targets[k], out var target))
+                {
                     Allocate(record.Type, payloads[i], k);
+                    continue;
+                }
+                ends.TryGetValue((target, record.Sources[k]), out var other);
+                ends[(record.Sources[k], target)] = Allocate(record.Type, payloads[i], k, other);
             }
         }
         for (var i = 0; i < image.Rows.Length; i++)
@@ -436,24 +452,32 @@ internal sealed class Restorer
         return true;
     }
 
-    void Allocate(int type, Array values, int row)
+    // Both ends of a symmetric edge hold one buffer, so the second takes the handles the first allocated.
+    ulong[] Allocate(int type, Array values, int row, ulong[]? shared = null)
     {
         var descriptor = registry[type];
         var plan = CapturePlan.For(descriptor);
-        if (plan.PassesThrough)
-            return;
+        if (plan.Buffers.Length == 0)
+            return [];
+        var handles = new ulong[plan.Buffers.Length];
         ref var value = ref RowBytes.At(values, row, descriptor.Column.Size);
         for (var i = 0; i < plan.Buffers.Length; i++)
         {
             var buffer = ImageRef.BufferAt(ref value, plan.Buffers[i]);
             if (buffer < 0)
                 continue;
-            ulong handle = 0;
-            descriptor
-                .BufferOps[plan.BufferOps[i]]
-                .Allocate(world, image.Buffers[buffer], ref Unsafe.As<ulong, byte>(ref handle));
-            buffers.Enqueue(handle);
+            handles[i] = shared?[i] ?? 0;
+            if (handles[i] == 0)
+                descriptor
+                    .BufferOps[plan.BufferOps[i]]
+                    .Allocate(
+                        world,
+                        image.Buffers[buffer],
+                        ref Unsafe.As<ulong, byte>(ref handles[i])
+                    );
+            buffers.Enqueue(handles[i]);
         }
+        return handles;
     }
 
     static ref byte Staged(ColumnOps ops, Array from, int index, Array into)
@@ -508,8 +532,9 @@ internal sealed class Restorer
             if (!plan.EntityBuffers[i])
                 continue;
             var held = BufferHandle<Entity>.HeldBy(world, ref Unsafe.Add(ref value, offset));
+            var encoded = ImageRef.Entities(image.Buffers[buffer]);
             for (var e = 0; e < held.Length; e++)
-                held[e] = Decode(held[e], owner, type, row, offset, e);
+                held[e] = Decode(encoded[e], owner, type, row, offset, e);
         }
         return true;
     }

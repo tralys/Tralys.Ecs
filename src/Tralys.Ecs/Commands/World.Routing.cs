@@ -18,7 +18,9 @@ internal struct WriteContext
     int walks;
     int partitions;
     HashSet<long>? openBatches;
+    HashSet<long>? openWalks;
     long batchIds;
+    long walkIds;
     long applyingAt;
     bool walkApplies;
     bool playing;
@@ -102,6 +104,16 @@ internal struct WriteContext
 
     public readonly void AbandonBatches() => openBatches?.Clear();
 
+    public long OpenWalk()
+    {
+        var id = ++walkIds;
+        (openWalks ??= []).Add(id);
+        return id;
+    }
+
+    // Every copy of an enumerator shares its id, so only the first close counts.
+    public readonly bool CloseWalk(long id) => openWalks?.Remove(id) == true;
+
     public readonly string? Unsettled(string operation, Settle needs, bool commandsWait) =>
         (needs & Settle.Iteration) != 0 && iterations > 0
             ? $"{operation} cannot run while a query iterates or observers run; call it after the run."
@@ -126,11 +138,6 @@ public sealed partial class World
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     bool RecordsStructure(in EntitySlot slot) => Holds(byDelivery: true) || Waits(slot);
-
-    // A value write lands at once unless only its enable flip is recorded; an add, remove or flip waits whenever the entity's structure does.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    bool Records(in EntitySlot slot, in ValueLocation location, bool structural) =>
-        structural ? RecordsStructure(slot) : location.FlipRecorded;
 
     bool RecordsCreate => Holds(byDelivery: true);
 
@@ -358,9 +365,11 @@ public sealed partial class World
 
     bool CancelWaits(Entity entity)
     {
-        if (!overlay.HasLifecycle && !overlay.HasReparents)
-            return false;
-        for (var node = entity; !node.IsDefault; node = ParentAsRecorded(node))
+        for (
+            var node = overlay.HasLifecycle ? entity : default;
+            !node.IsDefault;
+            node = ParentAsRecorded(node)
+        )
         {
             if (
                 overlay.Reparented(node.Index)
@@ -368,8 +377,47 @@ public sealed partial class World
             )
                 return true;
         }
+        return !IsLive(entity) && RevivalWaits(entity);
+    }
+
+    // The stored chain answers for the recorded one: they part only at an entity whose own move waits.
+    bool MoveWaitsAbove(Entity entity)
+    {
+        if (!overlay.HasParents)
+            return false;
+        for (var node = entity; !node.IsDefault; node = hierarchy.ParentOf(node))
+        {
+            if (overlay.TryParent(node.Index, out _))
+                return true;
+        }
         return false;
     }
+
+    bool LifeWaits(Entity entity)
+    {
+        if (!overlay.HasLifecycle)
+            return false;
+        for (var node = entity; !node.IsDefault; node = hierarchy.ParentOf(node))
+        {
+            if (
+                overlay.HasMark(node.Index, PendingOverlay.Destroying)
+                || overlay.TryParent(node.Index, out _)
+            )
+                return true;
+        }
+        return false;
+    }
+
+    // A walk records a link it adds and writes the payload of one it keeps at once, whatever waits.
+    bool LinkWaits(int type, Entity source, Entity target) =>
+        overlay.HasLifecycle
+        && !Holds(byDelivery: false)
+        && layout.Edges[type].Policy != TargetPolicy.RemoveEdge
+        && (
+            LifeWaits(source)
+            || FateWaits(target)
+            || (layout.Edges[type].Symmetric && FateWaits(source))
+        );
 
     internal Entity ParentAsRecorded(Entity entity) =>
         overlay.TryParent(entity.Index, out var parent) ? parent : hierarchy.ParentOf(entity);
@@ -450,7 +498,7 @@ public sealed partial class World
 
     internal readonly ref struct PartitionScope(World world, CommandBuffer[] buffers, int workers)
     {
-        // Index edits join even after a fault: the columns already hold what the finished chunks wrote.
+        // Index and tracked edits join even after a fault: the values already hold what the finished chunks wrote.
         public Exception? End(bool completed)
         {
             world.context.ExitPartition();
@@ -458,6 +506,11 @@ public sealed partial class World
             var conflict = world.ApplyIndexEdits(rented);
             foreach (var buffer in rented)
             {
+                foreach (var (entity, type) in buffer.trackedEdits)
+                    world.stage.EditedTracked(entity, type);
+                buffer.trackedEdits.Clear();
+                if (!completed)
+                    world.DropRecordedValues(buffer);
                 world.chunksVisited += buffer.chunksVisited;
                 world.chunksSkipped += buffer.chunksSkipped;
                 buffer.chunksVisited = buffer.chunksSkipped = 0;

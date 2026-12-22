@@ -10,8 +10,9 @@ public sealed partial class World
 
     /// <summary>Makes <paramref name="child"/> a child of <paramref name="parent"/> at <paramref name="index"/>; -1 puts it last, also when it
     /// is already a child of <paramref name="parent"/>. The moved subtree's depth and inherited bits follow at once; inside a query walk the
-    /// move waits until the walk closes, and for an entity an observer created, or while either entity has changes waiting, until the next
-    /// playback; reads see it then.</summary>
+    /// move waits until the walk closes, and for an entity an observer created, while either entity has changes waiting, or while a waiting
+    /// change decides whether the move makes a cycle or what a target policy says of it, until the next playback; reads see it, and the
+    /// target policy is checked, then.</summary>
     /// <exception cref="ArgumentException"><paramref name="parent"/> is null; use <see cref="ClearParent"/>.</exception>
     /// <exception cref="TargetPolicyException">Under a dying <paramref name="parent"/> the subtree would take a <see cref="TargetPolicy.Throw"/>
     /// target from a source that outlives it, or out of a dying one it would revive a source of such an edge onto a dying
@@ -62,7 +63,7 @@ public sealed partial class World
     }
 
     /// <summary>Takes <paramref name="child"/> out of its parent's children, making it a root; inside a query walk once the walk closes, and
-    /// while it has changes waiting at the next playback.</summary>
+    /// at the next playback where <see cref="SetParent"/> would wait for it.</summary>
     /// <exception cref="TargetPolicyException">Leaving a dying parent would revive the source of a <see cref="TargetPolicy.Throw"/> edge onto
     /// a dying target.</exception>
     /// <remarks>Out of a dying parent the child lives on, so ownership checks the call as an untyped revival; a child whose lifetime the
@@ -109,18 +110,30 @@ public sealed partial class World
         ref var slot = ref Slot(child);
         if (
             !RecordsLifecycle(slot)
-            && (parent.IsDefault || !RecordsLifecycle(Slot(parent)))
+            && (parent.IsDefault || (!RecordsLifecycle(Slot(parent)) && !MoveWaitsAbove(parent)))
             && !ReparentWaits(child, parent)
+            && !VerdictWaits(child, parent)
         )
-        {
-            if (!parent.IsDefault && overlay.HasParents)
-                CheckCycle(child, parent, asRecorded: true);
             return false;
-        }
         if (!parent.IsDefault)
             CheckParentable(child, parent, asRecorded: true);
         Record(CommandKind.SetParent, child, payload: index, other: parent);
         return true;
+    }
+
+    bool VerdictWaits(Entity child, Entity parent)
+    {
+        if (!overlay.HasLifecycle && !overlay.HasEdges)
+            return false;
+        var dying = !parent.IsDefault && !IsLive(parent);
+        var undecided = !parent.IsDefault && LifeWaits(parent);
+        return ((dying || undecided) && DoomWaits(child, undecided))
+            || (
+                (!dying || undecided)
+                && !OwnsDestroy(allocator.Slots[child.Index])
+                && (UnderPendingDestroy(child) || LifeWaits(child))
+                && RevivalWaits(child, undecided)
+            );
     }
 
     void CheckParentable(Entity child, Entity parent, bool asRecorded)
@@ -129,8 +142,8 @@ public sealed partial class World
         if (parent == child)
             throw new InvalidOperationException($"{child} cannot be its own parent.");
         CheckCycle(child, parent, asRecorded);
-        // A recorded destroy of the parent is judged with this reparent at playback, and a recorded cancel spares the parent first.
-        if (!Lives(parent, Liveness.Applying) && (!asRecorded || !Lives(parent, Liveness.Recorded)))
+        // A recorded move is judged as it applies, once what was recorded before it has landed.
+        if (!asRecorded && !Lives(parent, Liveness.Applying))
             CheckTargetPolicy(child);
     }
 
@@ -191,6 +204,18 @@ public sealed partial class World
         Slot(child);
         if (!parent.IsDefault)
             CheckParentable(child, parent, asRecorded: false);
+        if (
+            (parent.IsDefault || IsLive(parent))
+            && !OwnsDestroy(allocator.Slots[child.Index])
+            && UnderPendingDestroy(child)
+            && RevivalFault(child) is { } revival
+        )
+            throw revival;
+        Move(child, parent, index, reason);
+    }
+
+    void Move(Entity child, Entity parent, int index, LifecycleReason reason)
+    {
         var old = hierarchy.ParentOf(child);
         if (old == parent)
         {
@@ -206,16 +231,9 @@ public sealed partial class World
             hierarchy.AddChild(parent, child, index);
             observers.QueueHierarchy(child, parent, HierarchyEvent.ChildMoved, reason);
             changes.Append(LogKind.Reparented, child, -1, reason, parent.Bits);
-            RaiseDescendants(child, version);
+            RaiseDescendants(child);
             return;
         }
-        if (
-            (parent.IsDefault || Lives(parent, Liveness.Applying))
-            && !OwnsDestroy(allocator.Slots[child.Index])
-            && UnderPendingDestroy(child)
-            && RevivalFault(child) is { } revival
-        )
-            throw revival;
         var wasPending =
             changes.Wants(-1, LogKind.DestroyCancelled)
             && StateOf(child) == LifecycleState.PendingDestroy;
@@ -226,7 +244,7 @@ public sealed partial class World
         {
             hierarchy.RemoveChild(old, child);
             observers.QueueHierarchy(child, old, HierarchyEvent.ChildRemoved, reason);
-            hierarchy.RaiseAncestors(child, version);
+            RaiseAncestors(child);
         }
         hierarchy.Find(child).Parent = parent;
         if (!parent.IsDefault)
@@ -242,7 +260,7 @@ public sealed partial class World
         changes.Append(LogKind.Reparented, child, -1, reason, parent.Bits);
         if (wasPending)
             LogSpared(child);
-        RaiseDescendants(child, version);
+        RaiseDescendants(child);
         ThrowIndexFailures();
     }
 
@@ -290,11 +308,28 @@ public sealed partial class World
         return Unsafe.IsNullRef(ref node) ? 0 : node.Depth;
     }
 
-    void RaiseDescendants(Entity child, ulong at)
+    void RaiseAncestors(Entity entity)
+    {
+        if (Tracking)
+            RaiseTracked(entity);
+    }
+
+    void RaiseTracked(Entity entity)
+    {
+        hierarchy.RaiseAncestors(entity, version);
+        if (holdsRaises)
+            heldRaises.Add((entity, AncestorsOnly));
+    }
+
+    void RaiseDescendants(Entity child)
     {
         ref var node = ref hierarchy.Find(child);
-        var moved = Unsafe.IsNullRef(ref node) ? at : Math.Max(at, node.DescendantVersion);
-        hierarchy.RaiseAncestors(child, moved);
+        var below = Unsafe.IsNullRef(ref node) ? 0 : node.DescendantVersion;
+        if (Tracking)
+            hierarchy.RaiseAncestors(child, Math.Max(version, below));
+        // A raise stops at an entity already this new, so a later one from below needs a newer version to reach the new parent.
+        else if (below >= version)
+            version++;
     }
 
     void SetDepths(Entity root, int depth)
@@ -406,7 +441,7 @@ public sealed partial class World
                 }
                 if (!TakeInherited(child, archetype, slot.Row))
                     continue;
-                hierarchy.RaiseAncestors(child, version);
+                RaiseAncestors(child);
                 if (hierarchy.HasChildren(child))
                     Push(ref count, child);
             }
@@ -423,7 +458,7 @@ public sealed partial class World
         {
             hierarchy.RemoveChild(parent, entity);
             observers.QueueHierarchy(entity, parent, HierarchyEvent.ChildRemoved, reason);
-            hierarchy.RaiseAncestors(entity, version);
+            RaiseAncestors(entity);
         }
         foreach (var child in hierarchy.ChildrenOf(entity))
         {

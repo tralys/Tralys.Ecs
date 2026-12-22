@@ -13,8 +13,8 @@ partial class CargoQueries
 
     internal static void RunParentWeight(global::Tralys.Ecs.World world, global::System.Collections.Generic.List<int> weights)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
-        var __kernel = new __ParentWeight_Kernel { __arg_weights = weights };
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
+        __ParentWeight_Kernel __kernel = new() { __arg_weights = weights };
         world.Query(__ParentWeight_Query).Run(ref __kernel);
     }
 
@@ -23,33 +23,33 @@ partial class CargoQueries
 
     internal static void RunParentWeightFor(global::Tralys.Ecs.World world, global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> entities, global::System.Collections.Generic.List<int> weights)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
-        var __kernel = new __ParentWeight_Kernel { __arg_weights = weights };
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
+        __ParentWeight_Kernel __kernel = new() { __arg_weights = weights };
         world.Query(__ParentWeight_Query).RunFor(ref __kernel, entities);
     }
 
     internal static void RunParentWeightForSubtree(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity root, global::System.Collections.Generic.List<int> weights)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
-        var __kernel = new __ParentWeight_Kernel { __arg_weights = weights };
-        using var __scope = world.SnapshotSubtree(root);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
+        __ParentWeight_Kernel __kernel = new() { __arg_weights = weights };
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotSubtree(root);
         world.Query(__ParentWeight_Query).RunFor(ref __kernel, __scope.Span);
     }
 
     internal static void RunParentWeightChildrenOf(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity parent, global::System.Collections.Generic.List<int> weights)
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
-        var __kernel = new __ParentWeight_Kernel { __arg_weights = weights };
-        using var __scope = world.SnapshotChildren(parent);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
+        __ParentWeight_Kernel __kernel = new() { __arg_weights = weights };
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotChildren(parent);
         world.Query(__ParentWeight_Query).RunFor(ref __kernel, __scope.Span);
     }
 
     internal static void RunParentWeightTargetsOf<TRelation>(global::Tralys.Ecs.World world, global::Tralys.Ecs.Entity source, global::System.Collections.Generic.List<int> weights)
         where TRelation : struct, global::Tralys.Ecs.IRelation
     {
-        using var __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
-        var __kernel = new __ParentWeight_Kernel { __arg_weights = weights };
-        using var __scope = world.SnapshotTargets<TRelation>(source);
+        using global::Tralys.Ecs.SystemRunScope __run = global::Tralys.Ecs.Generated.Plumbing.EnsureSystemRun(world, __ParentWeight_Owner);
+        __ParentWeight_Kernel __kernel = new() { __arg_weights = weights };
+        using global::Tralys.Ecs.ScratchBuffer<global::Tralys.Ecs.Entity> __scope = world.SnapshotTargets<TRelation>(source);
         world.Query(__ParentWeight_Query).RunFor(ref __kernel, __scope.Span);
     }
 
@@ -59,15 +59,15 @@ partial class CargoQueries
 
         public void Execute(ref global::Tralys.Ecs.ChunkView __chunk)
         {
-            var __entities = __chunk.Entities;
-            var __c0 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0);
-            for (var __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
+            global::System.ReadOnlySpan<global::Tralys.Ecs.Entity> __entities = __chunk.Entities;
+            global::System.Span<global::Tralys.Ecs.Downstream.Fixture.Cargo> __c0 = global::Tralys.Ecs.Generated.Plumbing.Column<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, 0);
+            for (ulong __bits = global::Tralys.Ecs.Generated.Plumbing.RowMask(in __chunk); __bits != 0; __bits &= __bits - 1)
             {
-                var __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
+                int __i = global::System.Numerics.BitOperations.TrailingZeroCount(__bits);
                 if (!global::Tralys.Ecs.Generated.Plumbing.Visits(in __chunk, __i)) continue;
-                var __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
-                ref readonly var __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c0, 0, __i, __p);
-                CargoQueries.ParentWeight(in __v0, global::Tralys.Ecs.Generated.Plumbing.ParentTerm<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, __entities[__i]), __arg_weights);
+                bool __p = global::Tralys.Ecs.Generated.Plumbing.Pending(in __chunk, __i);
+                ref readonly global::Tralys.Ecs.Downstream.Fixture.Cargo __v0 = ref global::Tralys.Ecs.Generated.Plumbing.Get(in __chunk, __c0, 0, __i, __p);
+                global::CargoQueries.ParentWeight(in __v0, global::Tralys.Ecs.Generated.Plumbing.ParentTerm<global::Tralys.Ecs.Downstream.Fixture.Cargo>(in __chunk, __entities[__i]), __arg_weights);
             }
         }
     }

@@ -2,10 +2,16 @@ using System.Text;
 
 namespace Tralys.Ecs.Scheduling.Tests;
 
-[Schedule, Set<Early>, Set<Late>, PlaybackPoint("AfterEarly", After = typeof(Early))]
+[SystemSet]
+public sealed class Growing;
+
+[SystemSet]
+public sealed class Thinning;
+
+[Schedule, Set<Growing>, Set<Thinning>, PlaybackPoint("AfterGrowing", After = typeof(Growing))]
 public sealed partial class FixtureSchedule;
 
-[System, InSet<Early>]
+[System, InSet<Growing>]
 internal sealed partial class Warm : SystemBase
 {
     [Query(Parallel = true)]
@@ -14,7 +20,7 @@ internal sealed partial class Warm : SystemBase
     protected override void OnRun(in RunContext context) => RunRaise(context.World);
 }
 
-[System, InSet<Early>]
+[System, InSet<Growing>]
 internal sealed partial class Age : SystemBase
 {
     [Query(Parallel = true)]
@@ -23,7 +29,7 @@ internal sealed partial class Age : SystemBase
     protected override void OnRun(in RunContext context) => RunOlder(context.World);
 }
 
-[System, InSet<Late>]
+[System, InSet<Thinning>]
 internal sealed partial class Breed : SystemBase
 {
     [Query(Parallel = true)]
@@ -40,7 +46,7 @@ internal sealed partial class Breed : SystemBase
     protected override void OnRun(in RunContext context) => RunOffspring(context.World);
 }
 
-[System, InSet<Late>]
+[System, InSet<Thinning>]
 internal sealed partial class Cull : SystemBase
 {
     [Query(Parallel = true)]

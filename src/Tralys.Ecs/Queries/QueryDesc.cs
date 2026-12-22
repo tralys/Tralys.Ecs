@@ -86,7 +86,8 @@ public sealed class QueryDescBuilder
     public QueryDescBuilder AnyOf<T>(int group)
         where T : struct, IComponent => Add<T>(TermKind.AnyOf, false, group);
 
-    /// <summary>Matches rows whose <typeparamref name="T"/> changed since this query last ran to completion in the world.</summary>
+    /// <summary>Matches rows whose <typeparamref name="T"/> changed since this query last ran to completion in the world, what that run
+    /// itself wrote included, unless it was written inside <see cref="World.Untracked"/>.</summary>
     public QueryDescBuilder Changed<T>()
         where T : struct, IComponent, ITracked => Add<T>(TermKind.Changed, false);
 

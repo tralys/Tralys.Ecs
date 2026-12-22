@@ -74,7 +74,192 @@ public sealed partial class World
         }
     }
 
+    // Undecided: whether root dies at all waits, so any policy that would speak counts.
+    bool DoomWaits(Entity root, bool undecided = false)
+    {
+        if (!undecided && !overlay.HasLifecycle && !overlay.HasEdges)
+            return false;
+        BeginDoomed();
+        DoomSubtree(root, 1);
+        var waits =
+            LeavesDoomed(root) || (guardsTargets && AnyThrowLink() && PolicyWaits(root, undecided));
+        EndDoomed();
+        return waits;
+    }
+
+    bool LeavesDoomed(Entity root)
+    {
+        if (!overlay.HasParents)
+            return false;
+        foreach (var member in doomed)
+        {
+            if (
+                overlay.JoinedThenLeft(member.Index)
+                || (member != root && overlay.TryParent(member.Index, out _))
+            )
+                return true;
+        }
+        return false;
+    }
+
+    bool PolicyWaits(Entity root, bool undecided)
+    {
+        DoomCascades();
+        if (LeavesDoomed(root) || SurvivorWaits(0, undecided))
+            return true;
+        var stored = doomed.Count;
+        DoomJoining();
+        return doomed.Count > stored && SurvivorWaits(stored, undecided: true);
+    }
+
+    // What only waits to join lands one move at a time, so from there on no source goes with its target.
+    bool SurvivorWaits(int from, bool undecided)
+    {
+        foreach (var store in relations)
+        {
+            if (store is null || store.Policy == TargetPolicy.RemoveEdge)
+                continue;
+            for (var i = from; i < doomed.Count; i++)
+            {
+                var target = doomed[i];
+                if (overlay.TargetWaits(target.Index, store.Type))
+                    return true;
+                foreach (var source in store.SourcesOf(target))
+                {
+                    if (
+                        overlay.SourceWaits(source.Index, store.Type)
+                        || (
+                            store.Policy == TargetPolicy.Throw
+                            && (from > 0 || !GoesFirst(source, target))
+                            && (LifeWaits(source) || (undecided && IsLive(source)))
+                        )
+                    )
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void DoomJoining()
+    {
+        bool grew;
+        do
+        {
+            grew = false;
+            var moves = overlay.Moves;
+            while (moves.MoveNext())
+            {
+                var (child, parent) = moves.Current;
+                if (
+                    parent.IsDefault
+                    || doomedWaves[parent.Index] is not (var wave and > 0)
+                    || doomedWaves[child] != 0
+                )
+                    continue;
+                DoomSubtree(new Entity(child, allocator.Slots[child].Generation), wave);
+                grew = true;
+            }
+            if (grew)
+                DoomCascades();
+        } while (grew);
+    }
+
+    // A waiting destroy, cancel or move is judged by the edges there as it lands, so it decides those onto whatever it may take along.
+    bool FateWaits(Entity entity)
+    {
+        BeginDoomed();
+        for (var i = 0; i < stage.count; i++)
+        {
+            ref readonly var record = ref stage.records[i];
+            if (
+                record.Kind
+                    is CommandKind.Destroy
+                        or CommandKind.CancelDestroy
+                        or CommandKind.SetParent
+                && allocator.IsCurrent(record.Entity)
+            )
+                DoomSubtree(record.Entity, 1);
+        }
+        DoomCascades();
+        var waits = doomedWaves[entity.Index] != 0;
+        EndDoomed();
+        return waits;
+    }
+
+    bool RevivalWaits(Entity root, bool undecided = false)
+    {
+        if (!undecided && !overlay.HasLifecycle && !overlay.HasEdges)
+            return false;
+        BeginDoomed();
+        DoomSubtree(root, 1, keepDying: true);
+        var waits =
+            RevivedMoves(root)
+            || (guardsTargets && AnyThrowLink() && RevivedTargetWaits(root, undecided));
+        EndDoomed();
+        return waits;
+    }
+
+    bool RevivedMoves(Entity root)
+    {
+        foreach (var member in doomed)
+        {
+            if (member != root && overlay.Reparented(member.Index))
+                return true;
+        }
+        return false;
+    }
+
+    bool RevivedTargetWaits(Entity root, bool undecided)
+    {
+        foreach (var member in doomed)
+        {
+            if (member != root && overlay.HasMark(member.Index, PendingOverlay.Destroying))
+                return true;
+        }
+        foreach (var store in relations)
+        {
+            if (store is not { Policy: TargetPolicy.Throw })
+                continue;
+            foreach (var member in doomed)
+            {
+                if (overlay.SourceWaits(member.Index, store.Type))
+                    return true;
+                for (var edge = store.EdgeCount(member) - 1; edge >= 0; edge--)
+                {
+                    var target = store.EdgeTarget(member, edge);
+                    if (
+                        overlay.TargetWaits(target.Index, store.Type)
+                        || (
+                            doomedWaves[target.Index] == 0
+                            && (LifeWaits(target) || (undecided && !IsLive(target)))
+                        )
+                    )
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool AnyThrowLink()
+    {
+        foreach (var store in relations)
+        {
+            if (
+                store is { Policy: TargetPolicy.Throw }
+                && (store.HasTargets || overlay.LinksWait(store.Type))
+            )
+                return true;
+        }
+        return false;
+    }
+
     // A cascade releases a wave later and may yet be spared, so only a source of the same or an earlier wave goes first.
+    bool GoesFirst(Entity source, Entity target) =>
+        doomedWaves[source.Index] is var wave and not 0 && wave <= doomedWaves[target.Index];
+
+    // A source whose recorded destroy may yet be spared counts as going: sparing it has every pending root judged again.
     TargetPolicyException? FindSurvivor()
     {
         foreach (var store in relations)
@@ -85,11 +270,7 @@ public sealed partial class World
             {
                 foreach (var source in store.SourcesOf(target))
                 {
-                    var wave = doomedWaves[source.Index];
-                    if (
-                        (wave != 0 && wave <= doomedWaves[target.Index])
-                        || !Lives(source, Liveness.Applying)
-                    )
+                    if (GoesFirst(source, target) || !IsLive(source))
                         continue;
                     EndDoomed();
                     var name = registry[store.Type].Name;
@@ -157,7 +338,7 @@ public sealed partial class World
             {
                 var member = finalising[f];
                 if (!OwnsDestroy(allocator.Slots[member.Index]))
-                    attributed?.InheritDestroy(member.Index, root.Index);
+                    InheritDestroy(member, root);
             }
         }
         foreach (var member in finalising)
@@ -165,9 +346,17 @@ public sealed partial class World
             var first = cascadeRoots.Count;
             CascadeSources(member, 2, cascadeRoots);
             for (var c = first; c < cascadeRoots.Count; c++)
-                attributed?.InheritDestroy(cascadeRoots[c].Index, member.Index);
+                InheritDestroy(cascadeRoots[c], member);
         }
         EndDoomed();
+    }
+
+    void InheritDestroy(Entity entity, Entity from)
+    {
+        allocator.Slots[entity.Index].DestroyUntracked = allocator
+            .Slots[from.Index]
+            .DestroyUntracked;
+        attributed?.InheritDestroy(entity.Index, from.Index);
     }
 
     // Children first, so a subtree is released bottom-up and each parent is still whole while its children go.

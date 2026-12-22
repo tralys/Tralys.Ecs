@@ -29,4 +29,34 @@ public sealed class DepartingValueTests
             .That(recorder.Seen)
             .IsEquivalentTo([1, 2], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     }
+
+    sealed class Rekindles : IDestroyObserver, IRemoveObserver<Burning>
+    {
+        public readonly List<int> Seen = [];
+
+        public void OnDestroy(in ObserverContext context, Entity entity)
+        {
+            context.World.SetEnabled<Burning>(entity, false);
+            context.World.Set(entity, new Burning { Ticks = 2 });
+        }
+
+        public void OnRemove(in ObserverContext context, Entity entity, in Burning oldValue) =>
+            Seen.Add(oldValue.Ticks);
+    }
+
+    [Test]
+    public async Task A_value_written_while_its_entity_s_flip_waits_departs_as_observers_last_knew_it()
+    {
+        using var world = TestWorlds.Create();
+        var rekindles = new Rekindles();
+        world.Observers.OnDestroy(rekindles);
+        world.Observers.OnRemove(rekindles);
+        var entity = world.Create();
+        world.Set(entity, new Burning { Ticks = 1 });
+
+        world.Destroy(entity);
+        world.Playback();
+
+        await Assert.That(rekindles.Seen).IsEquivalentTo([1]);
+    }
 }

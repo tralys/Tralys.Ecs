@@ -7,6 +7,7 @@ namespace Tralys.Ecs.Aot.Smoke.Examples;
 partial struct Unit : global::Tralys.Ecs.IMutableComponent
 {
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static global::Tralys.Ecs.Generated.ComponentInfo __EcsInfo(string name, int schemaVersion, ulong layoutHash, int[] referencedFields, int[] entityRefs, int[] entityRefFlags, int[] bufferHandles, global::Tralys.Ecs.Generated.BufferOps[] bufferOps, string[] typeArguments)
     {
         global::Tralys.Ecs.Aot.Smoke.Examples.Unit v = default;
@@ -40,33 +41,39 @@ partial struct Unit : global::Tralys.Ecs.IMutableComponent
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsEntityRefs()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsEntityRefFlags()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsBufferHandles()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static global::Tralys.Ecs.Generated.BufferOps[] __EcsBufferOps() => [];
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public static int[] __EcsReferencedFields()
     {
         return [];
     }
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Obsolete]
     public readonly struct __EcsIndex0 : global::Tralys.Ecs.Generated.IIndexKey<global::Tralys.Ecs.Aot.Smoke.Examples.Unit, int>
     {
         public static bool TryOf(in global::Tralys.Ecs.Aot.Smoke.Examples.Unit v, global::Tralys.Ecs.Entity parent, out int key) { key = v.Code; return true; }

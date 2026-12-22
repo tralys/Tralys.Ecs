@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace Tralys.Ecs;
 
-/// <summary>Random-access reads of <typeparamref name="T"/>. As a system field it declares a read; the generator binds it to the world of each run.</summary>
+/// <summary>Random-access reads of <typeparamref name="T"/>. The generator binds a system's field of this type to the world of each run.</summary>
 public readonly struct Lookup<T>(World world)
     where T : struct, IComponent
 {
@@ -23,8 +23,8 @@ public readonly struct Lookup<T>(World world)
     public Optional<T> Find(Entity entity) => world.Find<T>(entity);
 }
 
-/// <summary>Random-access writes of <typeparamref name="T"/>. As a system field it declares a write. A lookup never changes structure: adds
-/// and removes go through <see cref="Commands"/>. Writes stamp only on actual change.</summary>
+/// <summary>Random-access writes of <typeparamref name="T"/>. The generator binds a system's field of this type to the world of each run. A
+/// lookup never changes structure: adds and removes go through <see cref="Commands"/>. Writes stamp only on actual change.</summary>
 [Writes]
 public readonly struct RefLookup<T>(World world)
     where T : struct, IComponent
@@ -74,7 +74,7 @@ public static class RefLookupExtensions
         where T : struct, IMutableComponent => lookup.World.FindEdit<T>(entity);
 }
 
-/// <summary>Random access through a generated view. As a system field it declares the view's parts.</summary>
+/// <summary>Random access through a generated view. The generator binds a system's field of this type to the world of each run.</summary>
 public readonly struct ViewLookup<TView>(World world)
     where TView : struct, IEntityView<TView>
 {

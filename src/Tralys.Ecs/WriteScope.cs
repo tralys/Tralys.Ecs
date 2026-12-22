@@ -125,7 +125,7 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
         this.buffer = buffer;
         stamped =
             location.Kind == LocationKind.Overlay
-                ? buffer is null && world.registry[type].IsStamped
+                ? world.registry[type].IsStamped
                 : location.IsTracked;
         indexed = world.hasIndexes && world.layout.IndexBase[type] >= 0;
         owns = world.layout.OwnsBuffers[type];
@@ -134,6 +134,8 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
     }
 
     public ref T Value => ref value;
+
+    public Entity Entity => entity;
 
     public ComponentSlot<T> Relocated()
     {
@@ -153,8 +155,16 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
 
     void IReleaseSlot<T>.ReleaseBuffers(int row, in T before)
     {
-        if (owns)
-            world.ReleaseBuffers(type, in before, in value, buffer is not null);
+        if (!owns)
+            return;
+        if (buffer is null)
+            world.ReleaseBuffers(type, in before, in value);
+        else if (world.BuffersRefused(type, in before, in value) is { } refused)
+        {
+            value = before;
+            world.NoteRefused(type, in before, buffer);
+            throw refused;
+        }
     }
 
     // A partitioned run took its tracking scope when the chunk opened; a serial write reads the scope open at release.
@@ -167,6 +177,10 @@ internal readonly ref struct ComponentSlot<T> : IReleaseSlot<T>
             return;
         switch (location.Kind)
         {
+            case LocationKind.Overlay when buffer is not null:
+                if (world.Tracking)
+                    buffer.RecordTrackedEdit(entity, type);
+                break;
             case LocationKind.Overlay:
                 world.EditedRecorded(entity, type);
                 break;
@@ -244,7 +258,7 @@ internal readonly ref struct PlaybackSlot<T> : IReleaseSlot<T>
     void IReleaseSlot<T>.ReleaseBuffers(int row, in T before)
     {
         if (world.layout.OwnsBuffers[state.Type])
-            world.ReleaseBuffers(state.Type, in before, in value, parallel: false);
+            world.ReleaseBuffers(state.Type, in before, in value);
     }
 
     void IReleaseSlot<T>.Stamp(int row) { }

@@ -187,6 +187,8 @@ internal sealed class CapturePlan
     public readonly int[] Buffers;
     public readonly int[] BufferOps;
     public readonly bool[] EntityBuffers;
+
+    // Zeroed in the image: fields it leaves out, and padding.
     public readonly (int Offset, int Size)[] Skips;
     public readonly FieldDescriptor[] Rebases;
 
@@ -199,7 +201,7 @@ internal sealed class CapturePlan
             if (field.Capture == CapturePolicy.Skip)
                 skips.Add((field.Offset, field.Size));
             else if (field.Capture == CapturePolicy.Rebase)
-                rebases.Add(field);
+                rebases.AddRange(Elements(field, descriptor.InlineLength));
         }
         Skips = [.. skips];
         Rebases = [.. rebases];
@@ -232,6 +234,20 @@ internal sealed class CapturePlan
         Buffers = [.. buffers];
         BufferOps = [.. ops];
         EntityBuffers = [.. ops.Select(i => descriptor.BufferOps[i].HoldsEntities)];
+        for (var i = 0; i < descriptor.Padding.Length; i += 2)
+            skips.Add((descriptor.Padding[i], descriptor.Padding[i + 1] - descriptor.Padding[i]));
+        Skips = [.. skips];
+    }
+
+    // A rebaser reads the value its field's type names, so it is given an inline array one element at a time.
+    static IEnumerable<FieldDescriptor> Elements(FieldDescriptor field, int length)
+    {
+        if (length == 0)
+            return [field];
+        var size = field.Size / length;
+        return Enumerable
+            .Range(0, length)
+            .Select(i => field with { Offset = field.Offset + i * size, Size = size });
     }
 
     bool Skipped(int offset)

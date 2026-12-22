@@ -28,6 +28,12 @@ public static class Plumbing
     public static ComponentDescriptor CreateDescriptor<T>(ComponentInfo info)
         where T : struct => ComponentDescriptor.Create<T>(info);
 
+    /// <summary>As <see cref="CreateDescriptor{T}(ComponentInfo)"/> for a type whose layout leaves <paramref name="padding"/> between or after
+    /// its fields, as <see cref="FieldBytes{T}.Padding"/> finds it.</summary>
+    [Effect(Effects.None)]
+    public static ComponentDescriptor CreateDescriptor<T>(ComponentInfo info, int[] padding)
+        where T : struct => ComponentDescriptor.Create<T>(info, padding);
+
     /// <summary>The world <paramref name="lookup"/> is bound to, behind the generated typed index accessors.</summary>
     [Effect(Effects.None)]
     public static World WorldOf<T>(IndexLookup<T> lookup)

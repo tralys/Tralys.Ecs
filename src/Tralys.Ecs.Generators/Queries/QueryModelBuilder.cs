@@ -11,14 +11,29 @@ static class QueryModelBuilder
     {
         if (
             context.TargetSymbol is not IMethodSymbol method
-            || context.TargetNode is not MethodDeclarationSyntax
+            || context.TargetNode is not MethodDeclarationSyntax syntax
             || (!collect && Symbols.Has(method, Symbols.Collect))
         )
             return null;
-        return Parse(method, context.Attributes[0], collect);
+        var annotated = context
+            .SemanticModel.GetNullableContext(syntax.ParameterList.SpanStart)
+            .AnnotationsEnabled();
+        return Parse(
+            method,
+            context.Attributes[0],
+            collect,
+            annotated,
+            context.SemanticModel.Compilation
+        );
     }
 
-    public static QueryModel Parse(IMethodSymbol method, AttributeData attribute, bool collect)
+    static QueryModel Parse(
+        IMethodSymbol method,
+        AttributeData attribute,
+        bool collect,
+        bool annotated,
+        Compilation compilation
+    )
     {
         var problems = new List<Problem>();
         var location = LocationInfo.From(method.Locations.FirstOrDefault());
@@ -33,6 +48,15 @@ static class QueryModelBuilder
             problems.Add(
                 new Problem(Diagnostics.InvalidQueryHost, location, name, "its type is not a class")
             );
+        else if (Symbols.IsInFile(host))
+            problems.Add(
+                new Problem(
+                    Diagnostics.InvalidQueryHost,
+                    location,
+                    name,
+                    $"'{Symbols.Name(host)}' is file-local, so no generated file can extend it; drop 'file'"
+                )
+            );
         else if (!Symbols.IsPartial(host) || notPartial is not null)
             problems.Add(
                 new Problem(
@@ -46,12 +70,18 @@ static class QueryModelBuilder
             problems.Add(
                 new Problem(Diagnostics.InvalidQueryHost, location, name, "the method is generic")
             );
+        if (method.MethodKind == MethodKind.ExplicitInterfaceImplementation)
+            Fail(
+                "it implements an interface explicitly, so generated code cannot call it by name; move the body to a method of its own"
+            );
         if (
             host.GetMembers(method.Name)
                 .OfType<IMethodSymbol>()
                 .Count(m => Symbols.Has(m, Symbols.Query) || Symbols.Has(m, Symbols.Collect)) > 1
         )
             Fail("another query in the type has the same name");
+        else if (new RunnerClash(compilation).Find(method) is { } clash)
+            Fail(clash);
         if (collect && Symbols.Has(method, Symbols.Query))
             Fail(
                 "a [Collect] method is a query already, so it cannot also carry [Query]; drop [Query]"
@@ -185,7 +215,13 @@ static class QueryModelBuilder
             containers,
             host.IsRecord ? "record" : "class",
             Symbols.DeclarationName(host),
-            Source.HintName(Symbols.Name(host)),
+            Symbols.Full(host),
+            Symbols.Name(host),
+            method.Parameters.Any(p =>
+                Symbols.Has(p, Symbols.Arg) && Symbols.MentionsPointer(p.Type)
+            ),
+            annotated,
+            new([.. Symbols.Nesting(host).SelectMany(t => t.TypeParameters).Select(p => p.Name)]),
             Symbols.Has(host, Symbols.System),
             method.Name,
             Symbols.AccessibilityKeyword(method.DeclaredAccessibility),
@@ -202,25 +238,28 @@ static class QueryModelBuilder
             new([.. terms]),
             includePending,
             includeDetached,
-            new([
-                .. Symbols.Has(host, Symbols.System)
-                    ? []
-                    : host.GetMembers()
-                        .OfType<IFieldSymbol>()
-                        .Where(f => IsLookup(f.Type))
-                        .Select(f => (Field: f, Bound: SystemModelBuilder.LookupMember(f)))
-                        .Where(f => f.Bound.Assignable)
-                        .Select(f => new HostLookup(f.Bound.Member.Name, f.Field.IsStatic)),
-            ]),
+            Symbols.Has(host, Symbols.System) ? default : new([.. HostLookups(host, compilation)]),
             new([.. problems])
         );
     }
 
-    static bool IsLookup(ITypeSymbol type) =>
-        Symbols.Is(type, Symbols.Lookup)
-        || Symbols.Is(type, Symbols.RefLookup)
-        || Symbols.Is(type, Symbols.ViewLookup)
-        || Symbols.Is(type, Symbols.IndexLookup);
+    /// <summary>The lookups a run binds: the host's own and each inherited one it can assign.</summary>
+    static IEnumerable<HostLookup> HostLookups(INamedTypeSymbol host, Compilation compilation)
+    {
+        var bound = new HashSet<string>();
+        for (var type = host; type is not null; type = type.BaseType)
+        {
+            foreach (var lookup in type.GetMembers())
+            {
+                if (
+                    Lookups.Target(lookup) is { } target
+                    && compilation.IsSymbolAccessibleWithin(target, host)
+                    && bound.Add(lookup.Name)
+                )
+                    yield return new HostLookup(Lookups.Access(lookup), lookup.IsStatic);
+            }
+        }
+    }
 
     static TermKind? Filter(AttributeData attribute) =>
         Symbols.IsAttribute(attribute, Symbols.With) ? TermKind.With
@@ -266,7 +305,7 @@ static class QueryModelBuilder
                 problem = Invalid("an [Arg] is passed by value or by in");
                 return null;
             }
-            if (parallel && refStruct)
+            if (parallel && (refStruct || type is ITypeParameterSymbol { AllowsRefLikeType: true }))
             {
                 problem = Invalid(
                     "a parallel query cannot carry a ref struct [Arg] to its workers"
@@ -276,12 +315,17 @@ static class QueryModelBuilder
             return new(
                 p.Name,
                 ParamKind.Arg,
-                Symbols.Annotated(type),
+                // A dynamic argument would bind the generated calls at run time; the two are one type to a caller.
+                type.TypeKind == TypeKind.Dynamic
+                    ? "object"
+                        + (type.NullableAnnotation == NullableAnnotation.Annotated ? "?" : "")
+                    : Symbols.Annotated(type),
                 -1,
                 false,
                 p.RefKind == RefKind.In ? "in" : "",
                 Symbols.DefaultValue(p),
-                p.IsParams
+                p.IsParams,
+                string.Concat(p.GetAttributes().Select(CallerInfo))
             );
         }
         if (p.RefKind == RefKind.Out)
@@ -372,10 +416,16 @@ static class QueryModelBuilder
                 ""
             );
         }
-        if (p.RefKind == RefKind.Ref && Symbols.Implements(type, Symbols.Reduction))
-            return Make(ParamKind.Accumulator);
-
         var facts = Symbols.Facts(type);
+        if (p.RefKind == RefKind.Ref && Symbols.Implements(type, Symbols.Reduction))
+        {
+            if (facts is not { IsTag: false })
+                return Make(ParamKind.Accumulator);
+            problem = Invalid(
+                $"'{Symbols.Name(type)}' is both a component and an IReduction, so ref could write each entity's or fold the run's; to write it, take OptionalRef<{type.Name}> with [With<{type.Name}>], and to fold, use an IReduction that is not a component"
+            );
+            return null;
+        }
         if (facts is null)
         {
             problem = Invalid(
@@ -414,6 +464,18 @@ static class QueryModelBuilder
         );
     }
 
+    static string CallerInfo(AttributeData attribute) =>
+        attribute.AttributeClass?.ToDisplayString()
+            is (
+                    "System.Runtime.CompilerServices.CallerFilePathAttribute"
+                    or "System.Runtime.CompilerServices.CallerLineNumberAttribute"
+                    or "System.Runtime.CompilerServices.CallerMemberNameAttribute"
+                    or "System.Runtime.CompilerServices.CallerArgumentExpressionAttribute"
+                )
+                and var name
+            ? $"[global::{name}({string.Join(", ", attribute.ConstructorArguments.Select(Symbols.Literal))})] "
+            : "";
+
     static string? Unwritable(ComponentFacts facts) => facts.IsReplaceOnly ? "replace-only" : null;
 
     static void Act(
@@ -432,7 +494,10 @@ static class QueryModelBuilder
             fail("[Collect] needs Act, the method run per collected entity");
             return;
         }
-        var candidates = host.GetMembers(actName).OfType<IMethodSymbol>().ToList();
+        var candidates = host.GetMembers(actName)
+            .OfType<IMethodSymbol>()
+            .Where(m => m.MethodKind == MethodKind.Ordinary)
+            .ToList();
         if (candidates.Count != 1)
         {
             fail($"Act names '{actName}', which must be exactly one method of the type");
@@ -448,7 +513,16 @@ static class QueryModelBuilder
         var hasEntity = false;
         foreach (var p in act.Parameters)
         {
-            if (Symbols.Is(p.Type, Symbols.Entity) && p.RefKind == RefKind.None)
+            if (
+                parameters.Exists(a => a.Kind == ParamKind.Arg && a.Name == p.Name)
+                && predicate.Parameters.First(a => a.Name == p.Name).Type is var arg
+                && Symbols.Full(arg) == Symbols.Full(p.Type)
+                && p.RefKind is RefKind.None or RefKind.In
+            )
+                args.Add(
+                    new ActArgModel(ActArgKind.Arg, p.Name, p.RefKind == RefKind.In ? "in" : "")
+                );
+            else if (Symbols.Is(p.Type, Symbols.Entity) && p.RefKind == RefKind.None)
             {
                 args.Add(new ActArgModel(ActArgKind.Entity, p.Name, ""));
                 hasEntity = true;
@@ -460,15 +534,6 @@ static class QueryModelBuilder
             }
             else if (Symbols.Is(p.Type, Symbols.World) && p.RefKind == RefKind.None)
                 args.Add(new ActArgModel(ActArgKind.World, p.Name, ""));
-            else if (
-                parameters.Exists(a => a.Kind == ParamKind.Arg && a.Name == p.Name)
-                && predicate.Parameters.First(a => a.Name == p.Name).Type is var arg
-                && Symbols.Full(arg) == Symbols.Full(p.Type)
-                && p.RefKind is RefKind.None or RefKind.In
-            )
-                args.Add(
-                    new ActArgModel(ActArgKind.Arg, p.Name, p.RefKind == RefKind.In ? "in" : "")
-                );
             else
             {
                 fail(
@@ -478,6 +543,8 @@ static class QueryModelBuilder
             }
         }
         if (!hasEntity)
-            fail($"Act '{actName}' must take the Entity or WorldEntity it acts on");
+            fail(
+                $"Act '{actName}' must take the Entity or WorldEntity it acts on, under a name no [Arg] of the predicate has"
+            );
     }
 }

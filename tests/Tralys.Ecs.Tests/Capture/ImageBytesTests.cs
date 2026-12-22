@@ -78,7 +78,9 @@ public sealed class ImageBytesTests
         Entity[]? sources = null,
         CapturePage[]? pages = null,
         ParentLink[]? parents = null,
-        byte[][]? buffers = null
+        byte[][]? buffers = null,
+        RelationRecord[]? relations = null,
+        RowRecord[]? rows = null
     ) =>
         new(
             image.Registry,
@@ -86,9 +88,9 @@ public sealed class ImageBytesTests
             pages ?? image.Pages,
             image.Sparse,
             image.Tags,
-            image.Relations,
+            relations ?? image.Relations,
             parents ?? image.Parents,
-            image.Rows,
+            rows ?? image.Rows,
             buffers ?? image.Buffers,
             image.Externals
         );
@@ -138,6 +140,16 @@ public sealed class ImageBytesTests
         var holder = world.Create();
         world.Set(holder, new Roster { Members = world.Buffers<Entity>().Allocate(1) });
         var roster = world.Capture([holder]);
+        var ally = world.Create();
+        world.Relate<AlliedWith>(ally, holder);
+        world.SeatRows(ally).Set(new Seat { Slot = 3 });
+        var allied = world.Capture([ally, holder]);
+        var signer = world.Create();
+        world.Relate(signer, ally, new Pact { Weight = 1 });
+        var signed = world.Capture([signer, ally]);
+        var pacts = signed.Relations.Single(r => r.Type == TestWorlds.Registry.IndexOf<Pact>());
+        var pact = allied.Relations[0];
+        var seats = allied.Rows[0];
         var clock = TestWorlds.Registry.Get<Clock>().Index;
         var position = TestWorlds.Registry.Get<Position>().Index;
         var held = Array.FindIndex(image.Pages, p => p.Types.Contains(clock));
@@ -203,10 +215,39 @@ public sealed class ImageBytesTests
                 roster,
                 buffers: [MemoryMarshal.AsBytes(new[] { ImageRef.Local(99) }.AsSpan()).ToArray()]
             ),
+            With(
+                allied,
+                relations:
+                [
+                    pact with
+                    {
+                        Sources = [pact.Sources[0]],
+                        Targets = [pact.Targets[0]],
+                        Payloads = new AlliedWith[1],
+                    },
+                ]
+            ),
+            With(
+                signed,
+                relations:
+                [
+                    pacts with
+                    {
+                        Payloads = new[]
+                        {
+                            new Pact { Weight = 1 },
+                            new Pact { Weight = 2 },
+                        },
+                    },
+                ]
+            ),
+            With(allied, rows: [seats with { Values = new[] { new Seat { Slot = 64 } } }]),
         ];
 
         RoundTrip(image);
         RoundTrip(roster);
+        RoundTrip(allied);
+        RoundTrip(signed);
         var accepted = new List<int>();
         for (var c = 0; c < corrupt.Length; c++)
         {

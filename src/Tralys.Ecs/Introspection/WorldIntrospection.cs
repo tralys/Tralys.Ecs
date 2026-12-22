@@ -137,8 +137,8 @@ public readonly struct WorldIntrospection
     public QueryEnumerable Queries => new(world.liveQueries);
 
     /// <summary>Rises whenever the world changes in a way a <see cref="LogKind"/> names, except a value write (an overwrite of a
-    /// <see cref="ReplaceOnlyAttribute"/> component or an edge payload change), and stays put otherwise; how far one change moves it is
-    /// unspecified.</summary>
+    /// <see cref="ReplaceOnlyAttribute"/> component or an edge payload change), and when a destroy is marked pending; it stays put
+    /// otherwise. How far one change moves it is unspecified.</summary>
     public long StructuralChanges => world.changes.structuralChanges;
 
     /// <summary>Chunks a query run handed to its body, since the world was created.</summary>
@@ -159,6 +159,13 @@ public readonly struct WorldIntrospection
             | Effects.MovesRowBlocks
     )]
     public void VisitEntity<TVisitor>(Entity entity, ref TVisitor visitor)
+        where TVisitor : struct, IComponentVisitor
+    {
+        Visit(entity, ref visitor);
+        world.ThrowIndexFailures();
+    }
+
+    void Visit<TVisitor>(Entity entity, ref TVisitor visitor)
         where TVisitor : struct, IComponentVisitor
     {
         ref var slot = ref world.Slot(entity);

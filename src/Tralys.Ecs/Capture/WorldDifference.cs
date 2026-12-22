@@ -9,7 +9,8 @@ public enum DifferenceKind : byte
     /// <summary>Only the right capture has an entity at this position.</summary>
     EntityOnlyInRight,
 
-    /// <summary>One side's entity is detached and the other's is not.</summary>
+    /// <summary>One side's entity is detached and the other's is not, or both are, one by its own <see cref="World.Detach"/> and the other
+    /// only through an ancestor.</summary>
     PartitionDiffers,
 
     /// <summary>Only the left entity has the component or tag.</summary>
@@ -27,7 +28,8 @@ public enum DifferenceKind : byte
     /// <summary>The entities have different parents.</summary>
     ParentDiffers,
 
-    /// <summary>The entities' captured children differ, or come in another order.</summary>
+    /// <summary>The entities' captured children differ, or come in another order; or, under a parent outside the capture, the entities stand
+    /// at different places among its captured children.</summary>
     ChildOrderDiffers,
 
     /// <summary>The entities' outgoing edges of the relation differ in targets, payloads or order.</summary>

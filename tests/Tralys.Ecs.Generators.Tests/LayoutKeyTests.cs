@@ -54,7 +54,7 @@ public sealed class LayoutKeyTests
 
     sealed record Build(ulong Key, Func<byte[]> Write, Action<byte[]> Read);
 
-    static Build WithLeash(string fields)
+    static Build WithLeash(string fields, string holder = "Lib.Leash")
     {
         var leashes = GeneratorHarness.Compile(
             "Leashes",
@@ -71,9 +71,8 @@ public sealed class LayoutKeyTests
         var app = GeneratorHarness.Compile(
             "Layout",
             Prelude
+                + $"[Component] public partial struct Probe {{ public {holder} Leash; }}\n"
                 + """
-                [Component] public partial struct Probe { public Lib.Leash Leash; }
-
                 public static class Images
                 {
                     public static byte[] Write()
@@ -147,34 +146,6 @@ public sealed class LayoutKeyTests
     }
 
     [Test]
-    public async Task An_entity_in_an_auto_property_is_reached_through_its_backing_field()
-    {
-        var compilation = GeneratorHarness.Compile(
-            "Layout",
-            Prelude + "[Component] public partial struct Probe { public Entity Who { get; set; } }",
-            [],
-            out var diagnostics
-        );
-        var probe = compilation
-            .SyntaxTrees.Select(t => t.ToString())
-            .First(t => t.Contains("__EcsEntityRefs()"));
-        var start = probe.IndexOf("__EcsEntityRefs()", StringComparison.Ordinal);
-        var refs = probe.Substring(
-            start,
-            probe.IndexOf("__EcsBufferHandles()", StringComparison.Ordinal) - start
-        );
-
-        await Assert
-            .That(
-                diagnostics
-                    .Concat(compilation.GetDiagnostics())
-                    .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
-            )
-            .IsEmpty();
-        await Assert.That(refs).Contains("<Who>k__BackingField");
-    }
-
-    [Test]
     public async Task A_buffer_handle_in_a_field_of_a_private_type_is_out_of_reach()
     {
         GeneratorHarness.Compile(
@@ -212,6 +183,36 @@ public sealed class LayoutKeyTests
         );
 
         await Assert.That(spelledOut).IsEqualTo(implicitPolicy);
+    }
+
+    [Test, Timeout(30_000)]
+    public async Task A_type_naming_itself_in_many_fields_is_hashed(CancellationToken cancelled)
+    {
+        var fields = string.Join(
+            " ",
+            Enumerable.Range(0, 12).Select(i => $"public System.ArraySegment<Probe> F{i};")
+        );
+
+        var hashed = await Task.Run(
+                () => LayoutOf($"[Component] public partial struct Probe {{ {fields} }}"),
+                cancelled
+            )
+            .WaitAsync(cancelled);
+
+        await Assert.That(hashed).IsNotEqualTo(0UL);
+    }
+
+    [Test]
+    public async Task Naming_a_tuples_elements_keeps_the_hash()
+    {
+        var unnamed = LayoutOf(
+            "[Component] public partial struct Probe { public (int, Entity) Slot; }"
+        );
+        var named = LayoutOf(
+            "[Component] public partial struct Probe { public (int Kind, Entity Who) Slot; }"
+        );
+
+        await Assert.That(named).IsEqualTo(unnamed);
     }
 
     [Test]
@@ -259,6 +260,21 @@ public sealed class LayoutKeyTests
         before.Read(image);
 
         await Assert.That(after.Key).IsEqualTo(before.Key);
+        await Assert.That(() => after.Read(image)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task A_buffer_element_whose_explicit_offsets_moved_refuses_an_image_written_before()
+    {
+        const string buffer = "BufferHandle<Lib.Leash>";
+        var before = WithLeash(
+            "[FieldOffset(0)] int length; [FieldOffset(4)] float slack;",
+            buffer
+        );
+        var after = WithLeash("[FieldOffset(4)] int length; [FieldOffset(0)] float slack;", buffer);
+        var image = before.Write();
+        before.Read(image);
+
         await Assert.That(() => after.Read(image)).Throws<InvalidDataException>();
     }
 

@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Tralys.Ecs;
 
 internal sealed class PendingOverlay
@@ -15,6 +17,7 @@ internal sealed class PendingOverlay
         public bool Present;
         public bool Enabled;
         public int Payload;
+        public int Reported;
         public int Next;
     }
 
@@ -33,12 +36,18 @@ internal sealed class PendingOverlay
     readonly Dictionary<uint, Entity> parents = [];
     readonly HashSet<uint> reparented = [];
 
+    readonly HashSet<uint> joinedThenLeft = [];
+
     public bool IsEmpty =>
         heads.Count == 0 && typed.Count == 0 && parents.Count == 0 && reparented.Count == 0;
 
     public bool HasLifecycle { get; private set; }
 
     public bool HasParents => parents.Count > 0;
+
+    public bool HasEdges => sources.Count > 0 || targets.Count > 0;
+
+    public Dictionary<uint, Entity>.Enumerator Moves => parents.GetEnumerator();
 
     public bool HasReparents => reparented.Count > 0;
 
@@ -77,6 +86,14 @@ internal sealed class PendingOverlay
             entries[at].Payload = payload;
     }
 
+    public int ReportedOf(uint entity, int type) =>
+        heads.Count > 0 && IndexOf(entity, type, out _) is var at and >= 0
+            ? entries[at].Reported
+            : -1;
+
+    public void KeepReported(uint entity, int type, int payload) =>
+        entries[IndexOf(entity, type, out _)].Reported = payload;
+
     public void Mark(uint entity, int lifecycle, bool on)
     {
         entries[EntryOf(entity, lifecycle, false)].Present = on;
@@ -96,6 +113,7 @@ internal sealed class PendingOverlay
             Type = type,
             Present = stored,
             Payload = stored ? Stored : -1,
+            Reported = -1,
             Next = head,
         };
         heads[entity] = at;
@@ -137,12 +155,26 @@ internal sealed class PendingOverlay
     public bool TargetWaits(uint entity, int type) =>
         targets.Count > 0 && targets.Contains((entity, type));
 
+    public bool LinksWait(int type)
+    {
+        foreach (var (_, waiting) in targets)
+        {
+            if (waiting == type)
+                return true;
+        }
+        return false;
+    }
+
     public bool RowsWait(uint entity, int type) => rows.Count > 0 && rows.Contains((entity, type));
 
     public void NoteParent(uint child, Entity left, Entity parent)
     {
         if (!left.IsDefault)
+        {
             reparented.Add(left.Index);
+            if (parents.ContainsKey(child))
+                joinedThenLeft.Add(left.Index);
+        }
         reparented.Add(child);
         if (!parent.IsDefault)
             reparented.Add(parent.Index);
@@ -151,6 +183,9 @@ internal sealed class PendingOverlay
     }
 
     public bool Reparented(uint entity) => reparented.Count > 0 && reparented.Contains(entity);
+
+    public bool JoinedThenLeft(uint entity) =>
+        joinedThenLeft.Count > 0 && joinedThenLeft.Contains(entity);
 
     public bool TryParent(uint child, out Entity parent)
     {
@@ -179,7 +214,19 @@ internal sealed class PendingOverlay
             ForgetEnds(entity);
         if (parents.Remove(entity))
             HasLifecycle = marked || parents.Count > 0;
-        reparented.Remove(entity);
+        if (reparented.Remove(entity))
+            ForgetParent(entity);
+        joinedThenLeft.Remove(entity);
+    }
+
+    // Left in place, the index would name whatever entity reuses it.
+    void ForgetParent(uint entity)
+    {
+        foreach (var (child, parent) in parents)
+        {
+            if (parent.Index == entity)
+                CollectionsMarshal.GetValueRefOrNullRef(parents, child) = default;
+        }
     }
 
     // Out of line so releasing an entity with no waiting ends allocates no closure.
@@ -201,5 +248,6 @@ internal sealed class PendingOverlay
         typed.Clear();
         parents.Clear();
         reparented.Clear();
+        joinedThenLeft.Clear();
     }
 }

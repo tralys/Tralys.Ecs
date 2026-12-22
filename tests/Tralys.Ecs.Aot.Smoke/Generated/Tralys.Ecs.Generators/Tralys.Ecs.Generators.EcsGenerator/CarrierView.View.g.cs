@@ -3,6 +3,7 @@
 #pragma warning disable
 
 
+[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Auto)]
 readonly partial struct CarrierView : global::Tralys.Ecs.IEntityView<CarrierView>
 {
     readonly global::Tralys.Ecs.WorldEntity __entity;

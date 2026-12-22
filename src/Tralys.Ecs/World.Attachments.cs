@@ -78,7 +78,7 @@ public sealed partial class World
         if (index >= attachments.Length)
             Array.Resize(ref attachments, Math.Max(index + 1, attachments.Length * 2));
         if (attachments[index] is { } previous)
-            attachmentOrder.Remove(previous);
+            attachmentOrder.RemoveAt(attachmentOrder.FindIndex(a => ReferenceEquals(a, previous)));
         attachments[index] = attachment;
         attachmentOrder.Add(attachment);
     }

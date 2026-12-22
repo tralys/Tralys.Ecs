@@ -72,4 +72,26 @@ public sealed class ReparentTests
         }
         return false;
     }
+
+    [Test]
+    public async Task A_reparent_waits_behind_the_move_that_clears_its_cycle()
+    {
+        using var world = TestWorlds.Create();
+        var top = world.Create();
+        var middle = world.Create();
+        world.SetParent(middle, top);
+        var moved = world.Create();
+        var bottom = world.Create();
+        world.SetParent(moved, middle);
+        world.SetParent(bottom, moved);
+
+        using (world.BeginDelivery())
+        {
+            world.SetParent(moved, world.Create());
+            world.SetParent(top, bottom);
+        }
+        world.Playback();
+
+        await Assert.That(world.Parent(top)).IsEqualTo(bottom);
+    }
 }

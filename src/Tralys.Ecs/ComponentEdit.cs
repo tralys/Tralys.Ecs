@@ -79,7 +79,12 @@ public ref struct ComponentEdit<T>
         var moved = moves.Moved;
         // A clear, reset or dispose since the edit opened dropped its write along with the rest of the world.
         if (moved)
-            slot = slot.Compares && target.changes.Epoch == epoch ? slot.Relocated() : default;
+        {
+            var kept = slot.Compares && target.changes.Epoch == epoch;
+            slot = kept ? slot.Relocated() : default;
+            if (kept && !HasValue)
+                target.FreeReplacedByEdit(slot.Entity, in original);
+        }
         if (HasValue)
         {
             WriteScope.Release(ref slot, 0, in original);
